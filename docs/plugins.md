@@ -121,7 +121,7 @@ class MyListener:
 ```
 
 - `on_rejected` 在决策结果为不收时都会触发（广告、过滤、去重、不再接收的作品），不只是广告；要区分时看 `ctx.state` 或 `ctx.parsed.is_ad`。
-- 事件与任务状态在同一事务内写入 Outbox，异步投递：至少一次、单次 30 秒超时、失败退避重试（最多 8 次；系统告警与恢复通知 24 小时内持续重试）、同一任务内按生成顺序。
+- 事件与任务状态在同一事务内写入 Outbox，异步投递：至少一次、常规投递单次 30 秒超时（`on_daily` 为 180 秒）、失败退避重试（最多 8 次；系统告警与恢复通知 24 小时内持续重试）、同一任务内按生成顺序。
 - `ctx` 是事件发生时的快照，修改它不会影响任务。
 - `on_daily` 由内核每天在 `schedule.daily_hour` 发出一次，`ctx.meta["system"]` 里有日期和过去 24 小时汇总，适合日报、巡检类扩展；进程启动时会等停机期间补拉的消息解析完再发（最多推迟 15 分钟）。
 - 一个类只能订阅一个事件；需要订阅多个事件时写多个类并使用相同的 `name`（共用一个开关），参考 `reelay/plugins/episode_tracker/`。
@@ -146,7 +146,9 @@ class MyListener:
 | `dir_path(cid)` | 目录在网盘里的路径，管理台与审批卡片据此显示真实去向 |
 | `library()` | 整理用的网盘接口：`iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`，ID 为 int；`iterdir` 遇到目录已不存在时抛 `FileNotFoundError` |
 | `inspect_share(parsed, describe=...)` | 只读查询分享是否可用、有哪些季集（分享检查插件用） |
-| `browse(cid, offset, limit)` | 列出子目录（管理台选目录用） |
+| `browse(cid, offset, limit)` | 列出子目录（管理台选目录用）；失败抛 `StorageBrowseError` |
+| `cooldown()` / `restore_cooldown(until, reason)` | 读写风控冷却窗口（Worker 据此暂停并跨重启/跨进程同步） |
+| `probe_auth()` / `is_auth_failure(error)` | 定期探活凭证与识别鉴权失效错误（供 Worker 暂停与恢复转存） |
 
 `save` 的结果用异常区分：`TransferRejected` 表示网盘明确拒绝、确定没有转存，可以重发；`TransferUncertain` 表示请求可能已经执行，之后只能核验（拿得到网盘对这次请求的回应时放进它的 `response`，内核写进任务轨迹供排查）；`StorageBusy(reason, until)` 表示网盘暂时拒绝一切请求或推迟了这次请求、这次请求没有执行，任务到 `until` 再继续，不算失败。`prepare`、`reconcile` 与可选方法遇到同样的情况也抛 `StorageBusy`。
 
@@ -190,7 +192,9 @@ class MyListener(ai.UsesAI):
 | `genre_ids` | TMDB 类型 ID 整数列表，整体替换 AI 的值 | 二级分类（`plugins/organizer/category.yaml`，如 16 = 动画） |
 | `origin_country` | 两位大写国家/地区代码；数据源没有时保留 AI 的值，不要清空 | 二级分类 |
 | `raw_fields["tmdbid"]` | TMDB 条目 ID（整数） | 作品身份（入库去重、订阅与追更按它区分同名作品）、命名模板变量 `tmdbid`（默认模板写入 `[tmdbid=…]`）、缺集追更查询已播集数 |
-| `raw_fields["poster_path"]` | TMDB 图片路径，如 `/abc.jpg`，不是完整 URL | 管理台海报（拼接 `https://image.tmdb.org/t/p/<尺寸>`）；没有时显示文字封面 |
+| `raw_fields["poster_path"]` | TMDB 海报路径，如 `/abc.jpg`，不是完整 URL | 管理台海报（拼接 `https://image.tmdb.org/t/p/<尺寸>`）；没有时显示文字封面 |
+| `raw_fields["backdrop_path"]` | TMDB 横版剧照路径，如 `/xyz.jpg` | 管理台详情横幅与毛玻璃背景、Telegram 审批/入库通知卡片配图 |
+| `raw_fields["original_title"]` / `overview` / `rating` / `languages` / `cast` | 原名、简介（≤500 字）、评分、语言与主演 | 管理台媒体库卡片、详情与 Telegram 通知展示 |
 
 写入 `ctx.meta["tmdb"]`：确定性置信度在全部 `after_parse` Hook 之后计算，按这里的结果判断（`reelay/core/confidence.py`）。
 
@@ -203,7 +207,7 @@ class MyListener(ai.UsesAI):
 
 `candidates`、`kind`、`score` 等其余字段只供任务详情排查，内核不读取。
 
-已有任务的补跑：`after_parse` Hook 可以实现 `needs_refresh(ctx) -> bool`。主进程启动时，内核对待审批和已入库任务逐条询问，返回 True 的补跑该 Hook（不重新调用 LLM）：待审批任务整体采用新结果并重算置信度；已入库任务的片名、路径与去重键已经落地，只在片名不变时补上 `poster_path`。补跑只更新快照，不改任务的更新时间，审批超时与入库统计不受影响。`tmdb_enrich` 对配置 key 之前识别（有 `note`）或上次查询出错（有 `error`）的任务返回 True，所以配好 TMDB 重启后，已有任务也会补上规范元数据和海报。
+已有任务的补跑：`after_parse` Hook 可以实现 `needs_refresh(ctx) -> bool`。主进程启动时，内核对待审批和已入库任务逐条询问，返回 True 的补跑该 Hook（不重新调用 LLM）：待审批任务整体采用新结果并重算置信度；已入库任务的片名、路径与去重键已经落地，只在片名不变时补上 `poster_path` 与 `backdrop_path`。补跑只更新快照，不改任务的更新时间，审批超时与入库统计不受影响。`tmdb_enrich` 对配置 key 之前识别（有 `note`）或上次查询出错（有 `error`）的任务返回 True，所以配好 TMDB 重启后，已有任务也会补上规范元数据和海报。
 
 接入其他数据源有两种方式：
 
@@ -268,8 +272,10 @@ runtime.observe("my_api", "failed", "TimeoutError")    # 记录一次外部调�
 | `ignored_works()` | 不再接收的作品 |
 | `stored_series()` | 按（作品, 季）汇总的已入库集：`[{work, name, season, episodes}]`；某部作品某一季已入库哪些集用 `works.episodes(stored, works.identity(片名, 年份, tmdbid), 季)` 查 |
 | `task(task_id)` / `task_record(task_id)` | 任务快照（`PipelineContext`）/ 任务行（状态、错误、更新时间等） |
+| `save_task(ctx)` | 持久化任务快照（供有中途检查点需求的 Hook 使用） |
+| `save_dir_paths()` | 各保存目录别名在网盘中的路径缓存（Worker 定期更新） |
 | `title_media_types()` / `titles_since(since)` | 片名 → 媒体类型；某个时间之后新收的片名 |
-| `recent_feedback(source=, kinds=, limit=)` | 最近的人工裁决（批准、忽略、修正），正文已去掉链接与访问码 |
+| `recent_feedback(source=, kinds=, limit=, exclude_task=)` | 最近的人工裁决（批准、忽略、修正），正文已去掉链接与访问码 |
 
 扩展之间、内核与扩展之间不互相导入。扩展在 `provides`（能力名 → 方法名）里声明它能回答什么，内核和其他扩展用 `services().query(能力名, ...)` 调用；扩展关闭或没有安装时返回 None，调用方按没有这项能力处理。内置的能力：
 

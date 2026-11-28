@@ -1,10 +1,12 @@
 """AI 服务：调用记录、获取模型列表、测试连通性、检测推理强度，以及一句话偏好起草规则。"""
 from __future__ import annotations
 
-import time
-import re
 import asyncio
+import inspect
 import logging
+import re
+import time
+from contextlib import suppress
 from typing import Any
 
 
@@ -51,6 +53,17 @@ class AIServiceMixin(ServiceBase):
         key = key or secret_store.get("llm_api_key")
         return (text.replace(key, "***") if key else text)[:300]
 
+    @staticmethod
+    async def _close_client(client: Any) -> None:
+        """关闭临时创建的 AsyncOpenAI 客户端及其底层 httpx 连接池。"""
+        close = getattr(client, "close", None)
+        if not callable(close):
+            return
+        with suppress(Exception):
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+
     async def llm_models(self, base_url: str | None = None, api_key: str | None = None) -> dict[str, Any]:
         """接口提供的模型列表（OpenAI 兼容的 GET /models）。"""
         client, _, key = self._llm_client_for(base_url, api_key)
@@ -58,6 +71,8 @@ class AIServiceMixin(ServiceBase):
             page = await asyncio.wait_for(client.models.list(), timeout=20)
         except Exception as exc:  # noqa: BLE001 - 原因交给用户判断（地址、密钥或网关不支持列模型）
             raise ConflictError(f"获取模型列表失败：{self._llm_error(exc, key)}") from None
+        finally:
+            await self._close_client(client)
         ids = sorted({str(getattr(m, "id", "")) for m in getattr(page, "data", None) or [] if getattr(m, "id", None)})
         return {"models": ids}
 
@@ -66,13 +81,16 @@ class AIServiceMixin(ServiceBase):
         """用一次很短的对话测试地址、密钥、模型与推理强度能否使用；不写入调用记录。"""
         from ..config import REASONING_EFFORTS
         client, _, key = self._llm_client_for(base_url, api_key)
-        model = (model or str(runtime.get("llm.model") or "")).strip()
-        if not model:
-            raise ValueError("请先填写模型")
-        effort = (reasoning_effort if reasoning_effort is not None else str(runtime.get("llm.reasoning_effort") or ""))
-        if effort not in REASONING_EFFORTS:
-            raise ValueError("推理强度无效")
-        return await self._llm_try(client, model, effort, key=key)
+        try:
+            model = (model or str(runtime.get("llm.model") or "")).strip()
+            if not model:
+                raise ValueError("请先填写模型")
+            effort = (reasoning_effort if reasoning_effort is not None else str(runtime.get("llm.reasoning_effort") or ""))
+            if effort not in REASONING_EFFORTS:
+                raise ValueError("推理强度无效")
+            return await self._llm_try(client, model, effort, key=key)
+        finally:
+            await self._close_client(client)
 
     async def _llm_try(self, client, model: str, effort: str, timeout: float = 60, key: str = "") -> dict[str, Any]:
         params: dict[str, Any] = {"model": model, "temperature": 0,
@@ -104,11 +122,14 @@ class AIServiceMixin(ServiceBase):
         超时、限流等其他失败记为「未知」，不让用户误以为不能选。"""
         from ..config import REASONING_EFFORTS
         client, url, key = self._llm_client_for(base_url, api_key)
-        model = (model or str(runtime.get("llm.model") or "")).strip()
-        if not model:
-            raise ValueError("请先选择模型")
-        efforts = [e for e in REASONING_EFFORTS if e]
-        results = await asyncio.gather(*(self._llm_try(client, model, e, timeout=45, key=key) for e in efforts))
+        try:
+            model = (model or str(runtime.get("llm.model") or "")).strip()
+            if not model:
+                raise ValueError("请先选择模型")
+            efforts = [e for e in REASONING_EFFORTS if e]
+            results = await asyncio.gather(*(self._llm_try(client, model, e, timeout=45, key=key) for e in efforts))
+        finally:
+            await self._close_client(client)
         out = {e: ("supported" if r["ok"] else "unsupported" if r.get("effort_rejected") else "unknown")
                for e, r in zip(efforts, results, strict=True)}
         unsupported = next((r["error"] for r in results if r.get("effort_rejected")), None)

@@ -24,10 +24,11 @@ class ReviewMixin(ServiceBase):
         if state not in (TaskState.PENDING_APPROVAL.value, TaskState.NEED_MANUAL.value):
             raise ValueError("收件箱只支持 pending_approval 与 need_manual")
         items = []
-        rows = [(row, ctx) for row in self.store.list_tasks(states=[TaskState(state)], limit=limit)
-                if (ctx := self.store.get_task(row["task_id"]))]
+        rows = self.store.list_task_contexts([TaskState(state)], limit=limit)
         pending = state == TaskState.PENDING_APPROVAL.value
         context = self._advice_context([ctx for _, ctx in rows]) if pending else None
+        dir_paths = self.pipeline.dir_paths()
+        subs = context["subs"] if context is not None else None
         for row, ctx in rows:
             p = ctx.parsed or ParsedResource()
             meta = ctx.meta
@@ -38,7 +39,7 @@ class ReviewMixin(ServiceBase):
             pairs = share.get("pairs") if from_share else [list(pair) for pair in ctx.episode_pairs()]
             items.append({
                 **{key: row[key] for key in ("task_id", "state", "source", "created_at", "updated_at", "error")},
-                "actions": self.task_actions(ctx),
+                "actions": self.task_actions(ctx, subs=subs),
                 "title": p.title, "year": p.year, "media_type": p.media_type,
                 "season": share.get("season") if from_share else p.season,
                 "episodes": share["episodes"] if from_share else p.episodes,
@@ -55,7 +56,7 @@ class ReviewMixin(ServiceBase):
                 "backdrop_path": p.raw_fields.get("backdrop_path"),
                 "rating": p.raw_fields.get("rating"),
                 "save_dir_alias": ctx.save_dir_alias,
-                **self._auto_target(ctx if state == TaskState.PENDING_APPROVAL.value else None),
+                **self._auto_target(ctx if pending else None, paths=dir_paths),
                 "preview": "\n".join(line for line in lines if line)[:400],
                 "storage_phase": meta.get("storage", {}).get("phase"),
                 "has_landed": bool(meta.get("storage", {}).get("landed")),
@@ -66,15 +67,15 @@ class ReviewMixin(ServiceBase):
                    else {"explanation": self.explanation(ctx.task_id, ctx.state.value)}),
             })
         return {"items": items, "save_dirs": list(self.pipeline.cfg["save_dirs"]),
-                "save_dir_paths": self.pipeline.dir_paths()}
+                "save_dir_paths": dir_paths}
 
     # ------------------------------------------------------------------ #
     # 收件箱：版本择优与审批建议（事实与动作由规则决定，AI 只措辞）
     # ------------------------------------------------------------------ #
     def _advice_context(self, contexts: list[PipelineContext] | None = None) -> dict[str, Any]:
         if contexts is None:
-            contexts = [ctx for row in self.store.list_by_state(TaskState.PENDING_APPROVAL, 1000)
-                        if (ctx := self.store.get_task(row["task_id"]))]
+            contexts = [ctx for _, ctx in self.store.list_task_contexts(
+                [TaskState.PENDING_APPROVAL], 1000, descending=False)]
         cfg = self.pipeline.cfg
         return {"stored": self.store.stored_series(), "subs": self.store.subscriptions(),
                 "versions": inbox.pick_versions([c for c in contexts if c.parsed], cfg["release"]),
@@ -103,11 +104,11 @@ class ReviewMixin(ServiceBase):
                              "source": "ai" if fresh else "rule"}
         return out
 
-    def advice_action(self, ctx: PipelineContext) -> str | None:
+    def advice_action(self, ctx: PipelineContext, *, context: dict[str, Any] | None = None) -> str | None:
         """裁决时管理台给出的建议动作，记入样本以统计「按建议处理」的比例。"""
         if not ctx.parsed or not self.pipeline.cfg["ai"]["advice"]:
             return None
-        return self._advice_facts(ctx, self._advice_context())[1]
+        return self._advice_facts(ctx, self._advice_context() if context is None else context)[1]
 
     async def phrase_advice(self, task_ids: list[str]) -> dict[str, dict]:
         """为待审批任务生成 AI 措辞的建议理由并缓存（事实变化后重新生成）；AI 不可用时返回空。"""

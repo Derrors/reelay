@@ -135,7 +135,8 @@ class EventBus:
         # 最近更新任务的 (id, state, updated_at) 指纹：任何任务推进都会变。
         rows = store.list_recent_updated(RECENT_LIMIT)
         recent = tuple((r["task_id"], r["state"], round(float(r["updated_at"]), 1)) for r in rows)
-        alerts = tuple((a["key"], a["updated_at"]) for a in store.active_alerts())
+        # 告警只在种类、文案或首次触发时间变化时广播，避免持续告警导致前端反复刷新。
+        alerts = tuple((a["key"], a["text"], a["since"]) for a in store.active_alerts())
 
         signature = (
             tuple(sorted(counts.items())),

@@ -14,6 +14,11 @@ URGENT_RETRY_SEC = 60
 URGENT_WINDOW_SEC = 24 * 3600
 
 
+# 普通通知/事件投递租约 60 秒；on_daily 系统巡检/日报涉及批量外部查询，给更长租约防止中途被重复领取
+LEASE_SEC = 60
+DAILY_LEASE_SEC = 210
+
+
 class OutboxRepository:
     """通知、事件与系统通知的投递记录。"""
 
@@ -30,8 +35,9 @@ class OutboxRepository:
             ).fetchall()
             claimed = []
             for row in rows:
+                lease = DAILY_LEASE_SEC if row["kind"] == "event" and row["event"] == "on_daily" else LEASE_SEC
                 cur = self._conn.execute("UPDATE outbox SET status='delivering', lease_until=?, updated_at=? WHERE id=? AND status='pending'",
-                                         (now + 60, now, row["id"]))
+                                         (now + lease, now, row["id"]))
                 if cur.rowcount:
                     claimed.append(dict(row))
             return claimed

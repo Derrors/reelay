@@ -131,6 +131,60 @@ class ReportRepository:
             {"poster_path": None, "backdrop_path": None}
 
     @_locked
+    def recent_counts(self, since: float) -> dict[str, int]:
+        """总览页过去 N 小时新收与入库条数：只做带索引的 COUNT(*)，不反序列化任务快照。"""
+        received = self._conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE created_at>=?", (since,)).fetchone()[0]
+        done = self._conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE state=? AND updated_at>=?",
+            (TaskState.DONE.value, since)).fetchone()[0]
+        return {"received_24h": int(received), "done_24h": int(done)}
+
+    @_locked
+    def subscription_metadata(self, tmdbids: list[int], titles: list[str]) -> dict[str, Any]:
+        """批量查订阅列表所需的历史片名、海报剧照与题材，替代逐条循环里的三次全表 JSON 扫描。"""
+        by_tmdbid: dict[int, dict[str, Any]] = {}
+        unique_ids = sorted({int(x) for x in tmdbids if x})
+        if unique_ids:
+            placeholders = ",".join("?" * len(unique_ids))
+            rows = self._conn.execute(
+                "SELECT json_extract(snapshot,'$.parsed.raw_fields.tmdbid') AS tid, title, "
+                "json_extract(snapshot,'$.parsed.raw_fields.poster_path') AS poster_path, "
+                "json_extract(snapshot,'$.parsed.raw_fields.backdrop_path') AS backdrop_path, "
+                "json_extract(snapshot,'$.parsed.genre_ids') AS g, "
+                "json_extract(snapshot,'$.parsed.media_type') AS m "
+                f"FROM tasks WHERE json_extract(snapshot,'$.parsed.raw_fields.tmdbid') IN ({placeholders}) "
+                "ORDER BY updated_at DESC",
+                unique_ids,
+            ).fetchall()
+            for row in rows:
+                tid = int(row["tid"])
+                entry = by_tmdbid.setdefault(tid, {
+                    "titles": set(), "poster_path": None, "backdrop_path": None, "genres": None,
+                })
+                if row["title"]:
+                    entry["titles"].add(row["title"])
+                if entry["genres"] is None:
+                    entry["genres"] = (json.loads(row["g"] or "[]"), row["m"])
+                if entry["poster_path"] is None and row["poster_path"] is not None:
+                    entry["poster_path"] = row["poster_path"]
+                    entry["backdrop_path"] = row["backdrop_path"]
+        by_title: dict[str, tuple[list[int], str | None]] = {}
+        unique_titles = sorted({t for t in titles if t})
+        if unique_titles:
+            placeholders = ",".join("?" * len(unique_titles))
+            rows = self._conn.execute(
+                "SELECT title, json_extract(snapshot,'$.parsed.genre_ids') AS g, "
+                "json_extract(snapshot,'$.parsed.media_type') AS m "
+                f"FROM tasks WHERE title IN ({placeholders}) ORDER BY updated_at DESC",
+                unique_titles,
+            ).fetchall()
+            for row in rows:
+                if row["title"] not in by_title:
+                    by_title[row["title"]] = (json.loads(row["g"] or "[]"), row["m"])
+        return {"by_tmdbid": by_tmdbid, "by_title": by_title}
+
+    @_locked
     def summary_since(self, since: float) -> dict[str, Any]:
         """日报数据：时间窗口内新收与完成的任务，以及当前待处理积压。"""
         received = {r["state"]: r["c"] for r in self._conn.execute(

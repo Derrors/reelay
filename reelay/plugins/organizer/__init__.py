@@ -363,7 +363,7 @@ class Organizer(_MediaLibrary):
             plan = ctx.ns("organize")["plan"]
             drive = runtime.services().storage(ctx.ns("storage").get("provider", "p115")).library()
             await run_blocking(self._apply_sync, ctx, ctx.parsed, plan, drive)
-            self._cleanup(ctx, drive)
+            await run_blocking(self._cleanup, ctx, drive)
             ctx.ns("organize")["applied"] = True
             for key in ("error", "pending_conflict", "resolve"):
                 ctx.ns("organize").pop(key, None)
@@ -405,7 +405,7 @@ class Organizer(_MediaLibrary):
             raise RuntimeError(f"删除{what}后读回仍在原目录，停止整理")
 
     def _resolve_conflict(self, ctx, strategy, drive, target_cid, item, source_id, source_parent, existing, candidate,
-                          state):
+                          state, *, target_items: list[dict] | None = None):
         """按策略处理库里同一位置已有的文件，返回 (动作, 本次文件的最终名称)。
 
         candidate 是本次文件的 ``{"rank", "release", "size"}``；库中文件优先用入库时记下的信息，
@@ -416,7 +416,8 @@ class Organizer(_MediaLibrary):
         if strategy == "suffix":
             stem, dot, ext = name.rpartition(".")
             stem, ext = (stem, f".{ext}") if dot else (name, "")
-            taken = {x["name"]: x["id"] for x in drive.iterdir(target_cid)}
+            entries = target_items if target_items is not None else drive.iterdir(target_cid)
+            taken = {x["name"]: x["id"] for x in entries}
             if taken.get(name) in (None, source_id):
                 return "suffix", name  # 文件名本来就不同（如清晰度不同），两份各用自己的名字
             for index in range(2, 100):
@@ -459,11 +460,18 @@ class Organizer(_MediaLibrary):
         if not any(c["target"] == target and c["existing_id"] == str(existing_id) for c in conflicts):
             conflicts.append({"target": target, "action": action, "existing_id": str(existing_id)})
         if action in ("replace", "upgrade"):
-            runtime.services().store.save_task(ctx)
+            runtime.services().save_task(ctx)
 
     def _apply_sync(self, ctx: PipelineContext, p, plan: list[dict], drive) -> None:
         base_cid = int(ctx.save_dir_cid or 0)
         dir_cache: dict[str, int] = {}
+        # 缓存同一目标目录的现有条目，避免多集整理对同一季目录反复全量 iterdir；变更后增量同步，异常重试时清空。
+        target_entries: dict[int, list[dict]] = {}
+
+        def entries_of(cid: int) -> list[dict]:
+            if cid not in target_entries:
+                target_entries[cid] = list(drive.iterdir(cid))
+            return target_entries[cid]
 
         def ensure_dir(rel_dir: str) -> int:
             """按相对路径逐级建目录（幂等：已存在则复用），返回末级目录 cid。"""
@@ -518,7 +526,8 @@ class Organizer(_MediaLibrary):
             if item.get("sha1") and (current.get("sha1") or '').upper() != item["sha1"].upper():
                 raise ValueError("落地文件内容已变化，停止整理")
             target_name = item["target_name"]
-            others = [x for x in drive.iterdir(target_cid)
+            current_entries = entries_of(target_cid)
+            others = [x for x in current_entries
                       if x["name"] == target_name and x["id"] != source_id
                       or x["id"] not in ours and _same_slot(x, target_name, title, is_tv)]
             candidate = {"rank": resolution_rank(item.get("src_name")) or new_rank,
@@ -536,8 +545,12 @@ class Organizer(_MediaLibrary):
                         "incoming": {"id": str(source_id), "name": item.get("src_name"), "size": current.get("size")},
                     }
                 action, target_name = self._resolve_conflict(
-                    ctx, strategy, drive, target_cid, item, source_id, current["parent_id"], existing, candidate, state)
+                    ctx, strategy, drive, target_cid, item, source_id, current["parent_id"], existing, candidate, state,
+                    target_items=current_entries)
                 self._record_conflict(ctx, item, action, int(existing["id"]))
+                if action in ("replace", "upgrade"):
+                    existing_id = int(existing["id"])
+                    target_entries[target_cid] = [x for x in target_entries[target_cid] if int(x["id"]) != existing_id]
                 if action == "skip":
                     ctx.log(f"删除了本次转存的「{item.get('src_name')}」，保留库里的「{existing.get('name')}」")
                     return
@@ -553,6 +566,11 @@ class Organizer(_MediaLibrary):
             final = drive.get_attr(source_id)
             if final["parent_id"] != target_cid or final["name"] != target_name:
                 raise RuntimeError("整理读回核验不通过，保留计划供后续重试")
+            target_entries[target_cid] = [
+                *[x for x in target_entries[target_cid] if int(x["id"]) != source_id],
+                {"id": source_id, "name": target_name, "is_dir": False,
+                 "size": final.get("size"), "parent_id": target_cid},
+            ]
 
         for item in plan:
             try:
@@ -563,4 +581,5 @@ class Organizer(_MediaLibrary):
                 log.info("整理时目录已不在（%s），重新建目录后再试一次", exc)
                 ctx.log(f"整理时目录已不在（{exc}），重新建目录后再试一次")
                 dir_cache.clear()
+                target_entries.clear()
                 apply(item)

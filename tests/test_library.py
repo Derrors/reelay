@@ -84,6 +84,14 @@ class TestLibraryAndQuality(ServiceCase):
     def test_rates_are_none_without_data(self):
         self.assertEqual(library.source_quality([], {}), [])
 
+    async def test_movie_and_tv_with_same_tmdbid_do_not_collide(self):
+        done_task(self.store, "m1", title="同名电影", media_type="movie", episodes=(), tmdbid=100)
+        done_task(self.store, "t1", title="同名剧集", media_type="tv", episodes=(1, 2), tmdbid=100)
+        groups = self.service.library()["groups"]
+        self.assertEqual(len(groups), 2)
+        self.assertEqual({(g["title"], g["media_type"]) for g in groups},
+                         {("同名电影", "movie"), ("同名剧集", "tv")})
+
 
 if __name__ == "__main__":
     unittest.main()

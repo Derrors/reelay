@@ -8,7 +8,7 @@
 - ``Hook``             —— B 类：钩子（前后插入、可改数据、可拦截）
 - ``EventListener``    —— C 类：事件（旁路响应，失败不影响主流程）
 - 异常：``TransferUncertain`` / ``TransferRejected`` / ``NeedsManual`` / ``ShareUnavailable`` /
-  ``AlreadyStored`` / ``StorageBusy``，Provider 用它们告诉内核该怎么处理
+  ``AlreadyStored`` / ``StorageBusy`` / ``StorageBrowseError``，Provider 用它们告诉内核该怎么处理
 """
 
 from __future__ import annotations
@@ -85,6 +85,14 @@ class StorageBusy(RuntimeError):
     def __init__(self, reason: str, until: float) -> None:
         super().__init__(reason)
         self.until = until
+
+
+class StorageBrowseError(RuntimeError):
+    """浏览目录失败：code 给管理台区分原因，status 是 HTTP 状态码。不把错误伪装成空目录。"""
+
+    def __init__(self, code: str, message: str, status: int = 503) -> None:
+        super().__init__(message)
+        self.code, self.status = code, status
 
 
 class TransferUncertain(RuntimeError):
@@ -279,7 +287,9 @@ class StorageProvider(Protocol):
     # - ``library()``：整理用的网盘接口（iterdir / get_attr / mkdir / rename / move / delete，ID 为 int；
     #   iterdir 遇到目录已不存在时抛 FileNotFoundError）；
     # - ``inspect_share(parsed, describe=...)``：只读查询分享是否可用、有哪些季集（share_probe 用）；
-    # - ``browse(cid, offset, limit)``：列出子目录（管理台选目录用）。
+    # - ``browse(cid, offset, limit)``：列出子目录（管理台选目录用）；
+    # - ``cooldown() -> (until, reason) | None`` / ``restore_cooldown(until, reason)``：风控冷却状态读写；
+    # - ``probe_auth()`` / ``is_auth_failure(error) -> bool``：凭证探活与鉴权失效判定（供 Worker 暂停/恢复）。
 
 
 @runtime_checkable

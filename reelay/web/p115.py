@@ -10,7 +10,34 @@ from pydantic import BaseModel
 
 from ..core import auth115
 from ..core.auth115 import AuthState
-from ..providers.storage import StorageBrowseError
+from ..core.contracts import StorageBrowseError
+
+_COOLDOWN_KEY = ("kernel", "p115_cooldown")
+
+
+def _sync_cooldown_from_db(db, credentials) -> None:
+    """把 Worker 持久化的 115 风控冷却同步到当前 Web 进程，避免冷却期继续发请求打 115。"""
+    if hasattr(credentials, "sync_cooldown"):
+        credentials.sync_cooldown(db.state_get(*_COOLDOWN_KEY))
+
+
+def _sync_cooldown_to_db(db, credentials) -> None:
+    """如果 Web 进程新触发了风控冷却，写回数据库让 Worker 也立即暂停转存。"""
+    cooling = credentials.cooldown() if hasattr(credentials, "cooldown") else None
+    if not cooling:
+        return
+    saved = db.state_get(*_COOLDOWN_KEY) or {}
+    if cooling[0] > float(saved.get("until") or 0):
+        db.state_set(*_COOLDOWN_KEY, {"until": cooling[0], "reason": cooling[1]})
+
+
+def _record_observations(db, credentials) -> None:
+    """把 Web 刚完成的探活结果写入 runtime_health，总览与多进程状态立即一致。"""
+    if credentials.cookie_checked_at:
+        db.heartbeat("p115_cookie", status=credentials.cookie_state, error=credentials.cookie_error)
+    if credentials.oauth_checked_at:
+        db.heartbeat("p115_oauth", status=credentials.oauth_state, error=credentials.oauth_error,
+                     configured=credentials.has_oauth)
 
 
 class CookiePayload(BaseModel):
@@ -50,14 +77,22 @@ def router(service) -> APIRouter:
 
     @api.get("/api/auth115/status")
     async def status():
-        return auth115.get_store().status()
+        return auth115.get_store().status(
+            health=service.store.health_status(),
+            cooldown=service.store.state_get(*_COOLDOWN_KEY),
+        )
 
     @api.post("/api/auth115/ping")
     async def ping():
         store = auth115.get_store()
+        _sync_cooldown_from_db(service.store, store)
         cookie_state, oauth_state = await asyncio.gather(asyncio.to_thread(store.ping_cookie, True),
                                                          asyncio.to_thread(store.ping_oauth, True))
-        return {"cookie": cookie_state, "oauth": oauth_state, "status": store.status()}
+        _record_observations(service.store, store)
+        _sync_cooldown_to_db(service.store, store)
+        return {"cookie": cookie_state, "oauth": oauth_state,
+                "status": store.status(health=service.store.health_status(),
+                                       cooldown=service.store.state_get(*_COOLDOWN_KEY))}
 
     @api.put("/api/auth115/cookie")
     async def set_cookie(payload: CookiePayload):
@@ -68,13 +103,20 @@ def router(service) -> APIRouter:
         if "UID" not in cookies.upper() or "CID" not in cookies.upper():
             raise HTTPException(status_code=422, detail="不像有效的 115 cookie（需包含 UID/CID）")
         store = auth115.get_store()
-        state, error = await asyncio.to_thread(store.probe_cookies, cookies)
+        _sync_cooldown_from_db(service.store, store)
+        try:
+            state, error = await asyncio.to_thread(store.probe_cookies, cookies)
+        finally:
+            _sync_cooldown_to_db(service.store, store)
         if state == AuthState.EXPIRED:
             raise HTTPException(status_code=409, detail="这组 cookie 已失效，没有保存，请重新获取")
         if state != AuthState.ACTIVE:
             raise HTTPException(status_code=409, detail=f"连不上 115 验证这组 cookie，没有保存：{error[:100]}")
         await asyncio.to_thread(store.set_cookies, cookies)
-        return {"ok": True, "state": await asyncio.to_thread(store.ping_cookie, True)}
+        final_state = await asyncio.to_thread(store.ping_cookie, True)
+        _record_observations(service.store, store)
+        _sync_cooldown_to_db(service.store, store)
+        return {"ok": True, "state": final_state}
 
     @api.post("/api/auth115/cookie/qr")
     async def cookie_qr_start():
@@ -82,7 +124,11 @@ def router(service) -> APIRouter:
 
     @api.get("/api/auth115/cookie/qr")
     async def cookie_qr_status(uid: str = Query(...)):
-        return await _call(auth115.get_store().cookie_qr_status, uid, failure="查询 Cookie 扫码状态失败")
+        store = auth115.get_store()
+        result = await _call(store.cookie_qr_status, uid, failure="查询 Cookie 扫码状态失败")
+        if result.get("authenticated"):
+            _record_observations(service.store, store)
+        return result
 
     @api.get("/api/auth115/cookie/qr/image")
     async def cookie_qr_image(uid: str = Query(...)):
@@ -104,6 +150,7 @@ def router(service) -> APIRouter:
     @api.delete("/api/auth115/oauth")
     async def oauth_clear():
         await asyncio.to_thread(auth115.get_store().clear_oauth)
+        service.store.heartbeat("p115_oauth", status=AuthState.UNKNOWN, error="", configured=False)
         return {"ok": True}
 
     @api.get("/api/storage/dirs")
@@ -114,9 +161,13 @@ def router(service) -> APIRouter:
         storage = service.pipeline.reg.get_provider("storage", cfg["defaults"]["storage"])
         if not hasattr(storage, "browse"):
             raise HTTPException(status_code=409, detail=f"存储 {storage.name} 不支持浏览目录")
+        creds = getattr(storage, "_auth", None) or auth115.get_store()
+        _sync_cooldown_from_db(service.store, creds)
         try:
             return await asyncio.to_thread(storage.browse, cid, offset, limit)
         except StorageBrowseError as exc:
             return JSONResponse(status_code=exc.status, content={"detail": str(exc), "code": exc.code})
+        finally:
+            _sync_cooldown_to_db(service.store, creds)
 
     return api

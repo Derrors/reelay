@@ -21,10 +21,10 @@ from typing import Any
 from urllib.error import HTTPError
 
 from ..core import ai, assist, release, runtime
-from ..core.auth115 import AUTH_ERRNOS, OPEN_AUTH_CODES, get_store, is_auth_error
-from ..core.contracts import (AlreadyStored, NeedsManual, PipelineContext, ShareUnavailable, StorageBusy,
-                              TransferRejected, TransferUncertain)
-from ..core.io import run_blocking
+from ..core.auth115 import AUTH_ERRNOS, AuthState, OPEN_AUTH_CODES, get_store, is_auth_error, is_auth_failure
+from ..core.contracts import (AlreadyStored, NeedsManual, PipelineContext, ShareUnavailable, StorageBrowseError,
+                              StorageBusy, TransferRejected, TransferUncertain)
+from ..core.io import cancelled, run_blocking, wait_cancel
 from ..core.registry import register
 from ..core.media import episode_of, is_extra, is_video, resolution_label, resolution_rank, summarize_pairs
 
@@ -54,9 +54,15 @@ def _await_landing(verify, wait: float | None = None):
         try:
             return verify()
         except TransferUncertain:
+            if cancelled():
+                raise
             if time.monotonic() + delay > deadline:
                 raise
-            _sleep(delay)
+            if _sleep is time.sleep:
+                if wait_cancel(delay):
+                    raise
+            else:
+                _sleep(delay)
             delay = min(delay * 1.5, 20.0)
 # 分段电影（CD1/CD2、上下部）：只能整体转存，不能只选一段。
 _MULTIPART_RE = re.compile(r'(?i)(?<![a-z])(?:cd|disc|disk|part|pt)[ ._\-]*\d|[上下]部|[上下]集')
@@ -562,14 +568,6 @@ class P115Drive:
         self._auth.delete([int(x) for x in ids])
 
 
-class StorageBrowseError(RuntimeError):
-    """浏览目录失败：code 给管理台区分原因，status 是 HTTP 状态码。不把错误伪装成空目录。"""
-
-    def __init__(self, code: str, message: str, status: int = 503):
-        super().__init__(message)
-        self.code, self.status = code, status
-
-
 @register(kind='provider', ptype='storage')
 class P115Storage(ShareStorage):
     name = 'p115'
@@ -585,6 +583,46 @@ class P115Storage(ShareStorage):
     def ready(self) -> bool:
         """转存与读取分享需要的 cookie 已配置。"""
         return self._auth.has_cookie
+
+    def cooldown(self) -> tuple[float, str] | None:
+        """当前风控冷却状态（结束时间, 原因），供 Worker 暂停转存/整理。"""
+        return self._auth.cooldown()
+
+    def restore_cooldown(self, until: float, reason: str) -> None:
+        """恢复持久化的风控冷却窗口（主进程重启或跨进程同步）。"""
+        self._auth.restore_cooldown(until, reason)
+
+    @staticmethod
+    def is_auth_failure(error: str | None) -> bool:
+        return is_auth_failure(error)
+
+    async def probe_auth(self) -> dict[str, Any]:
+        """探活 115 cookie 与 OAuth，并按需主动续期 OAuth；返回给 Worker 的状态与告警判断。"""
+        import asyncio
+        auth = self._auth
+        auth.reload_if_changed()
+        try:
+            await asyncio.to_thread(auth.refresh_oauth_if_due)
+        except Exception as exc:  # noqa: BLE001
+            log.warning('115 OAuth 主动续期失败：%s', exc)
+        cookie_state, oauth_state = await asyncio.gather(
+            asyncio.to_thread(auth.ping_cookie, True),
+            asyncio.to_thread(auth.ping_oauth, True),
+        )
+        pause_reason = None
+        if not auth.has_cookie:
+            pause_reason = '未配置 115 cookie，转存与整理已暂停；请在管理台「设置 → 115 网盘」扫码登录'
+        elif cookie_state == AuthState.EXPIRED:
+            pause_reason = (f'115 cookie 已失效（{auth.cookie_error or "需要重新登录"}），转存与整理已暂停；'
+                            '请在管理台「设置 → 115 网盘」重新扫码，恢复后自动继续')
+        return {
+            'pause_reason': pause_reason,
+            'resume': cookie_state == AuthState.ACTIVE,
+            'heartbeats': [
+                ('p115_oauth', {'status': oauth_state, 'error': auth.oauth_error, 'configured': auth.has_oauth}),
+                ('p115_cookie', {'status': cookie_state, 'error': auth.cookie_error, 'with_interval': True}),
+            ],
+        }
 
     def dir_path(self, cid: str) -> str | None:
         """目录在网盘中的完整路径（如 /测试/剧集），供管理台显示真实去向。"""
@@ -892,6 +930,15 @@ class P115Storage(ShareStorage):
 
 def browse_dirs(credentials, cid: str, offset: int = 0, limit: int = 100) -> dict:
     """只读列出 cid 下的子目录：保留长 ID、显式分页，错误不伪装成空目录。"""
+    cooling = credentials.cooldown() if hasattr(credentials, 'cooldown') else None
+    if cooling:
+        until, reason = cooling
+        minutes = max(1, round((until - time.time()) / 60))
+        raise StorageBrowseError(
+            'upstream_restricted',
+            f'115 触发风控，冷却中，约 {minutes} 分钟后恢复（{reason[:60]}）',
+            503,
+        )
     from p115client import check_response
     mode = 'oauth' if credentials.has_oauth else 'cookie'
     try:
@@ -942,6 +989,8 @@ def browse_dirs(credentials, cid: str, offset: int = 0, limit: int = 100) -> dic
                 'next_offset': next_offset, 'total_entries': total, 'via': mode}
     except StorageBrowseError:
         raise
+    except StorageBusy as exc:
+        raise StorageBrowseError('upstream_restricted', str(exc), 503) from exc
     except Exception as exc:
         msg = str(exc)
         status = getattr(exc, 'code', None) if isinstance(exc, HTTPError) else getattr(getattr(exc, 'response', None), 'status_code', None)

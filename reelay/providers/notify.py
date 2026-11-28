@@ -89,7 +89,7 @@ def _drive_path(ctx: PipelineContext) -> str:
     """保存目录在网盘里的路径（Worker 读到后记录）；不知道或目录 CID 已改时用目录别名。"""
     alias = ctx.save_dir_alias or "默认"
     try:
-        saved = runtime.services().store.state_get("kernel", "save_dir_paths", {}) or {}
+        saved = runtime.services().save_dir_paths()
     except RuntimeError:  # 不在管线作用域里（如测试直接调用）
         return alias
     entry = saved.get(alias) or {}

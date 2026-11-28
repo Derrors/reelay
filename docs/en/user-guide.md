@@ -280,7 +280,7 @@ Start with the task details: **why processing stopped, whether any files are alr
 | Situation | Preferred action | Avoid |
 | --- | --- | --- |
 | 115 login expired | Scan the QR code again in Settings and wait for the background service to recover | Deleting tasks or rebuilding the database is unnecessary |
-| 115 anti-abuse cooldown | Wait until the recovery time shown on the page | Restarting usually does not remove the cooldown; repeated operations may worsen the problem |
+| 115 anti-abuse cooldown | Wait until the recovery time shown on the page; if batch transfers repeatedly hit limits, set “任务间隔” (Task interval, `p115.task_interval_sec`) under “设置 → 115 网盘” | Restarting usually does not remove the cooldown; repeated operations may worsen the problem |
 | Share expired or canceled | Check whether the content is still accessible; ignore it if invalid | Retrying an invalid link indefinitely |
 | Transfer outcome unknown | Use “Verify transfer” (「核验转存」) or wait for a background read-only check | Treating an unknown outcome as proof that nothing transferred and sending the same request again |
 | Only some files verified | Decide whether to keep waiting or “Continue with arrived files” (「按已到的继续」) | Assuming partial continuation automatically downloads the missing files |

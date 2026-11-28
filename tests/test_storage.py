@@ -1252,6 +1252,58 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         finally:
             other_store.close()
 
+    async def test_await_landing_wakes_immediately_when_cancelled(self):
+        """停机取消时，转存后的轮询等待应立即结束，不卡满 180 秒。"""
+        from reelay.core.contracts import TransferUncertain
+        from reelay.core.io import run_blocking
+        from reelay.providers.storage import _await_landing
+
+        started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def never_ready():
+            loop.call_soon_threadsafe(started.set)
+            raise TransferUncertain('还没落地')
+
+        task = asyncio.create_task(run_blocking(_await_landing, never_ready, 180.0))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await asyncio.sleep(0.05)  # 已进入 wait_cancel 等待
+        t0 = time.monotonic()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+    async def test_batch_organize_caches_target_dir_and_runs_cleanup_off_event_loop(self):
+        """同一季多集整理只列一次目标季目录，且 _cleanup 在工作线程中执行不阻塞事件循环。"""
+        import threading
+        self.cloud.add_share('share', 'S01E01.mkv', 'S01E02.mkv', 'S01E03.mkv', 'S01E04.mkv')
+        main_thread = threading.current_thread().ident
+        cleanup_threads = []
+        orig_cleanup = self.organizer._cleanup
+
+        def spy_cleanup(ctx, drive):
+            cleanup_threads.append(threading.current_thread().ident)
+            return orig_cleanup(ctx, drive)
+
+        season_listings = []
+        orig_before = self.cloud.before_listing
+
+        def count_season_listings(cid, offset):
+            item = self.cloud.items.get(cid)
+            if item and item.get('is_dir') and item['name'] == 'Season 01':
+                season_listings.append(cid)
+            if orig_before:
+                orig_before(cid, offset)
+
+        self.cloud.before_listing = count_season_listings
+        with patch.object(self.organizer, '_cleanup', spy_cleanup):
+            done = await self.execute(self.task(episodes=(1, 2, 3, 4)))
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertEqual(len(season_listings), 1)  # 4 集整理到同一 Season 01，只列一次目录
+        self.assertEqual(len(cleanup_threads), 1)
+        self.assertNotEqual(cleanup_threads[0], main_thread)  # 清理在工作线程运行
+
     async def test_cancellation_waits_for_inflight_remote_thread(self):
         from reelay.core.io import run_blocking
         started, release = threading.Event(), threading.Event()

@@ -125,12 +125,12 @@ def correction_examples(ctx: PipelineContext) -> list[dict]:
     if limit <= 0:
         return []
     try:
-        store = runtime.services().store
+        services = runtime.services()
     except RuntimeError:
         return []
     examples = []
-    for row in reversed(store.recent_feedback(source=ctx.raw.source, kinds=("correct",), limit=limit,
-                                              exclude_task=ctx.task_id)):
+    for row in reversed(services.recent_feedback(source=ctx.raw.source, kinds=("correct",), limit=limit,
+                                                 exclude_task=ctx.task_id)):
         try:
             expected = validate_resource(dict(row["label"].get("result") or {}), complete=True)
         except ValueError:

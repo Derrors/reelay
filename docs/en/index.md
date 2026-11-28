@@ -19,7 +19,7 @@ hero:
 
 features:
   - title: Identify and filter incoming messages
-    details: Monitor sources with your own Telegram account. AI or rules extract titles, seasons, episodes, and editions, then cross-check them against TMDB and file information.
+    details: Monitor sources with your own Telegram account. AI or rules extract titles, seasons, episodes, and editions (including linked telegra.ph pages), then cross-check them against TMDB and file information.
     link: /en/user-guide#configure-sources
     linkText: Configure your sources
   - title: You decide what to save
@@ -27,7 +27,7 @@ features:
     link: /en/user-guide#choose-your-processing-mode
     linkText: Choose a processing mode
   - title: Follow seasons and track missing episodes
-    details: Subscribe to a season to let eligible new episodes through automatically. Enable the episode-tracking plugin to track episodes added to your library and receive missing-episode reminders.
+    details: Subscribe to a season for automatic approval or enable subscriptions-only filtering. The episode-tracking plugin tracks library episodes and sends missing-episode reminders.
     link: /en/user-guide#subscriptions-and-blocking-titles
     linkText: Learn about subscriptions
   - title: Verify every transfer
@@ -39,7 +39,7 @@ features:
     link: /en/user-guide#save-directories-and-organization
     linkText: Set up organization
   - title: Configure on the web, manage in Telegram
-    details: Use the management console for setup and troubleshooting, the control Bot for approvals, subscriptions, and notifications, and MCP to give external agents query and management tools.
+    details: Use the management console for setup, troubleshooting, and one-click source upgrades, the control Bot for approvals and subscriptions, and MCP for external agents.
     link: /en/agents
     linkText: Explore the interfaces
 ---
@@ -52,5 +52,5 @@ features:
     <a href="./user-guide.html"><strong>Already using Reelay</strong><span>Learn how approval, subscription, and organization settings work in practice, and distinguish approved, queued, and added to library.</span><em>Read the everyday guide →</em></a>
     <a href="./faq.html"><strong>Something is not working</strong><span>Find help by stage, from opening the console and receiving messages to AI identification, 115 rate limits, and organization failures.</span><em>Browse 24 common questions →</em></a>
   </div>
-  <div class="home-note"><strong>Know the limits first:</strong> Reelay does not provide a resource catalog, player, cloud-drive mount, or STRM generation. You must separately configure how your media server reads 115 files. These docs track the source code; features marked “unreleased” may not be in a release image. <a href="./introduction.html#what-reelay-is-not">See the capability boundaries</a> · <a href="https://github.com/Derrors/reelay/releases">See released versions</a></div>
+  <div class="home-note"><strong>Know the limits first:</strong> Reelay does not provide a resource catalog, player, cloud-drive mount, or STRM generation. You must separately configure how your media server reads 115 files. These docs track the source code; check Releases and the changelog for what is included in a release image. <a href="./introduction.html#what-reelay-is-not">See the capability boundaries</a> · <a href="https://github.com/Derrors/reelay/releases">See released versions</a></div>
 </div>

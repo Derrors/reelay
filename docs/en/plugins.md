@@ -121,7 +121,7 @@ class MyListener:
 ```
 
 - `on_rejected` fires for every decision not to save (advertisements, filters, deduplication, works you stopped receiving), not only advertisements. Check `ctx.state` or `ctx.parsed.is_ad` to tell them apart.
-- Events are written to the Outbox in the same transaction as task state, then delivered asynchronously: at least once, a 30-second timeout per attempt, backoff retries up to 8 attempts, and generation order within each task. System alerts and recovery notifications continue retrying for up to 24 hours.
+- Events are written to the Outbox in the same transaction as task state, then delivered asynchronously: at least once, a 30-second timeout per attempt (180 seconds for `on_daily`), backoff retries up to 8 attempts, and generation order within each task. System alerts and recovery notifications continue retrying for up to 24 hours.
 - `ctx` is a snapshot from when the event occurred. Changing it does not change the task.
 - The core emits `on_daily` once a day at `schedule.daily_hour`. `ctx.meta["system"]` includes the date and a summary of the previous 24 hours, suitable for daily reports and inspections. At startup, emission waits for parsing of downtime-backfilled messages, with a maximum delay of 15 minutes.
 - A class can subscribe to only one event. To subscribe to multiple events, write multiple classes with the same `name` so they share one switch; see `reelay/plugins/episode_tracker/`.
@@ -146,7 +146,9 @@ Optional storage Provider methods, defined by `StorageProvider` in `reelay/core/
 | `dir_path(cid)` | Directory path in the cloud drive, used by the console and approval cards to display the real destination |
 | `library()` | Cloud-drive interface for organization: `iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`, with integer IDs; `iterdir` raises `FileNotFoundError` when the directory no longer exists |
 | `inspect_share(parsed, describe=...)` | Read-only queries for share availability and its seasons/episodes, used by the share-probe plugin |
-| `browse(cid, offset, limit)` | List subdirectories for the console's directory picker |
+| `browse(cid, offset, limit)` | List subdirectories for the console's directory picker; raises `StorageBrowseError` on failure |
+| `cooldown()` / `restore_cooldown(until, reason)` | Read and restore risk-control cooldown windows so the Worker can pause and sync across restarts and processes |
+| `probe_auth()` / `is_auth_failure(error)` | Periodically probe credentials and classify auth failures so the Worker can pause and resume transfers |
 
 `save` distinguishes outcomes through exceptions. `TransferRejected` means the drive explicitly rejected the request and definitely did not transfer anything, so resending is allowed. `TransferUncertain` means the request may already have executed; all subsequent handling must be verification only. If the drive's response to that request is available, put it in the exception's `response`; the core records it in the task trace for diagnosis. `StorageBusy(reason, until)` means the drive temporarily refuses all requests or deferred this request, and this request did not execute. The task resumes at `until`, without being counted as a failure. `prepare`, `reconcile`, and optional methods also raise `StorageBusy` under the same conditions.
 
@@ -190,7 +192,9 @@ Write to `ctx.parsed`:
 | `genre_ids` | Integer list of TMDB genre IDs, replacing the AI's values entirely | Two-level classification (`plugins/organizer/category.yaml`, such as 16 = Animation) |
 | `origin_country` | Uppercase two-letter country/region codes; keep the AI's values if the source has none, rather than clearing them | Two-level classification |
 | `raw_fields["tmdbid"]` | TMDB entry ID, an integer | Work identity, so library deduplication, subscriptions, and episode tracking distinguish titles with the same name; the `tmdbid` naming variable, included as `[tmdbid=…]` by default; aired-episode queries for episode tracking |
-| `raw_fields["poster_path"]` | TMDB image path such as `/abc.jpg`, not a full URL | Console posters, combined with `https://image.tmdb.org/t/p/<尺寸>`, where `<尺寸>` is the image size; a text cover is shown if absent |
+| `raw_fields["poster_path"]` | TMDB poster path such as `/abc.jpg`, not a full URL | Console posters, combined with `https://image.tmdb.org/t/p/<尺寸>`, where `<尺寸>` is the image size; a text cover is shown if absent |
+| `raw_fields["backdrop_path"]` | TMDB landscape backdrop path such as `/xyz.jpg` | Console detail banners and frosted backgrounds, and Telegram approval/saved notification cards |
+| `raw_fields["original_title"]` / `overview` / `rating` / `languages` / `cast` | Original title, overview (≤500 chars), rating, languages, and cast | Console library cards, task details, and Telegram notifications |
 
 Write to `ctx.meta["tmdb"]`. Deterministic confidence is calculated after all `after_parse` Hooks and uses these results (`reelay/core/confidence.py`):
 
@@ -203,7 +207,7 @@ Write to `ctx.meta["tmdb"]`. Deterministic confidence is calculated after all `a
 
 Other fields, such as `candidates`, `kind`, and `score`, are only for diagnosis in task details; the core does not read them.
 
-Refreshing existing tasks: an `after_parse` Hook may implement `needs_refresh(ctx) -> bool`. At main-process startup, the core asks each Hook about pending approvals and stored tasks, rerunning those that return True without calling the LLM again. Pending approvals adopt the entire new result and recalculate confidence. Stored tasks already have fixed titles, paths, and deduplication keys, so only `poster_path` is filled in, and only when the title is unchanged. Refreshing updates the snapshot without changing the task's update time, leaving approval timeouts and library statistics unaffected. `tmdb_enrich` returns True for tasks identified before its key was configured, which have a `note`, or whose previous query failed, which have an `error`. Configure TMDB and restart to enrich existing tasks with normalized metadata and posters.
+Refreshing existing tasks: an `after_parse` Hook may implement `needs_refresh(ctx) -> bool`. At main-process startup, the core asks each Hook about pending approvals and stored tasks, rerunning those that return True without calling the LLM again. Pending approvals adopt the entire new result and recalculate confidence. Stored tasks already have fixed titles, paths, and deduplication keys, so only `poster_path` and `backdrop_path` are filled in, and only when the title is unchanged. Refreshing updates the snapshot without changing the task's update time, leaving approval timeouts and library statistics unaffected. `tmdb_enrich` returns True for tasks identified before its key was configured, which have a `note`, or whose previous query failed, which have an `error`. Configure TMDB and restart to enrich existing tasks with normalized metadata and posters.
 
 There are two ways to add another data source:
 
@@ -268,8 +272,10 @@ Methods provided by `services()`:
 | `ignored_works()` | Titles marked as no longer accepted |
 | `stored_series()` | Stored episodes grouped by (work, season): `[{work, name, season, episodes}]`. Query a work's stored episodes for a season with `works.episodes(stored, works.identity(片名, 年份, tmdbid), 季)`, where the placeholders are title, year, and season |
 | `task(task_id)` / `task_record(task_id)` | Task snapshot (`PipelineContext`) / task row, including state, error, and update time |
+| `save_task(ctx)` | Persist a task snapshot (for Hooks that record mid-execution checkpoints) |
+| `save_dir_paths()` | Cached cloud-drive paths for each save-directory alias, updated periodically by the Worker |
 | `title_media_types()` / `titles_since(since)` | Title → media type; titles newly received after a given time |
-| `recent_feedback(source=, kinds=, limit=)` | Recent manual decisions—approvals, ignores, corrections—with links and access codes removed from the text |
+| `recent_feedback(source=, kinds=, limit=, exclude_task=)` | Recent manual decisions—approvals, ignores, corrections—with links and access codes removed from the text |
 
 Do not use direct module imports to couple extensions to one another or the core to individual extensions. An extension declares what it can answer in `provides`, a mapping of capability name → method name. The core and other extensions call it through `services().query(能力名, ...)`, replacing `能力名` with the capability name. A disabled or absent extension returns None, and callers handle the capability as unavailable. Built-in capabilities:
 

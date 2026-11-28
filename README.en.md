@@ -21,8 +21,8 @@ Self-hosted · AI / rules · Approval & subscriptions · Verified transfers · A
 <br>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-  <img src="docs/assets/flow-light.svg" width="860" alt="Listen → Recognize → Approve → Transfer → Library">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark-en.svg">
+  <img src="docs/assets/flow-light-en.svg" width="860" alt="Listen → Identify → Review → Transfer → Library">
 </picture>
 
 </div>

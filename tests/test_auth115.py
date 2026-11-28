@@ -374,6 +374,38 @@ class TestCredentialStore(unittest.TestCase):
             with self.assertRaises(KeyError):
                 store.qr_status("u2")
 
+    def test_oauth_auto_refresh_keeps_client_cache_and_active_state(self):
+        self.store.save_tokens("old-a", "old-r")
+        fake = type("M", (), {"P115OpenClient": FakeOpenClient})()
+        with patch.dict("sys.modules", {"p115client": fake}):
+            client = self.store.open_client()
+            self.store.oauth_state = auth115.AuthState.ACTIVE
+            self.store.oauth_checked_at = time.time()
+            client.refresh_access_token()
+            # 自动续期不应销毁当前复用的客户端实例，也不应把已探活的 ACTIVE 状态重置为 UNKNOWN
+            self.assertIs(self.store.open_client(), client)
+            self.assertEqual(self.store.oauth_state, auth115.AuthState.ACTIVE)
+            self.assertEqual(self.store.access_token, "new-a")
+
+    def test_status_merges_shared_worker_health_and_cooldown(self):
+        self.store.set_cookies("UID=1;CID=2;SEID=3")
+        now = time.time()
+        health = {
+            "p115_cookie": {"status": auth115.AuthState.ACTIVE, "error": "", "updated_at": now + 10},
+        }
+        cooldown = {"until": now + 300, "reason": "操作太频繁"}
+        st = self.store.status(health=health, cooldown=cooldown)
+        self.assertEqual(st["cookie"]["state"], auth115.AuthState.ACTIVE)
+        self.assertEqual(st["cookie"]["checked_at"], now + 10)
+        self.assertTrue(st["traffic"]["cooling_down"])
+        self.assertEqual(st["traffic"]["cooldown_reason"], "操作太频繁")
+        # 重新扫码更新 cookie 后，Worker 之前的旧 EXPIRED 观察不能覆盖新凭证
+        stale_health = {
+            "p115_cookie": {"status": auth115.AuthState.EXPIRED, "error": "过期", "updated_at": now - 60},
+        }
+        st_after = self.store.status(health=stale_health)
+        self.assertEqual(st_after["cookie"]["state"], auth115.AuthState.UNKNOWN)
+
 
 if __name__ == "__main__":
     unittest.main()

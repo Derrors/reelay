@@ -83,8 +83,7 @@ class OverviewMixin(ServiceBase):
         }
 
     def _recent(self) -> dict[str, int]:
-        summary = self.store.summary_since(time.time() - 86400)
-        return {"received_24h": summary["received"], "done_24h": summary["done_count"]}
+        return self.store.recent_counts(time.time() - 86400)
 
     def connection_status(self) -> dict[str, dict[str, Any]]:
 
@@ -145,12 +144,12 @@ class OverviewMixin(ServiceBase):
         found = self.pipeline.query("task_explanation", task_id)
         return found if found and (state is None or found.get("state") == state) else None
 
-    def _auto_target(self, ctx: PipelineContext | None) -> dict[str, str | None]:
+    def _auto_target(self, ctx: PipelineContext | None, *, paths: dict[str, str] | None = None) -> dict[str, str | None]:
         """待审批任务不改目录时的去向：auto_dir 是「别名/分类」，auto_path 是网盘真实路径（未知时为 None）。"""
         if not ctx:
             return {"auto_dir": None, "auto_path": None}
         label = self.pipeline.target_preview(ctx)
-        path = self.pipeline.display_target(label)
+        path = self.pipeline.display_target(label, paths=paths)
         return {"auto_dir": label, "auto_path": path if path != label else None}
 
     def get_task(self, task_id: str) -> dict[str, Any]:

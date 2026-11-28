@@ -38,13 +38,14 @@ class HealthRepository:
         return result
 
     def raise_alert(self, key: str, text: str, targets: list[str]) -> bool:
-        """告警只在状态由正常变为异常时通知一次；持续异常只更新文案。"""
+        """告警只在状态由正常变为异常时通知一次；持续异常且文案不变时不重复写库。"""
         now = time.time()
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
-            row = self._conn.execute("SELECT active FROM alerts WHERE key=?", (key,)).fetchone()
+            row = self._conn.execute("SELECT active, text FROM alerts WHERE key=?", (key,)).fetchone()
             if row and row["active"]:
-                self._conn.execute("UPDATE alerts SET text=?, updated_at=? WHERE key=?", (text, now, key))
+                if row["text"] != text:
+                    self._conn.execute("UPDATE alerts SET text=?, updated_at=? WHERE key=?", (text, now, key))
                 return False
             self._conn.execute(
                 "INSERT INTO alerts VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "

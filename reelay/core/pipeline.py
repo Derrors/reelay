@@ -42,6 +42,8 @@ from . import confidence, ignored, messages, runtime, subscriptions, works
 
 log = logging.getLogger("reelay.pipeline")
 LATE_ALERT_SEC = 120  # 告警晚于发生这么久才送达时，注明发生的时间
+DELIVERY_TIMEOUT_SEC = 30  # 单次通知与常规事件投递超时（秒）
+DAILY_DELIVERY_TIMEOUT_SEC = 180  # on_daily 系统事件（追更巡检、AI 日报）超时（秒）
 
 
 class Pipeline:
@@ -179,10 +181,10 @@ class Pipeline:
         return {alias: item["path"] for alias, item in saved.items()
                 if str(self.cfg["save_dirs"].get(alias)) == item.get("cid")}
 
-    def display_target(self, label: str) -> str:
+    def display_target(self, label: str, *, paths: dict[str, str] | None = None) -> str:
         """把「别名/分类」换成网盘真实路径，如「剧集/国产剧集」→「/测试/剧集/国产剧集」；未知时原样返回。"""
         alias, _, rest = label.partition("/")
-        root = self.dir_paths().get(alias)
+        root = (self.dir_paths() if paths is None else paths).get(alias)
         if not root:
             return label
         return f"{root.rstrip('/')}/{rest}" if rest else root
@@ -302,8 +304,10 @@ class Pipeline:
                         obj = next(obj for obj in self.reg.listeners_for(row["event"])
                                    if self.reg.extension_name(obj) == row["target"])
                         callback = obj.handle(ctx)
+                timeout = (DAILY_DELIVERY_TIMEOUT_SEC
+                           if row["kind"] == "event" and row["event"] == "on_daily" else DELIVERY_TIMEOUT_SEC)
                 with self.scope(cfg):
-                    await asyncio.wait_for(callback, timeout=30)
+                    await asyncio.wait_for(callback, timeout=timeout)
             except Exception as exc:
                 category = type(exc).__name__
                 seconds = getattr(exc, "seconds", None)

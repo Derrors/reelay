@@ -11,10 +11,19 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { storageApi, type IAuth115Side, type QrMode } from '@/api/storage';
 import { useAsync } from '@/hooks/useAsync';
+import { useLiveReload } from '@/hooks/useLiveReload';
 import { fullTime, relativeTime } from '@/lib/format';
 import { confirmDialog } from '@/lib/confirm';
+import type { ChangeScope } from '@/lib/realtime';
 import { connectionMeta } from '@/lib/status';
 import { errorMessage } from '@/lib/utils';
+
+const RUNTIME_SCOPES: ChangeScope[] = ['runtime'];
+
+function cooldownText(seconds: number): string {
+  if (seconds >= 60) return `${Math.ceil(seconds / 60)} 分钟`;
+  return `${Math.max(1, seconds)} 秒`;
+}
 
 function SideBadge({ side }: { side?: IAuth115Side }) {
   const meta = connectionMeta(side?.configured ? side.state : 'not_configured');
@@ -54,6 +63,7 @@ function MethodCard({ icon: Icon, step, title, side, description, detail, childr
 export default function Auth115Card() {
   const loaded = useAsync(() => storageApi.auth115Status(), [], '读取 115 连接状态失败');
   const { reload: loadStatus, mutate } = loaded;
+  useLiveReload(RUNTIME_SCOPES, loadStatus);
   const status = loaded.data;
   const statusError = loaded.error;
   const [cookieText, setCookieText] = useState('');
@@ -246,7 +256,7 @@ export default function Auth115Card() {
       {status?.traffic?.cooling_down ? (
         <div className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/12 px-3.5 py-2.5 text-[13px] leading-6">
           <AlertTriangle className="mt-1 size-4 shrink-0 text-warning" />
-          <span>115 暂时限制了操作频率，约 <b className="tabular-nums">{status.traffic.cooldown_remaining ?? 0}</b> 秒后自动恢复。期间系统会自动等待，不会反复重试。</span>
+          <span>115 暂时限制了操作频率，约 <b className="tabular-nums">{cooldownText(status.traffic.cooldown_remaining ?? 0)}</b> 后自动恢复。期间系统会自动等待，不会反复重试。</span>
         </div>
       ) : null}
 

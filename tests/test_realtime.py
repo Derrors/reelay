@@ -37,6 +37,14 @@ class TestSnapshot(RealtimeCase):
         self.assertEqual(self.changed(), ["deliveries"])
         self.store.raise_alert("source", "断开", ["console"])
         self.assertIn("runtime", self.changed())
+        before = self.store.active_alerts()[0]["updated_at"]
+        # 持续异常且文案不变时，不重复写库、也不触发 SSE 反复广播
+        self.assertFalse(self.store.raise_alert("source", "断开", ["console"]))
+        self.assertEqual(self.store.active_alerts()[0]["updated_at"], before)
+        self.assertEqual(self.changed(), [])
+        # 文案变化时更新并通知前端
+        self.assertFalse(self.store.raise_alert("source", "断开超过 5 分钟", ["console"]))
+        self.assertIn("runtime", self.changed())
 
 
 class TestBroadcast(RealtimeCase):

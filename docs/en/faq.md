@@ -191,7 +191,7 @@ Handle login expiration and anti-abuse restrictions separately:
 - **Expired login**: scan the QR code again in the console; the background service will recover.
 - **Too-frequent operations / anti-abuse cooldown**: wait for the cooldown to end. Cooldown state persists across restarts, and repeated retries may not help.
 
-When a large backlog appears, check the number of sources, rules, and scope of automatic processing instead of continually increasing concurrency.
+When a large backlog appears, check the number of sources, rules, and scope of automatic processing instead of continually increasing concurrency. If other tools such as MoviePilot or STRM generators share the same 115 account, lower the request rates or set “任务间隔” (Task interval, `p115.task_interval_sec`) to 5–30 seconds under “设置 → 115 网盘” (Settings → 115 Drive) to space out batch transfers.
 
 ### 22. The task is in the library. Why can Jellyfin / Emby not see it?
 

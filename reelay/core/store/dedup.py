@@ -93,9 +93,10 @@ class DedupRepository:
     def stored_episode_pairs(self, work: dict, cid: str, provider: str = "p115") -> list[list[int]]:
         """这部作品在目标目录已入库的 [季, 集]；分享清单据此排除已入库的集。"""
         prefix = f"{_target_prefix(cid, provider)}:"
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
         pairs = set()
-        for row in self._conn.execute("SELECT key FROM dedup WHERE kind=? AND substr(key, 1, ?)=?",
-                                      (DEDUP_EPISODE, len(prefix), prefix)):
+        for row in self._conn.execute("SELECT key FROM dedup WHERE kind=? AND key>=? AND key<?",
+                                      (DEDUP_EPISODE, prefix, upper)):
             found = split_episode_key(row["key"][len(prefix):])
             if found and works.same(found[0], work):
                 pairs.add(found[1:])

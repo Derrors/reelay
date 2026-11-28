@@ -46,17 +46,27 @@ class FollowMixin(ServiceBase):
         subs = self.store.subscriptions()
         stored = self.store.stored_series()
         report = (self.pipeline.query("episode_report") or {}).get("series", {})
+        meta = self.store.subscription_metadata(
+            [item["tmdbid"] for item in subs if item["tmdbid"]],
+            [item["title"] for item in subs if not item["tmdbid"]],
+        )
+        remembered_genres = self.store.state_get(*GENRES, {}) or {}
         items = []
         for item in subs:
-            titles = {item["title"], *(self.store.titles_for_tmdbid(item["tmdbid"]) if item["tmdbid"] else [])}
+            tmdb_info = meta["by_tmdbid"].get(int(item["tmdbid"])) if item["tmdbid"] else None
+            titles = {item["title"], *(tmdb_info["titles"] if tmdb_info else ())}
             have = sorted(works.episodes(stored, works.identity(item["title"], tmdbid=item["tmdbid"]), item["season"]))
             entry = next((report[f"{title}|S{item['season']:02d}"] for title in titles
                           if f"{title}|S{item['season']:02d}" in report), {})
-            artwork = self.store.artwork_for_tmdbid(item["tmdbid"]) if item["tmdbid"] else \
-                {"poster_path": None, "backdrop_path": None}
+            artwork = {"poster_path": tmdb_info["poster_path"] if tmdb_info else None,
+                       "backdrop_path": tmdb_info["backdrop_path"] if tmdb_info else None}
             aired = entry.get("aired")
+            found_genres = (tmdb_info["genres"] if tmdb_info else None) if item["tmdbid"] else meta["by_title"].get(item["title"])
+            if not found_genres and item["tmdbid"]:
+                remembered = remembered_genres.get(str(item["tmdbid"]))
+                found_genres = (remembered, "tv") if remembered is not None else None
             items.append({**item, "have": have, "missing": aired_gaps(have, aired), "aired": aired,
-                          "category": self._tv_category(item, sorted(titles)), **artwork})
+                          "category": tv_category(*(found_genres or ([], None))), **artwork})
         # 放行方式按来源设置，defaults 只是兜底，只报告实际在监听的来源
         deciders = self.pipeline.reg.providers.get("decision", {})
         inactive = ["、".join(source_bots(s)) for s in cfg["sources"]
@@ -193,8 +203,8 @@ class FollowMixin(ServiceBase):
         if record is None:
             raise ConflictError(f"已经订阅过《{entry['title']}》第 {entry['season']} 季")
         await self._remember_genres(record)
-        pending = [row["task_id"] for row in self.store.list_by_state(TaskState.PENDING_APPROVAL, 1000)
-                   if (ctx := self.store.get_task(row["task_id"])) and subscriptions.match(
+        pending = [ctx.task_id for _, ctx in self.store.list_task_contexts([TaskState.PENDING_APPROVAL], 1000)
+                   if subscriptions.match(
                        [record], ctx.parsed, ctx.meta.get("tmdb", {}), seasons=subscriptions.seasons_of(ctx),
                        auto_only=False)]
         return {"subscription": record, "pending": pending}
@@ -300,9 +310,8 @@ class FollowMixin(ServiceBase):
         entry = ignored.entry_for(ctx.parsed, ctx.meta.get("tmdb", {}))
         work = self.store.add_ignored_work(ignored.key(entry), entry)
         rejected = []
-        for row in self.store.list_by_state(TaskState.PENDING_APPROVAL, 1000):
-            other = self.store.get_task(row["task_id"])
-            if other and (other.task_id == task_id or ignored.match([work], other.parsed, other.meta.get("tmdb", {}))):
+        for _, other in self.store.list_task_contexts([TaskState.PENDING_APPROVAL], 1000):
+            if other.task_id == task_id or ignored.match([work], other.parsed, other.meta.get("tmdb", {})):
                 try:
                     await self.reject(other.task_id)
                     rejected.append(other.task_id)

@@ -44,12 +44,22 @@ def _error_responses(app: FastAPI) -> None:
     app.add_exception_handler(Exception, unexpected)
 
 
+class _ImmutableAssets(StaticFiles):
+    """Vite 构建的 /assets/* 均带内容哈希，允许长期强缓存，减少刷新时的条件请求。"""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 def _frontend(app: FastAPI, frontend: Path) -> None:
     """生产构建（web/dist）由同一个服务托管；未命中的 /api/* 返回 404，其余路径回落到 index.html。"""
     if not frontend.exists():
         return
     if (frontend / "assets").exists():
-        app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")
+        app.mount("/assets", _ImmutableAssets(directory=frontend / "assets"), name="assets")
     index = (frontend / "index.html").resolve()
 
     @app.get("/{path:path}", include_in_schema=False)
@@ -60,11 +70,12 @@ def _frontend(app: FastAPI, frontend: Path) -> None:
         if not candidate.is_relative_to(frontend):
             raise HTTPException(status_code=404, detail="文件不存在")
         if path and candidate.is_file():
-            return FileResponse(candidate)
+            headers = {"Cache-Control": "no-cache"} if candidate == index else None
+            return FileResponse(candidate, headers=headers)
         # index 必须是 frontend 内的普通文件（拒绝越界软链）
         if not index.is_relative_to(frontend) or not index.is_file() or index.is_symlink():
             raise HTTPException(status_code=404, detail="文件不存在")
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path | None = None) -> FastAPI:

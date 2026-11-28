@@ -227,7 +227,9 @@ def router(store, service) -> APIRouter:
 
     @api.put("/api/settings/secrets")
     async def update_secrets(payload: SecretsPayload, request: Request):
-        status = service.update_secrets(payload.changes, current_password=payload.current_password)
+        # 修改或校验 Web 登录密码需执行 20 万轮 PBKDF2：放进线程里，不阻塞事件循环
+        status = await asyncio.to_thread(service.update_secrets, payload.changes,
+                                         current_password=payload.current_password)
         if "web_password" not in payload.changes:
             return status
         # 改了或清除了 Web 密码：其他已登录的会话全部失效，当前页面换一个新会话继续使用

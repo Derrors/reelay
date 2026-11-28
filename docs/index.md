@@ -19,7 +19,7 @@ hero:
 
 features:
   - title: 消息进来，先识别与筛选
-    details: 用自己的 Telegram 账号监听来源；AI 或规则提取片名、季集与版本，再结合 TMDB 和文件信息核对。
+    details: 用自己的 Telegram 账号监听来源；AI 或规则提取片名、季集与版本（支持 telegra.ph 链接页），再结合 TMDB 和文件信息核对。
     link: /user-guide#配置监听来源
     linkText: 配置你的来源
   - title: 是否保存，由你掌控
@@ -27,7 +27,7 @@ features:
     link: /user-guide#选择适合你的处理方式
     linkText: 选择处理方式
   - title: 按季追剧，关注缺集
-    details: 订阅某一季，符合条件的新集自动通过；启用追更插件后，记录已入库的集并提醒缺集。
+    details: 支持按季订阅自动放行与「仅处理订阅」过滤；启用追更插件后，记录已入库的集并提醒缺集。
     link: /user-guide#追剧订阅与不再接收
     linkText: 了解追剧订阅
   - title: 转存之后，还要核验
@@ -39,7 +39,7 @@ features:
     link: /user-guide#保存目录与整理
     linkText: 设置整理方式
   - title: 网页配置，Telegram 日常操作
-    details: 管理台用于配置和排查，控制 Bot 用于审批、追剧和通知；MCP 为外部 Agent 提供查询与管理工具。
+    details: 管理台用于配置、排查与源码一键升级，控制 Bot 用于审批、追剧和通知；MCP 为外部 Agent 提供查询与管理工具。
     link: /agents
     linkText: 了解操作入口
 ---
@@ -52,5 +52,5 @@ features:
     <a href="./user-guide.html"><strong>已经开始使用</strong><span>按场景理解审批、订阅与整理设置，分清“批准”“排队”和“已入库”。</span><em>查看日常使用指南 →</em></a>
     <a href="./faq.html"><strong>某一步遇到问题</strong><span>从页面访问、收不到消息，到 AI 识别、115 风控和整理失败，按阶段查找。</span><em>查看 24 个常见问题 →</em></a>
   </div>
-  <div class="home-note"><strong>先了解边界：</strong>Reelay 不提供资源库、播放器、网盘挂载或 STRM 生成；媒体服务器读取 115 文件需另行配置。文档跟随源码，标记为“未发布”的功能不一定在正式镜像中。<a href="./introduction.html#它不是什么">查看能力边界</a> · <a href="https://github.com/Derrors/reelay/releases">查看正式版本</a></div>
+  <div class="home-note"><strong>先了解边界：</strong>Reelay 不提供资源库、播放器、网盘挂载或 STRM 生成；媒体服务器读取 115 文件需另行配置。文档跟随源码更新，最新正式版内容请以 Releases 与更新日志为准。<a href="./introduction.html#它不是什么">查看能力边界</a> · <a href="https://github.com/Derrors/reelay/releases">查看正式版本</a></div>
 </div>

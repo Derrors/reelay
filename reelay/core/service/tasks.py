@@ -24,12 +24,13 @@ _BUSY = (TaskState.RECEIVED, TaskState.PARSED, TaskState.QUEUED, TaskState.SAVIN
 class TaskOpsMixin(ServiceBase):
     """任务的人工操作；只改任务状态，115 操作由 Worker 执行。"""
 
-    async def approve(self, task_id: str, *, save_dir_alias: str | None = None) -> None:
+    async def approve(self, task_id: str, *, save_dir_alias: str | None = None,
+                      _advice_context: dict[str, Any] | None = None) -> None:
         """save_dir_alias 是手动指定的目录：与自动分类不一致时直接存入，不套用分类子目录。"""
         ctx = self._require_context(task_id)
         if ctx.state != TaskState.PENDING_APPROVAL:
             raise ConflictError("任务不是待审批状态")
-        advice = self.advice_action(ctx)
+        advice = self.advice_action(ctx, context=_advice_context)
         target = self.pipeline.target_preview(ctx)
         if save_dir_alias:
             self._validate_alias(save_dir_alias)
@@ -46,15 +47,17 @@ class TaskOpsMixin(ServiceBase):
         except Exception as exc:  # noqa: BLE001 - 订阅建议不影响批准
             log.warning("订阅建议生成失败：%s", exc)
 
-    def task_actions(self, ctx: PipelineContext) -> list[str]:
+    def task_actions(self, ctx: PipelineContext, *, subs: list[dict[str, Any]] | None = None) -> list[str]:
         """这条任务现在允许的人工操作（管理台按它显示按钮）；判断与各操作自己的检查一致。"""
         state, storage = ctx.state, ctx.meta.get("storage") or {}
         unknown_transfer = storage.get("phase") == "receiving" and bool(storage.get("manifest"))
         out: list[str] = []
         if state == TaskState.PENDING_APPROVAL:
             out += ["approve", "reject"]
-            if subscriptions.subscribable(ctx) and not subscriptions.subscribed(self.store.subscriptions(), ctx):
-                out.append("subscribe")
+            if subscriptions.subscribable(ctx):
+                active_subs = self.store.subscriptions() if subs is None else subs
+                if not subscriptions.subscribed(active_subs, ctx):
+                    out.append("subscribe")
         if state == TaskState.FAILED:
             out.append("retry")
         if state == TaskState.NEED_MANUAL:
@@ -78,12 +81,22 @@ class TaskOpsMixin(ServiceBase):
         每条返回 ``{task_id, ok, state}``，失败时 ``{task_id, ok: False, error, stale}``：stale 表示任务不在可操作的
         状态（多半是期间已被处理）或已不存在。
         """
-        operations = {"approve": lambda task_id: self.approve(task_id, save_dir_alias=save_dir_alias),
-                      "reject": self.reject, "retry": self.retry, "reparse": self.reparse}
+        unique_ids = list(dict.fromkeys(task_ids))
+        shared_advice = (self._advice_context()
+                         if action in ("approve", "reject") and len(unique_ids) > 1 and self.pipeline.cfg["ai"]["advice"]
+                         else None)
+        shared_stored = (shared_advice["stored"] if shared_advice is not None
+                         else (self.store.stored_series() if action == "reject" and len(unique_ids) > 1 else None))
+        operations = {
+            "approve": lambda task_id: self.approve(task_id, save_dir_alias=save_dir_alias, _advice_context=shared_advice),
+            "reject": lambda task_id: self.reject(task_id, _advice_context=shared_advice, _stored_series=shared_stored),
+            "retry": self.retry,
+            "reparse": self.reparse,
+        }
         if action not in operations:
             raise ValueError(f"批量操作只能是 {'、'.join(operations)}")
         results = []
-        for task_id in dict.fromkeys(task_ids):
+        for task_id in unique_ids:
             try:
                 await operations[action](task_id)
             except (ConflictError, NotFoundError) as exc:
@@ -99,7 +112,8 @@ class TaskOpsMixin(ServiceBase):
             results.append({"task_id": task_id, "ok": True, "state": ctx.state.value if ctx else None})
         return results
 
-    async def reject(self, task_id: str) -> None:
+    async def reject(self, task_id: str, *, _advice_context: dict[str, Any] | None = None,
+                     _stored_series: list[dict[str, Any]] | None = None) -> None:
         """忽略：待审批的资源不转存；失败或待人工的任务不再处理（见 dismiss）。"""
         ctx = self.store.get_task(task_id)
         if not ctx:
@@ -107,13 +121,15 @@ class TaskOpsMixin(ServiceBase):
         if ctx.state in (TaskState.FAILED, TaskState.NEED_MANUAL):
             self.dismiss(ctx)
             return
-        advice = self.advice_action(ctx) if ctx and ctx.state == TaskState.PENDING_APPROVAL else None
+        advice = (self.advice_action(ctx, context=_advice_context)
+                  if ctx and ctx.state == TaskState.PENDING_APPROVAL else None)
         if not await self.pipeline.reject(task_id):
             raise ConflictError("任务不是待审批状态")
         # 分享已失效、或消息里的集都已入库（重复）时忽略，不说明你不想要这部资源：不记为样本，
         # 以免影响偏好参考（AI 会当成你不想要这部剧）、通过率与来源质量建议
+        stored = self.store.stored_series() if _stored_series is None else _stored_series
         if (ctx.meta.get("share") or {}).get("status") != "unavailable" and \
-                not works.already_stored(self.store.stored_series(), ctx):
+                not works.already_stored(stored, ctx):
             self._record(ctx, "reject", {}, advice)
 
     def dismiss(self, ctx: PipelineContext) -> None:

@@ -50,6 +50,7 @@ class UpdateCheck:
 
     async def handle(self, ctx: PipelineContext) -> None:
         services = runtime.services()
-        result = await asyncio.to_thread(updates.check, services.store)
-        if runtime.plugin_config(self.name).get("notify", True) and updates.take_notice(services.store, result):
+        state = services.state(self.name)
+        result = await asyncio.to_thread(updates.check, state)
+        if runtime.plugin_config(self.name).get("notify", True) and updates.take_notice(state, result):
             services.notify(render(result), key=self.name, html=True)

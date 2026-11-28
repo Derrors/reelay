@@ -22,7 +22,6 @@ import logging
 import os
 import time
 
-from .auth115 import is_auth_failure
 from .contracts import MAX_AUTO_RETRIES, StorageBusy, TaskState
 from .pipeline import Pipeline
 from .store import Store
@@ -224,10 +223,41 @@ class Worker:
             queued += 1
         return queued
 
-    async def check_auth(self) -> None:
-        """探活 115 凭证并据此暂停/恢复转存；暂停期间缩短探活间隔以便尽快恢复。"""
-        from .auth115 import AuthState, get_store as get_auth115_store
+    def _storage(self):
+        """当前默认存储 Provider；未注册时（如精简单元测试）返回 None。"""
+        name = (self.pipeline.cfg.get("defaults") or {}).get("storage")
+        return self.pipeline.reg.providers.get("storage", {}).get(name) if name else None
 
+    def _is_auth_failure(self, error: str | None) -> bool:
+        storage = self._storage()
+        if storage is not None and hasattr(storage, "is_auth_failure"):
+            return bool(storage.is_auth_failure(error))
+        if (self.pipeline.cfg.get("defaults") or {}).get("storage") == "p115":
+            from .auth115 import is_auth_failure
+            return is_auth_failure(error)
+        return False
+
+    async def check_auth(self) -> None:
+        """探活存储凭证并据此暂停/恢复转存；暂停期间缩短探活间隔以便尽快恢复。"""
+        storage = self._storage()
+        if storage is not None and hasattr(storage, "probe_auth"):
+            result = await storage.probe_auth()
+            if result.get("pause_reason"):
+                self.pause_storage(result["pause_reason"])
+            elif result.get("resume"):
+                self.resume_storage()
+            interval = 30 if self.storage_paused else AUTH_CHECK_SEC
+            self._next_auth_check = time.time() + interval
+            for component, payload in result.get("heartbeats") or ():
+                data = dict(payload)
+                if data.pop("with_interval", False):
+                    data["check_interval"] = interval
+                self.store.heartbeat(component, **data)
+            return
+        if (self.pipeline.cfg.get("defaults") or {}).get("storage") != "p115":
+            self._next_auth_check = time.time() + AUTH_CHECK_SEC
+            return
+        from .auth115 import AuthState, get_store as get_auth115_store
         auth = get_auth115_store()
         auth.reload_if_changed()
         try:
@@ -240,7 +270,7 @@ class Worker:
         )
         self.store.heartbeat("p115_oauth", status=oauth_state, error=auth.oauth_error,
                              configured=auth.has_oauth)
-        if self.pipeline.cfg["defaults"]["storage"] == "p115" and not auth.has_cookie:
+        if not auth.has_cookie:
             self.pause_storage("未配置 115 cookie，转存与整理已暂停；请在管理台「设置 → 115 网盘」扫码登录")
         elif cookie_state == AuthState.EXPIRED:
             self.pause_storage(f"115 cookie 已失效（{auth.cookie_error or '需要重新登录'}），转存与整理已暂停；"
@@ -249,7 +279,6 @@ class Worker:
             self.resume_storage()
         interval = 30 if self.storage_paused else AUTH_CHECK_SEC
         self._next_auth_check = time.time() + interval
-        # 探活按间隔进行，带上间隔供管理台判断这条观察是否过期
         self.store.heartbeat("p115_cookie", status=cookie_state, error=auth.cookie_error, check_interval=interval)
 
     def pause_storage(self, reason: str, kind: str = "auth") -> None:
@@ -265,23 +294,31 @@ class Worker:
         self.store.clear_alert(AUTH_ALERT if kind == "auth" else COOLDOWN_ALERT, text, self.pipeline.notify_targets())
 
     def check_cooldown(self) -> None:
-        """115 风控冷却期间暂停转存与整理（请求本来也会被拒），结束后自动继续。
+        """存储风控冷却期间暂停转存与整理（请求本来也会被拒），结束后自动继续。
 
-        冷却的结束时间存进数据库：主进程重启后接着冷却。启动时已经没有冷却，就清掉上次留下的告警，
-        否则它一直显示生效中，下次真的触发风控也不会再提醒（告警只在由正常变为异常时通知）。
+        冷却的结束时间存进数据库：主进程重启后接着冷却，Web 进程触发的风控冷却也能实时同步过来。
+        启动时已经没有冷却，就清掉上次留下的告警，否则它一直显示生效中，下次真的触发风控也不会再提醒。
         """
-        from .auth115 import get_store
-        credentials = get_store()
+        storage = self._storage()
+        if storage is not None and hasattr(storage, "cooldown") and hasattr(storage, "restore_cooldown"):
+            target = storage
+        elif (self.pipeline.cfg.get("defaults") or {}).get("storage") == "p115":
+            from .auth115 import get_store
+            target = get_store()
+        else:
+            return
         starting = self._cooldown_saved is None
         if starting:
             self._cooldown_saved = 0.0
-            saved = self.store.state_get(*COOLDOWN_STATE) or {}
-            if float(saved.get("until") or 0) > time.time():
-                credentials.restore_cooldown(float(saved["until"]), str(saved.get("reason") or ""))
-        cooling = credentials.cooldown()
+        saved = self.store.state_get(*COOLDOWN_STATE) or {}
+        saved_until = float(saved.get("until") or 0)
+        if saved_until > time.time() and saved_until > (self._cooldown_saved or 0.0):
+            target.restore_cooldown(saved_until, str(saved.get("reason") or ""))
+            self._cooldown_saved = saved_until
+        cooling = target.cooldown()
         if cooling:
             until, reason = cooling
-            if until != self._cooldown_saved:
+            if until > (self._cooldown_saved or 0.0):
                 self.store.state_set(*COOLDOWN_STATE, {"until": until, "reason": reason})
                 self._cooldown_saved = until
             self.pause_storage(f"115 触发风控（{reason[:60]}），转存与整理暂停到 {time.strftime('%H:%M', time.localtime(until))}，"
@@ -395,7 +432,7 @@ class Worker:
         except ValueError:
             retry_from = expected_state
         error = self.store.get_task_record(task_id)["error"]
-        if retry_from in STORAGE_STATES and is_auth_failure(error):
+        if retry_from in STORAGE_STATES and self._is_auth_failure(error):
             # 鉴权失效不是任务本身的问题：回到原阶段等待恢复，不消耗重试次数。
             self.pause_storage("115 返回鉴权失败（需要重新登录），转存与整理已暂停；"
                                "请在管理台「设置 → 115 网盘」重新扫码，恢复后自动继续")

@@ -182,7 +182,7 @@ TMDB, AI, and GitHub changes take effect immediately after saving. Telegram requ
 
 ## Plugin Configuration (`plugins`)
 
-Each plugin's settings live under `plugins.<插件名>`, where `<插件名>` is its name. `enabled` is its switch; if omitted, the plugin's declared default is used. All built-in plugins are enabled by default. Plugins without other settings, such as `tmdb_enrich`, `share_probe`, and `failure_explainer`, have only this switch. External plugins store their settings here too; see the [Plugin development guide](plugins.md).
+Each plugin's settings live under `plugins.<插件名>`, where `<插件名>` is its name. `enabled` is its switch; if omitted, the plugin's declared default is used. All built-in plugins are enabled by default. Plugins without other settings, such as `tmdb_enrich`, `share_probe`, `telegraph_links`, and `failure_explainer`, have only this switch. External plugins store their settings here too; see the [Plugin development guide](plugins.md).
 
 ### Library Organization (`plugins.organizer`)
 

@@ -206,6 +206,39 @@ class TestTracker(ServiceCase):
         state = runtime.PluginState(self.store, "episode_tracker")
         self.assertEqual(state.get("muted:一瓯春|S01"), {"all": True, "episodes": []})
 
+    async def test_episode_tracker_caches_season_queries_and_daily_lease_is_extended(self):
+        from unittest.mock import patch
+        from reelay.core import tmdb
+        from reelay.core.store.outbox import DAILY_LEASE_SEC
+
+        await self.service.add_subscription({"title": "热播剧", "season": 1, "tmdbid": 888})
+        calls = []
+
+        def fake_season(tmdbid, season, *, language, timeout):
+            calls.append((tmdbid, season))
+            return [
+                {"episode": 1, "air_date": "2026-10-01"},
+                {"episode": 2, "air_date": "2099-01-01"},
+            ]
+
+        tracker = EpisodeTracker()
+        with patch.object(tmdb, "api_key", return_value="k"), \
+                patch.object(tmdb, "season_episodes", fake_season), \
+                self.pl.scope(self.pl.cfg):
+            await tracker.handle(message())
+        # 订阅完结检查与缺集巡检共用同一轮缓存，同一 (tmdbid, season) 只查一次 TMDB
+        self.assertEqual(calls, [(888, 1)])
+
+        # on_daily 系统事件在 Outbox 里应获得更长的租约时间
+        ctx = PipelineContext(raw=RawMessage(source="system", msg_id="daily-test", text=""), task_id="daily-test")
+        ctx.ns("deliveries")["event:episode_tracker"] = {"kind": "event", "event": "on_daily", "target": "episode_tracker"}
+        self.store.stage_system_event(ctx)
+        claimed = [r for r in self.store.claim_deliveries() if r["task_id"] == "daily-test"]
+        self.assertEqual(len(claimed), 1)
+        row = self.store._conn.execute("SELECT lease_until, updated_at FROM outbox WHERE id=?",
+                                       (claimed[0]["id"],)).fetchone()
+        self.assertGreaterEqual(row["lease_until"] - row["updated_at"], DAILY_LEASE_SEC - 1)
+
 
 if __name__ == "__main__":
     unittest.main()

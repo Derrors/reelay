@@ -40,8 +40,10 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
         storage = meta.get("storage") or {}
         raw = p.get("raw_fields") or {}
         episodic = p.get("media_type") in ("tv", "anime") or bool(p.get("episodes"))
-        key = ("tmdb", raw["tmdbid"]) if raw.get("tmdbid") else ("title", tmdb.normalize(p["title"]))
-        group = groups.setdefault(key, {
+        # TMDB 的 movie 与 tv 是两套独立的 ID 空间，不能只按数字 ID 合并
+        kind = "tv" if episodic else "movie"
+        group_key = ("tmdb", kind, raw["tmdbid"]) if raw.get("tmdbid") else ("title", kind, tmdb.normalize(p["title"]))
+        group = groups.setdefault(group_key, {
             "title": p["title"], "year": p.get("year"), "media_type": p.get("media_type"), "tmdbid": raw.get("tmdbid"),
             "genre_ids": set(), "origin_country": set(), "best_rank": 0, "release": set(), "seasons": {},
             "save_dir_alias": snap.get("save_dir_alias"), "poster_path": None, "backdrop_path": None, "rating": None,
@@ -51,8 +53,8 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
         group["origin_country"].update(p.get("origin_country") or [])
         group["best_rank"] = max(group["best_rank"], resolution_rank(p.get("resolution")))
         group["release"].update(release.describe(p.get("release")))
-        for key in ("poster_path", "backdrop_path", "rating", "overview"):
-            group[key] = group[key] or raw.get(key)
+        for field in ("poster_path", "backdrop_path", "rating", "overview"):
+            group[field] = group[field] or raw.get(field)
         group["tasks"] += 1
         group["file_count"] += len(kept) or 1
         sizes = [f.get("size") for f in kept]

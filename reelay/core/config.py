@@ -285,10 +285,10 @@ def builtin_settings() -> dict[str, Any]:
     读文件、管理台校验时还没有注册表，所以按目录查找；没有设置模块的插件自己在代码里给默认值。
     """
     import importlib
-    from .. import plugins
-    root = Path(plugins.__file__).parent
-    return {d.name: importlib.import_module(f"{plugins.__name__}.{d.name}.settings")
-            for d in sorted(root.iterdir()) if (d / "settings.py").is_file()}
+    root = Path(__file__).resolve().parent.parent / "plugins"
+    pkg = f"{__package__.rsplit('.', 1)[0]}.plugins"
+    return {d.name: importlib.import_module(f"{pkg}.{d.name}.settings")
+            for d in sorted(root.iterdir()) if d.is_dir() and (d / "settings.py").is_file()}
 
 
 def _number(section: dict, key: str, label: str, low: float, high: float, *, integer: bool = False) -> None:

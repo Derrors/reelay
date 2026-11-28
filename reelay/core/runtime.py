@@ -86,6 +86,14 @@ class Services:
         """按（作品, 季）汇总的已入库集：[{work, name, season, episodes}]；某部作品某一季用 works.episodes 查。"""
         return self.store.stored_series()
 
+    def save_task(self, ctx) -> None:
+        """持久化任务快照（供有中途检查点需求的 Hook 使用，避免直接访问内部 store）。"""
+        self.store.save_task(ctx)
+
+    def save_dir_paths(self) -> dict[str, dict[str, Any]]:
+        """各保存目录别名在网盘中的路径缓存（Worker 定期更新）。"""
+        return self.store.state_get("kernel", "save_dir_paths", {}) or {}
+
     def task(self, task_id: str):
         return self.store.get_task(task_id)
 
@@ -98,8 +106,9 @@ class Services:
     def titles_since(self, since: float) -> list[dict[str, Any]]:
         return self.store.titles_since(since)
 
-    def recent_feedback(self, *, source: str | None, kinds: tuple[str, ...], limit: int) -> list[dict[str, Any]]:
-        return self.store.recent_feedback(source=source, kinds=kinds, limit=limit)
+    def recent_feedback(self, *, source: str | None, kinds: tuple[str, ...], limit: int,
+                        exclude_task: str | None = None) -> list[dict[str, Any]]:
+        return self.store.recent_feedback(source=source, kinds=kinds, limit=limit, exclude_task=exclude_task)
 
 
 @contextmanager

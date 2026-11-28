@@ -89,24 +89,36 @@ def describe(exc: Exception) -> str:
     return f"连不上 GitHub（{type(exc).__name__}），可以在「设置 → 网络代理」让 GitHub 走代理"
 
 
+def _state_get(store, key: str, default: Any = None) -> Any:
+    """兼容传入 Store（内核/服务层）或 PluginState（update_check 插件）。"""
+    return store.state_get(NAME, key, default) if hasattr(store, "state_get") else store.get(key, default)
+
+
+def _state_set(store, key: str, value: Any) -> None:
+    if hasattr(store, "state_set"):
+        store.state_set(NAME, key, value)
+    else:
+        store.set(key, value)
+
+
 def check(store, *, force: bool = False, now: float | None = None) -> dict[str, Any]:
     """返回检查结果；到期（或 force）时先联网查询。查询失败时保留上次查到的版本。"""
     with _LOCK:
         now = time.time() if now is None else now
-        state = store.state_get(NAME, "latest") or {}
+        state = _state_get(store, "latest") or {}
         wait = RETRY_INTERVAL if state.get("error") else CHECK_INTERVAL
         if force or now - float(state.get("checked_at") or 0) >= wait:
             try:
                 state = {"release": fetch_latest(), "checked_at": now, "error": None}
             except Exception as exc:  # noqa: BLE001 - 检查更新失败不影响其他功能
                 state = {**state, "checked_at": now, "error": describe(exc)}
-            store.state_set(NAME, "latest", state)
+            _state_set(store, "latest", state)
     return status(state)
 
 
 def cached(store) -> dict[str, Any]:
     """不联网，只读上次的结果。"""
-    return status(store.state_get(NAME, "latest") or {})
+    return status(_state_get(store, "latest") or {})
 
 
 def status(state: dict) -> dict[str, Any]:
@@ -120,7 +132,7 @@ def status(state: dict) -> dict[str, Any]:
 
 def take_notice(store, result: dict[str, Any]) -> bool:
     """这个新版本还没提醒过时记下并返回 True：每个版本只提醒一次。"""
-    if not result["available"] or store.state_get(NAME, "notified") == result["latest"]:
+    if not result["available"] or _state_get(store, "notified") == result["latest"]:
         return False
-    store.state_set(NAME, "notified", result["latest"])
+    _state_set(store, "notified", result["latest"])
     return True

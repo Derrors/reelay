@@ -224,10 +224,18 @@ class CredentialStore:
         gate.acquire()
 
     def restore_cooldown(self, until: float, reason: str) -> None:
-        """接着上次没结束的风控冷却（主进程重启后，见 Worker.check_cooldown）。"""
+        """接着上次没结束的风控冷却（主进程重启或跨进程同步，见 Worker.check_cooldown / web.p115）。"""
         with self._cooldown_lock:
             self._cooldown_until = max(self._cooldown_until, until)
             self._cooldown_reason = reason[:200]
+
+    def sync_cooldown(self, saved: dict[str, Any] | None) -> tuple[float, str] | None:
+        """从持久化记录同步风控冷却（跨进程共享冷却窗口），返回当前是否处于冷却中。"""
+        if isinstance(saved, dict):
+            until = float(saved.get("until") or 0)
+            if until > time.time():
+                self.restore_cooldown(until, str(saved.get("reason") or ""))
+        return self.cooldown()
 
     def _enter_cooldown(self, reason: str) -> None:
         until = time.time() + self._cooldown_sec
@@ -359,10 +367,14 @@ class CredentialStore:
             except RuntimeError as exc:
                 log.warning("%s；继续使用已加载的凭证", exc)
                 return False
+            prev = self._data
             self._data = data
             self._file_mtime = mtime
-            self._cookie_client = None
-            self._open_client = None
+            if data.get("cookies") != prev.get("cookies"):
+                self._cookie_client = None
+            if (data.get("access_token"), data.get("refresh_token"), data.get("app_id")) != (
+                    prev.get("access_token"), prev.get("refresh_token"), prev.get("app_id")):
+                self._open_client = None
             return True
 
     # ------------------------------------------------------------------ #
@@ -465,7 +477,7 @@ class CredentialStore:
         return bool(self.access_token or self.refresh_token)
 
     def save_tokens(self, access_token: str, refresh_token: str,
-                    app_id: int | None = None) -> None:
+                    app_id: int | None = None, *, reset_client: bool = True) -> None:
         app = int(app_id or self.app_id)
 
         def change(data: dict[str, Any]) -> None:
@@ -475,9 +487,10 @@ class CredentialStore:
 
         with self._lock:
             self._update(change)
-            self._open_client = None
-            self.oauth_state, self.oauth_error, self.oauth_checked_at = (
-                AuthState.UNKNOWN, "", 0.0)
+            if reset_client:
+                self._open_client = None
+                self.oauth_state, self.oauth_error, self.oauth_checked_at = (
+                    AuthState.UNKNOWN, "", 0.0)
 
     def clear_oauth(self) -> None:
         def change(data: dict[str, Any]) -> None:
@@ -501,38 +514,45 @@ class CredentialStore:
         with self._lock:
             if self._open_client is not None:
                 return self._open_client
-            from p115client import P115OpenClient
-
-            store = self
-            base_access = self.access_token
-            base_refresh = self.refresh_token
+            base_access = str(self._data.get("access_token") or "")
+            base_refresh = str(self._data.get("refresh_token") or "")
             app_id = self.app_id
-            ManagedBase = self._managed_client_class(P115OpenClient)
+        from p115client import P115OpenClient
 
-            class _ManagedOpenClient(ManagedBase):
-                def refresh_access_token(self, /, async_=False, **kw):  # noqa: ANN001
-                    if async_:
-                        raise NotImplementedError("Reelay 只使用同步的 115 客户端（在线程里调用）")
-                    with store._refresh_lock:
-                        with store._refresh_file_lock():
-                            store.reload_if_changed()
-                            # 另一个线程/进程已轮换 token 时直接采用最新值，不再重复刷新旧 refresh_token。
-                            if store.access_token and store.access_token != self.access_token:
-                                self.access_token = store.access_token
-                                self.refresh_token = store.refresh_token
-                                return {"access_token": self.access_token,
-                                        "refresh_token": self.refresh_token}
-                            data = super().refresh_access_token(async_=False, **kw)
-                            store.save_tokens(data["access_token"], data["refresh_token"])
-                            log.info("115 OAuth access_token 已自动续期并回写")
-                            return data
+        store = self
+        ManagedBase = self._managed_client_class(P115OpenClient)
 
-            client = _ManagedOpenClient(base_access, base_refresh, app_id,
-                                        console_qrcode=False)
-            if client.access_token and client.access_token != base_access:
-                self.save_tokens(client.access_token, client.refresh_token, app_id)
-            self._open_client = client
-            return client
+        class _ManagedOpenClient(ManagedBase):
+            def refresh_access_token(self, /, async_=False, **kw):  # noqa: ANN001
+                if async_:
+                    raise NotImplementedError("Reelay 只使用同步的 115 客户端（在线程里调用）")
+                # 统一锁顺序：_refresh_lock → _refresh_file_lock → _lock，避免与 open_client 形成 AB-BA 死锁
+                with store._refresh_lock:
+                    with store._refresh_file_lock():
+                        store.reload_if_changed()
+                        # 另一个线程/进程已轮换 token 时直接采用最新值，不再重复刷新旧 refresh_token。
+                        if store.access_token and store.access_token != self.access_token:
+                            self.access_token = store.access_token
+                            self.refresh_token = store.refresh_token
+                            with store._lock:
+                                store._open_client = self
+                            return {"access_token": self.access_token,
+                                    "refresh_token": self.refresh_token}
+                        data = super().refresh_access_token(async_=False, **kw)
+                        # 自动续期不销毁正在复用的客户端缓存，也不重置探活状态
+                        store.save_tokens(data["access_token"], data["refresh_token"], reset_client=False)
+                        log.info("115 OAuth access_token 已自动续期并回写")
+                        return data
+
+        # 在锁外构造客户端，避免构造期间触发刷新或网络请求时反向争抢 _refresh_lock
+        client = _ManagedOpenClient(base_access, base_refresh, app_id,
+                                    console_qrcode=False)
+        if client.access_token and client.access_token != base_access:
+            self.save_tokens(client.access_token, client.refresh_token, app_id, reset_client=False)
+        with self._lock:
+            if self._open_client is None:
+                self._open_client = client
+            return self._open_client
 
     def refresh_oauth_if_due(self, force: bool = False) -> bool:
         """到期前主动续期；refresh_token 轮换后由 managed client 立即回写。"""
@@ -858,38 +878,69 @@ class CredentialStore:
                 "name": name}
 
     # ------------------------------------------------------------------ #
-    def status(self) -> dict[str, Any]:
+    def _observed_side(self, *, configured: bool, local_state: str, local_error: str, local_checked: float,
+                       updated_at: Any, obs: dict[str, Any] | None) -> tuple[str, str, float | None]:
+        """合并本进程与 Worker 写入数据库的探活状态：凭证未变更且数据库观察更新时采用更新的一方。"""
+        state, error, checked = local_state, local_error, local_checked
+        if configured and isinstance(obs, dict):
+            obs_status = obs.get("status")
+            obs_at = float(obs.get("updated_at") or 0)
+            cred_at = float(updated_at or 0)
+            if (obs_status in (AuthState.ACTIVE, AuthState.EXPIRED, AuthState.ERROR)
+                    and obs_at > checked and obs_at >= cred_at):
+                state = obs_status
+                error = str(obs.get("error") or "")
+                checked = obs_at
+        return state, error, (checked or None)
+
+    def status(self, *, health: dict[str, dict[str, Any]] | None = None,
+               cooldown: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.reload_if_changed()
+        if cooldown is not None:
+            self.sync_cooldown(cooldown)
+        has_cookie, has_oauth = self.has_cookie, self.has_oauth
+        c_state, c_error, c_checked = self._observed_side(
+            configured=has_cookie, local_state=self.cookie_state, local_error=self.cookie_error,
+            local_checked=self.cookie_checked_at, updated_at=self._data.get("cookie_updated_at"),
+            obs=(health or {}).get("p115_cookie"))
+        o_state, o_error, o_checked = self._observed_side(
+            configured=has_oauth, local_state=self.oauth_state, local_error=self.oauth_error,
+            local_checked=self.oauth_checked_at, updated_at=self._data.get("oauth_updated_at"),
+            obs=(health or {}).get("p115_oauth"))
+        cooling = self.cooldown()
+        until = cooling[0] if cooling else 0.0
+        reason = cooling[1] if cooling else ""
         return {
             "cookie": {
-                "state": self.cookie_state,
-                "configured": self.has_cookie,
-                "error": self.cookie_error,
-                "checked_at": self.cookie_checked_at or None,
+                "state": c_state,
+                "configured": has_cookie,
+                "error": c_error,
+                "checked_at": c_checked,
             },
             "oauth": {
-                "state": self.oauth_state,
-                "configured": self.has_oauth,
+                "state": o_state,
+                "configured": has_oauth,
                 "has_access_token": bool(self.access_token),
                 "has_refresh_token": bool(self.refresh_token),
-                "app_id": self.app_id if self.has_oauth else None,
+                "app_id": self.app_id if has_oauth else None,
                 "updated_at": self._data.get("oauth_updated_at"),
                 "expires_at": self._data.get("oauth_expires_at"),
                 "expires_in": max(0, int(float(self._data.get("oauth_expires_at") or 0) - time.time())) if self._data.get("oauth_expires_at") else None,
-                "error": self.oauth_error,
-                "checked_at": self.oauth_checked_at or None,
+                "error": o_error,
+                "checked_at": o_checked,
             },
             "traffic": {
-                "cooling_down": self._cooldown_until > time.time(),
-                "cooldown_until": self._cooldown_until or None,
-                "cooldown_remaining": max(0, int(self._cooldown_until - time.time())),
-                "cooldown_reason": self._cooldown_reason,
+                "cooling_down": cooling is not None,
+                "cooldown_until": until or None,
+                "cooldown_remaining": max(0, int(until - time.time())) if cooling else 0,
+                "cooldown_reason": reason,
                 "open_qps": self._qps("open"),
                 "cookie_qps": self._qps("cookie"),
                 "share_qps": self._qps("share"),
             },
-            "ready": self.has_cookie or self.has_oauth,
-            "writes_via": "oauth" if self.has_oauth else (
-                "cookie" if self.has_cookie else "none"),
+            "ready": has_cookie or has_oauth,
+            "writes_via": "oauth" if has_oauth else (
+                "cookie" if has_cookie else "none"),
         }
 
 

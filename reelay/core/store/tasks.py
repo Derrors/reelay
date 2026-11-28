@@ -143,6 +143,31 @@ class TaskRepository:
         ).fetchall()
 
     @_locked
+    def list_task_contexts(
+        self,
+        states: list[TaskState],
+        limit: int = 200,
+        *,
+        descending: bool = True,
+    ) -> list[tuple[dict[str, Any], PipelineContext]]:
+        """一次 SQL 取回任务摘要与完整快照，避免收件箱、建议上下文与订阅匹配的 N+1 get_task 查询。"""
+        if not states:
+            return []
+        order = "DESC" if descending else "ASC"
+        placeholders = ",".join("?" * len(states))
+        rows = self._conn.execute(
+            "SELECT task_id, state, source, title, error, retries, created_at, updated_at, snapshot "
+            f"FROM tasks WHERE state IN ({placeholders}) ORDER BY updated_at {order} LIMIT ?",
+            (*(item.value for item in states), max(1, min(int(limit), 5000))),
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            snapshot = item.pop("snapshot")
+            out.append((item, _load_ctx(json.loads(snapshot))))
+        return out
+
+    @_locked
     def list_tasks(
         self,
         *,

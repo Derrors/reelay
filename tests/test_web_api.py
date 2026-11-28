@@ -425,6 +425,28 @@ class TestAuth115Api(WebCase):
         r3 = self.client.get("/api/auth115/oauth/qr/image?uid=nope")
         self.assertEqual(r3.status_code, 404)
 
+    def test_status_and_dirs_sync_worker_health_and_cooldown(self):
+        import time
+        from reelay.core.auth115 import AuthState
+        self.cred_store.set_cookies("UID=1;CID=2;SEID=3")
+        now = time.time()
+        self.app.state.store.heartbeat("p115_cookie", status=AuthState.ACTIVE, error="", updated_at=now + 10)
+        # 用原生更新让 heartbeat 的 updated_at 晚于刚写入的 cookie_updated_at
+        self.app.state.store._conn.execute(
+            "UPDATE runtime_health SET updated_at=? WHERE component='p115_cookie'", (now + 10,))
+        self.app.state.store._conn.commit()
+        self.app.state.store.state_set("kernel", "p115_cooldown", {"until": now + 600, "reason": "访问上限"})
+        status = self.client.get("/api/auth115/status").json()
+        self.assertEqual(status["cookie"]["state"], AuthState.ACTIVE)
+        self.assertTrue(status["traffic"]["cooling_down"])
+        # 处于 Worker 记录的风控冷却期时，浏览目录直接返回 503，不发请求打 115
+        fake_p115 = type("M", (), {"check_response": staticmethod(lambda x: x),
+                                   "P115Client": lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not connect"))})()
+        with patch.dict("sys.modules", {"p115client": fake_p115}):
+            resp = self.client.get("/api/storage/dirs?cid=0")
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json()["code"], "upstream_restricted")
+
 
 class TestAiRoutes(WebCase):
     """HTTP 层：新接口已注册、参数与错误码正确（不访问网络，未配置 AI）。"""
@@ -475,11 +497,37 @@ class TestCompression(WebCase):
     def test_large_static_files_are_compressed(self):
         response = self.client.get("/assets/app.js", headers={"Accept-Encoding": "gzip"})
         self.assertEqual(response.headers.get("content-encoding"), "gzip")
+        self.assertEqual(response.headers.get("cache-control"), "public, max-age=31536000, immutable")
         self.assertIn("console.log", response.text)
+
+    def test_spa_index_is_not_cached(self):
+        for path in ("/", "/tasks", "/index.html"):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers.get("cache-control"), "no-cache", path)
 
     def test_small_responses_are_not(self):
         response = self.client.get("/api/health", headers={"Accept-Encoding": "gzip"})
         self.assertIsNone(response.headers.get("content-encoding"))
+
+    def test_temporary_ai_clients_are_closed_after_probe(self):
+        closed = []
+
+        class FakeModels:
+            async def list(self):
+                raise RuntimeError("boom")
+
+        class FakeClient:
+            models = FakeModels()
+
+            async def close(self):
+                closed.append(True)
+
+        svc = self.app.state.service
+        with patch.object(svc, "_llm_client_for", return_value=(FakeClient(), "https://example.invalid", "sk-test")):
+            resp = self.client.post("/api/ai/models", json={})
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(closed, [True])
 
 
 if __name__ == "__main__":

@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);
 CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_state_updated ON tasks(state, updated_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_state_due ON tasks(state, not_before, updated_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_title_updated ON tasks(title, updated_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_tmdbid ON tasks(json_extract(snapshot,'$.parsed.raw_fields.tmdbid'));
 
 CREATE TABLE IF NOT EXISTS dedup (
     kind        TEXT NOT NULL,          -- message | share | episode
@@ -66,6 +71,7 @@ CREATE TABLE IF NOT EXISTS resource_claims (
     task_id TEXT NOT NULL REFERENCES tasks(task_id),
     created_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_resource_claims_task ON resource_claims(task_id);
 
 CREATE TABLE IF NOT EXISTS outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,6 +90,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_ready ON outbox(status, next_attempt);
+CREATE INDEX IF NOT EXISTS idx_outbox_task_order ON outbox(task_id, kind, target, status, id);
 CREATE TABLE IF NOT EXISTS bot_cards (     -- 控制 Bot 发出的审批卡片：任务在别处处理后据此改卡片
     chat       TEXT NOT NULL,
     message_id INTEGER NOT NULL,
@@ -91,6 +98,7 @@ CREATE TABLE IF NOT EXISTS bot_cards (     -- 控制 Bot 发出的审批卡片�
     created_at REAL NOT NULL,
     PRIMARY KEY (chat, message_id)
 );
+CREATE INDEX IF NOT EXISTS idx_bot_cards_task ON bot_cards(task_id);
 CREATE TABLE IF NOT EXISTS runtime_health (
     component TEXT PRIMARY KEY,
     payload TEXT NOT NULL,

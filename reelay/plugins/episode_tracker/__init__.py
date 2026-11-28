@@ -190,6 +190,7 @@ class EpisodeRecorder(_Base):
 @register(kind="event", event="on_daily")
 class EpisodeTracker(_Base):
     event = "on_daily"
+    TMDB_CONCURRENCY = 4
 
     async def handle(self, ctx: PipelineContext) -> None:
         services = runtime.services()
@@ -206,20 +207,60 @@ class EpisodeTracker(_Base):
                 if record.get("updated_at", 0) >= since:
                     targets[(record["title"], record["season"])] = {"tmdbid": record.get("tmdbid"), "from_first": True}
         today = time.strftime("%Y-%m-%d")
+        semaphore = asyncio.Semaphore(self.TMDB_CONCURRENCY)
+        # 同一轮巡检里同一 (tmdbid, season) 只查一次 TMDB，避免完结检查和缺集巡检重复请求
+        season_tasks: dict[tuple[int, int], asyncio.Task[list[dict] | None]] = {}
+
+        async def fetch_season(tmdbid: int, season: int) -> list[dict] | None:
+            key = (tmdbid, season)
+            task = season_tasks.get(key)
+            if task is None:
+                async def load() -> list[dict] | None:
+                    async with semaphore:
+                        try:
+                            return await asyncio.to_thread(
+                                tmdb.season_episodes, tmdbid, season,
+                                language=runtime.get("tmdb.language", "zh-CN"),
+                                timeout=runtime.get("tmdb.timeout", 10))
+                        except Exception as exc:  # noqa: BLE001 - TMDB 不可用时降级处理
+                            log.warning("TMDB 季信息获取失败：%s", exc)
+                            return None
+                task = season_tasks[key] = asyncio.create_task(load())
+            return await task
+
+        active_subs = [item for item in services.subscriptions() if not item["finished"]]
+        sub_checks = await asyncio.gather(*(
+            self._season_complete(
+                item,
+                works.episodes(stored, works.identity(item["title"], tmdbid=item["tmdbid"]), item["season"]),
+                today,
+                fetch_season=fetch_season,
+                semaphore=semaphore,
+            )
+            for item in active_subs
+        ))
         ended = []
-        for item in services.subscriptions():
-            if item["finished"]:
-                continue  # 已完结：不再巡检
-            have = works.episodes(stored, works.identity(item["title"], tmdbid=item["tmdbid"]), item["season"])
-            episodes = await self._season_complete(item, have, today)
+        for item, episodes in zip(active_subs, sub_checks, strict=True):
             if episodes:
-                services.finish_subscription(item["id"], {"date": today, "episodes": episodes})
                 ended.append(item | {"episodes": episodes})
                 continue
             season = item["season"]
             record = records.get(f"series:{item['title']}|S{season:02d}", {})
             targets[(item["title"], season)] = {"tmdbid": item["tmdbid"] or record.get("tmdbid"),
                                                 "total": item["total"], "from_first": False}
+
+        ordered_targets = [
+            ((title, season), info, muted.get(f"{title}|S{season:02d}") or {})
+            for (title, season), info in sorted(targets.items())
+            if not (muted.get(f"{title}|S{season:02d}") or {}).get("all")
+        ]
+        aired_results = await asyncio.gather(*(
+            self._aired(info.get("tmdbid"), season, today, fetch_season=fetch_season)
+            for (_, season), info, _ in ordered_targets
+        ))
+
+        for item in ended:
+            services.finish_subscription(item["id"], {"date": today, "episodes": item["episodes"]})
         if ended:
             lines = [f"🏁 《{e['title']}》第 {e['season']} 季已播完，{e['episodes']} 集全部入库，订阅已自动结束" for e in ended]
             services.notify("\n".join(lines) + "\n不再自动转存这一季；出了特别篇或补了集时可以继续订阅。",
@@ -228,12 +269,8 @@ class EpisodeTracker(_Base):
                                        callback("so", e["id"]))] for e in ended[:BUTTONS]])
         media_types = services.title_media_types()
         report = {}
-        for (title, season), info in sorted(targets.items()):
-            silence = muted.get(f"{title}|S{season:02d}") or {}
-            if silence.get("all"):
-                continue
+        for ((title, season), info, silence), (aired, air_dates) in zip(ordered_targets, aired_results, strict=True):
             have = works.episodes(stored, works.identity(title, tmdbid=info.get("tmdbid")), season)
-            aired, air_dates = await self._aired(info.get("tmdbid"), season, today)
             missing = missing_episodes(have, total=info.get("total"), aired=aired, from_first=info["from_first"])
             missing = [ep for ep in missing if ep not in set(silence.get("episodes", []))]
             if not missing:
@@ -246,7 +283,8 @@ class EpisodeTracker(_Base):
             services.notify(render(report), key="episode_tracker", html=True, buttons=buttons(report))
 
     @staticmethod
-    async def _season_complete(item: dict, have: set[int], today: str) -> int | None:
+    async def _season_complete(item: dict, have: set[int], today: str, *,
+                               fetch_season=None, semaphore: asyncio.Semaphore | None = None) -> int | None:
         """订阅的这一季是否已播完且全部入库；是则返回集数，否则 None。
 
         有 tmdbid 时要求 TMDB 上该季每一集都已播出、都已入库，并且剧已完结 / 被砍、已有下一季，或最后
@@ -257,15 +295,26 @@ class EpisodeTracker(_Base):
             return total if total and set(range(1, total + 1)) <= have else None
         language, timeout = runtime.get("tmdb.language", "zh-CN"), runtime.get("tmdb.timeout", 10)
         try:
-            episodes = await asyncio.to_thread(tmdb.season_episodes, int(item["tmdbid"]), item["season"],
-                                               language=language, timeout=timeout)
+            if fetch_season is not None:
+                episodes = await fetch_season(int(item["tmdbid"]), item["season"])
+                if episodes is None:
+                    return None
+            else:
+                episodes = await asyncio.to_thread(tmdb.season_episodes, int(item["tmdbid"]), item["season"],
+                                                   language=language, timeout=timeout)
             dates = [e.get("air_date") for e in episodes]
             if not episodes or not all(dates) or max(dates) > today:
                 return None  # 还有没播的集，或 TMDB 没写播出日期
             count = max(total, max(e["episode"] for e in episodes))
             if not set(range(1, count + 1)) <= have:
                 return None
-            details = await asyncio.to_thread(tmdb.tv_details, int(item["tmdbid"]), language=language, timeout=timeout)
+            if semaphore is not None:
+                async with semaphore:
+                    details = await asyncio.to_thread(tmdb.tv_details, int(item["tmdbid"]),
+                                                      language=language, timeout=timeout)
+            else:
+                details = await asyncio.to_thread(tmdb.tv_details, int(item["tmdbid"]),
+                                                  language=language, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - TMDB 不可用时这次不判断，明天再看
             log.warning("TMDB 季信息获取失败：%s", exc)
             return None
@@ -274,17 +323,22 @@ class EpisodeTracker(_Base):
         return count if details.get("status") in ("Ended", "Canceled") or later or settled else None
 
     @staticmethod
-    async def _aired(tmdbid, season: int, today: str) -> tuple[int | None, dict[int, str]]:
+    async def _aired(tmdbid, season: int, today: str, *, fetch_season=None) -> tuple[int | None, dict[int, str]]:
         """返回 (TMDB 已播出的最大集号, 已播出各集的播出日期)。"""
         if not tmdbid or not tmdb.api_key():
             return None, {}
-        try:
-            episodes = await asyncio.to_thread(
-                tmdb.season_episodes, int(tmdbid), season,
-                language=runtime.get("tmdb.language", "zh-CN"), timeout=runtime.get("tmdb.timeout", 10))
-        except Exception as exc:  # noqa: BLE001 - TMDB 不可用时只按已入库断档检查
-            log.warning("TMDB 季信息获取失败：%s", exc)
-            return None, {}
+        if fetch_season is not None:
+            episodes = await fetch_season(int(tmdbid), season)
+            if episodes is None:
+                return None, {}
+        else:
+            try:
+                episodes = await asyncio.to_thread(
+                    tmdb.season_episodes, int(tmdbid), season,
+                    language=runtime.get("tmdb.language", "zh-CN"), timeout=runtime.get("tmdb.timeout", 10))
+            except Exception as exc:  # noqa: BLE001 - TMDB 不可用时只按已入库断档检查
+                log.warning("TMDB 季信息获取失败：%s", exc)
+                return None, {}
         aired = {e["episode"]: e["air_date"] for e in episodes if e.get("air_date") and e["air_date"] <= today}
         return max(aired, default=0) or None, aired
 
