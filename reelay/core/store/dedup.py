@@ -111,8 +111,8 @@ class DedupRepository:
         series: dict[tuple[str, int], dict] = {}
         for row in self._conn.execute("SELECT d.key, t.title FROM dedup d LEFT JOIN tasks t ON t.task_id=d.task_id "
                                       "WHERE d.kind=?", (DEDUP_EPISODE,)):
-            # 目标前缀为 CID（115）或「provider:CID」
-            found = split_episode_key(_TARGET_PREFIX.sub("", row["key"], count=1))
+            # 目标前缀为数字 CID（115 历史格式）或「provider:dir_id」（任意字符串目录 ID）
+            found = split_episode_key(_strip_target_prefix(row["key"]))
             if not found:
                 continue
             work, season, ep = found
@@ -123,7 +123,16 @@ class DedupRepository:
         return list(series.values())
 
 
-_TARGET_PREFIX = re.compile(r"^(?:[A-Za-z0-9_.-]+:)?\d+:")
+# 115 历史键为 "<数字CID>:<work>|Sxx|Exx"；其他网盘为 "<provider>:<dir_id>:<work>|Sxx|Exx"（dir_id 可为任意非冒号字符串）
+_NUMERIC_PREFIX = re.compile(r"^\d+:")
+_PROVIDER_PREFIX = re.compile(r"^[A-Za-z0-9_.-]+:[^:]+:")
+
+
+def _strip_target_prefix(key: str) -> str:
+    """剥离内容级去重键里的目标目录前缀，兼容 115 数字 CID 与第三方网盘字符串目录 ID。"""
+    if _NUMERIC_PREFIX.match(key):
+        return _NUMERIC_PREFIX.sub("", key, count=1)
+    return _PROVIDER_PREFIX.sub("", key, count=1)
 
 
 def _target_prefix(cid: str | None, provider: str) -> str:

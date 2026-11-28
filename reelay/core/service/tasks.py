@@ -275,7 +275,7 @@ class TaskOpsMixin(ServiceBase):
         validate_resource(patch)
         if "ed2k" in patch:
             raise ValueError("电驴链接按消息原文识别，不能修改")
-        if storage.get("landed") and set(patch) & {"share_code", "receive_code"}:
+        if storage.get("landed") and set(patch) & {"share_code", "receive_code", "links"}:
             raise ConflictError("已转存任务不能修改分享标识")
         before = asdict(ctx.parsed or ParsedResource())
         values = dict(before)

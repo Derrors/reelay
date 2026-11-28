@@ -50,7 +50,8 @@ class DefaultDecision:
             ctx.log("过滤：非影视 / 广告")
             return Decision.SKIP
         if not p.has_link():
-            ctx.log("过滤：无 115 链接或电驴链接")
+            storage_name = rule.get("storage") or runtime.get("defaults.storage", "p115")
+            ctx.log("过滤：无 115 链接或电驴链接" if storage_name in ("p115", "dryrun") else "过滤：无可用分享链接")
             return Decision.SKIP
 
         filters = rule.get("filters", {}) or {}
@@ -165,7 +166,7 @@ class SubscriptionDecision(DefaultDecision):
 def _resource(parsed) -> dict:
     # reason 是解析时的说明（可能提到推广链接、广告判定），不是用户偏好要看的资源属性。
     return {key: value for key, value in asdict(parsed).items()
-            if key not in {"share_code", "receive_code", "ed2k", "raw_fields", "reason"}}
+            if key not in {"share_code", "receive_code", "ed2k", "links", "raw_fields", "reason"}}
 
 
 def decision_history(ctx: PipelineContext, limit: int) -> list[dict]:

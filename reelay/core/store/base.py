@@ -310,6 +310,9 @@ class Database:
 # --------------------------------------------------------------------------- #
 def _dump_ctx(ctx: PipelineContext) -> dict[str, Any]:
     p = ctx.parsed
+    parsed_dict = None if p is None else asdict(p)
+    if parsed_dict is not None and not parsed_dict.get("links"):
+        parsed_dict.pop("links", None)
     return {
         "task_id": ctx.task_id,
         "state": ctx.state.value,
@@ -322,7 +325,7 @@ def _dump_ctx(ctx: PipelineContext) -> dict[str, Any]:
             "extra": ctx.raw.extra,
         },
         # 完整序列化：Worker 每个阶段都从快照重建，漏字段会让下游 Hook 读不到上游结果。
-        "parsed": None if p is None else asdict(p),
+        "parsed": parsed_dict,
         "decision": ctx.decision.value if ctx.decision else None,
         "save_dir_alias": ctx.save_dir_alias,
         "save_dir_cid": ctx.save_dir_cid,

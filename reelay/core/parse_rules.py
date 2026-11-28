@@ -259,10 +259,10 @@ def regex_fields(text: str, rules: dict | None = None) -> dict:
     return fields
 
 
-def prefilter_reason(ctx, has_link: Any) -> str | None:
-    """与 DefaultDecision 的硬过滤一致；命中则无论 LLM 怎么判都会被跳过。has_link：有 115 分享或电驴链接。"""
+def prefilter_reason(ctx, has_link: Any, *, link_label: str = "115 链接或电驴链接") -> str | None:
+    """与 DefaultDecision 的硬过滤一致；命中则无论 LLM 怎么判都会被跳过。"""
     if not has_link:
-        return "无 115 链接或电驴链接"
+        return f"无 {link_label}" if link_label == "115 链接或电驴链接" else f"无{link_label}"
     filters = (ctx.source_rule or {}).get("filters", {}) or {}
     text = ctx.raw.text or ""
     must = filters.get("must_have") or []

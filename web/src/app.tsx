@@ -1,4 +1,4 @@
-import { lazy, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { createBrowserRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router-dom';
 import { authApi } from '@/api/auth';
@@ -6,13 +6,13 @@ import { ApiError, onUnauthorized } from '@/api/request';
 import { ErrorFallback } from '@/components/ErrorFallback';
 import { Layout } from '@/components/Layout';
 import LoginGate, { AccessDenied, SetupGate } from '@/components/LoginGate';
-import DashboardPage from '@/pages/DashboardPage/DashboardPage';
-import InboxPage from '@/pages/InboxPage/InboxPage';
-import TasksPage from '@/pages/TasksPage/TasksPage';
-import LibraryPage from '@/pages/LibraryPage/LibraryPage';
-import NotFoundPage from '@/pages/NotFoundPage/NotFoundPage';
 
-// 常用页面直接打包；统计、设置、插件与工具页按需加载，控制首屏体积。
+// 所有页面按路由拆分：首屏与登录页不再一次性加载所有页面的代码，发版后只更新改动页面的 chunk。
+const DashboardPage = lazy(() => import('@/pages/DashboardPage/DashboardPage'));
+const InboxPage = lazy(() => import('@/pages/InboxPage/InboxPage'));
+const TasksPage = lazy(() => import('@/pages/TasksPage/TasksPage'));
+const LibraryPage = lazy(() => import('@/pages/LibraryPage/LibraryPage'));
+const NotFoundPage = lazy(() => import('@/pages/NotFoundPage/NotFoundPage'));
 const StatsPage = lazy(() => import('@/pages/StatsPage/StatsPage'));
 const SettingsPage = lazy(() => import('@/pages/ConfigPage/SettingsPage'));
 const PluginsPage = lazy(() => import('@/pages/ConfigPage/PluginsPage'));
@@ -79,7 +79,7 @@ const router = createBrowserRouter([{
         { path: 'update', element: <UpdatePage /> },
       ],
     },
-    { path: '*', element: <NotFoundPage /> },
+    { path: '*', element: <Suspense fallback={null}><NotFoundPage /></Suspense> },
   ],
 }], { basename: import.meta.env.BASE_URL });
 

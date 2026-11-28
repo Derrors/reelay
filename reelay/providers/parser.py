@@ -29,13 +29,57 @@ from ..core.registry import register
 from ..core.validation import MEDIA_SCHEMA, validate_resource
 
 
+def _storage_for(ctx: PipelineContext):
+    """取本任务配置的存储 Provider；不在管线作用域或未注册时返回 None。"""
+    name = (ctx.source_rule or {}).get("storage") or runtime.get("defaults.storage", "p115")
+    try:
+        return runtime.services().storage(name)
+    except (RuntimeError, KeyError):
+        return None
+
+
+def _extract_links(ctx: PipelineContext) -> tuple[str | None, str | None, str | None, list[dict], dict]:
+    """从消息提取存储链接，返回 (share_url, share_code, receive_code, ed2k, links)。
+
+    若当前存储 Provider 实现了 ``extract_links(text, urls)``，优先交给它提取，以便扩展夸克/阿里云盘/GDrive 等；
+    否则回退到内置的 115 分享与电驴链接解析。
+    """
+    text = ctx.raw.text or ""
+    urls = ctx.raw.urls
+    storage = _storage_for(ctx)
+    if storage is not None and hasattr(storage, "extract_links"):
+        extracted = storage.extract_links(text, urls) or {}
+        if not isinstance(extracted, dict):
+            extracted = {}
+        share_url = extracted.get("share_url") or extracted.get("url")
+        share_code = extracted.get("share_code")
+        recv = extracted.get("receive_code")
+        ed2k = list(extracted.get("ed2k") or [])
+        links = {k: v for k, v in (extracted.get("links") or {}).items()
+                 if v and (not isinstance(v, dict) or any(v.values()))}
+        if not share_code and not ed2k and not links:
+            custom = {k: v for k, v in extracted.items()
+                      if k not in {"share_url", "share_code", "receive_code", "ed2k", "links"} and v}
+            if custom:
+                links = {storage.name: custom}
+        return share_url, share_code, recv, ed2k, links
+    share_url, share_code, recv = parse_115_url(text, urls)
+    ed2k = [] if share_code else parse_ed2k(text, urls)  # 有 115 分享时只转存分享
+    return share_url, share_code, recv, ed2k, {}
+
+
+def _link_label(ctx: PipelineContext) -> str:
+    name = (ctx.source_rule or {}).get("storage") or runtime.get("defaults.storage", "p115")
+    return "115 链接或电驴链接" if name in ("p115", "dryrun") else "可用分享链接"
+
+
 def _regex_parse(ctx: PipelineContext) -> ParsedResource:
     text = ctx.raw.text or ""
-    share_url, share_code, recv = parse_115_url(text, ctx.raw.urls)
-    ed2k = [] if share_code else parse_ed2k(text, ctx.raw.urls)  # 有 115 分享时只转存分享
+    share_url, share_code, recv, ed2k, links = _extract_links(ctx)
+    has_any_link = bool(share_code or ed2k or any(links.values()))
 
-    is_ad = any(kw in text for kw in AD_KEYWORDS) and share_code is None and not ed2k
-    is_media = share_code is not None or bool(ed2k)
+    is_ad = any(kw in text for kw in AD_KEYWORDS) and not has_any_link
+    is_media = has_any_link
     fields = regex_fields(text, (ctx.source_rule or {}).get("parse_rules"))
     if not is_media:  # 不是资源时只留集数、清晰度这些不影响判断的字段
         fields.update(title=None, year=None, season=None, from_rules=[])
@@ -58,6 +102,7 @@ def _regex_parse(ctx: PipelineContext) -> ParsedResource:
         share_code=share_code,
         receive_code=recv,
         ed2k=ed2k,
+        links=links,
         reason=reason,
         raw_fields={"share_url": share_url},
     )
@@ -173,14 +218,13 @@ class LLMParser(ai.UsesAI):
         return data
 
     async def parse(self, ctx: PipelineContext) -> ParsedResource:
-        # 链接始终用确定性代码抽，不依赖 LLM
-        share_url, share_code, recv = parse_115_url(ctx.raw.text, ctx.raw.urls)
-        ed2k = [] if share_code else parse_ed2k(ctx.raw.text, ctx.raw.urls)  # 有 115 分享时只转存分享
+        # 链接始终用确定性代码抽，不依赖 LLM；优先由任务指定的存储 Provider 提取
+        share_url, share_code, recv, ed2k, links = _extract_links(ctx)
 
         ctx.ns("parse").clear()
         request = ctx.meta.pop("parse_request", {})
         bypass_cache = bool(request.get("bypass_cache"))
-        reason = prefilter_reason(ctx, share_code or ed2k)
+        reason = prefilter_reason(ctx, share_code or ed2k or any(links.values()), link_label=_link_label(ctx))
         if reason:
             ctx.ns("parse")["prefilter"] = reason
             resource = _regex_parse(ctx)
@@ -228,6 +272,7 @@ class LLMParser(ai.UsesAI):
             share_code=share_code,          # 以确定性结果为准
             receive_code=recv,
             ed2k=ed2k,
+            links=links,
             reason=data.get("reason") or "LLM 解析",
             raw_fields={"share_url": share_url, "llm_raw": data},
         )

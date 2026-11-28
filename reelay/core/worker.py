@@ -228,6 +228,30 @@ class Worker:
         name = (self.pipeline.cfg.get("defaults") or {}).get("storage")
         return self.pipeline.reg.providers.get("storage", {}).get(name) if name else None
 
+    def _storage_label(self) -> str:
+        storage = self._storage()
+        if storage is not None and getattr(storage, "display_name", None):
+            return str(storage.display_name)
+        name = (self.pipeline.cfg.get("defaults") or {}).get("storage") or "p115"
+        return "115" if name == "p115" else str(name)
+
+    def _alert_key(self, kind: str) -> str:
+        storage = self._storage()
+        attr = "auth_alert_key" if kind == "auth" else "cooldown_alert_key"
+        if storage is not None and getattr(storage, attr, None):
+            return str(getattr(storage, attr))
+        name = (self.pipeline.cfg.get("defaults") or {}).get("storage") or "p115"
+        if name == "p115":
+            return AUTH_ALERT if kind == "auth" else COOLDOWN_ALERT
+        return f"{name}_{kind}"
+
+    def _cooldown_state_key(self) -> tuple[str, str]:
+        storage = self._storage()
+        if storage is not None and getattr(storage, "cooldown_state_key", None):
+            return tuple(storage.cooldown_state_key)
+        name = (self.pipeline.cfg.get("defaults") or {}).get("storage") or "p115"
+        return COOLDOWN_STATE if name == "p115" else ("kernel", f"{name}_cooldown")
+
     def _is_auth_failure(self, error: str | None) -> bool:
         storage = self._storage()
         if storage is not None and hasattr(storage, "is_auth_failure"):
@@ -285,13 +309,15 @@ class Worker:
         if kind not in self._paused:
             log.warning("暂停转存/整理：%s", reason)
         self._paused[kind] = reason
-        self.store.raise_alert(AUTH_ALERT if kind == "auth" else COOLDOWN_ALERT, reason, self.pipeline.notify_targets())
+        self.store.raise_alert(self._alert_key(kind), reason, self.pipeline.notify_targets())
 
     def resume_storage(self, kind: str = "auth") -> None:
+        label = self._storage_label()
         if self._paused.pop(kind, None):
-            log.info("%s，继续转存/整理", "115 凭证已恢复" if kind == "auth" else "115 风控冷却结束")
-        text = "115 凭证已恢复，转存与整理继续执行" if kind == "auth" else "115 风控冷却结束，转存与整理继续执行"
-        self.store.clear_alert(AUTH_ALERT if kind == "auth" else COOLDOWN_ALERT, text, self.pipeline.notify_targets())
+            log.info("%s，继续转存/整理", f"{label} 凭证已恢复" if kind == "auth" else f"{label} 风控冷却结束")
+        text = (f"{label} 凭证已恢复，转存与整理继续执行"
+                if kind == "auth" else f"{label} 风控冷却结束，转存与整理继续执行")
+        self.store.clear_alert(self._alert_key(kind), text, self.pipeline.notify_targets())
 
     def check_cooldown(self) -> None:
         """存储风控冷却期间暂停转存与整理（请求本来也会被拒），结束后自动继续。
@@ -307,10 +333,11 @@ class Worker:
             target = get_store()
         else:
             return
+        state_key = self._cooldown_state_key()
         starting = self._cooldown_saved is None
         if starting:
             self._cooldown_saved = 0.0
-        saved = self.store.state_get(*COOLDOWN_STATE) or {}
+        saved = self.store.state_get(*state_key) or {}
         saved_until = float(saved.get("until") or 0)
         if saved_until > time.time() and saved_until > (self._cooldown_saved or 0.0):
             target.restore_cooldown(saved_until, str(saved.get("reason") or ""))
@@ -319,9 +346,10 @@ class Worker:
         if cooling:
             until, reason = cooling
             if until > (self._cooldown_saved or 0.0):
-                self.store.state_set(*COOLDOWN_STATE, {"until": until, "reason": reason})
+                self.store.state_set(*state_key, {"until": until, "reason": reason})
                 self._cooldown_saved = until
-            self.pause_storage(f"115 触发风控（{reason[:60]}），转存与整理暂停到 {time.strftime('%H:%M', time.localtime(until))}，"
+            label = self._storage_label()
+            self.pause_storage(f"{label} 触发风控（{reason[:60]}），转存与整理暂停到 {time.strftime('%H:%M', time.localtime(until))}，"
                                "之后自动继续", kind="cooldown")
         elif starting or "cooldown" in self._paused:
             self.resume_storage("cooldown")

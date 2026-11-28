@@ -140,15 +140,19 @@ Optional storage Provider methods, defined by `StorageProvider` in `reelay/core/
 
 | Method | Purpose |
 | --- | --- |
+| `display_name` / `root_dir_id` | Display name (used in alerts and logs) and root directory ID (default starting point for directory browsing, `"0"` by default) |
+| `validate_dir_id(cid)` | Validate directory IDs for this provider (raise `ValueError` on invalid input); non-`p115` providers may use arbitrary non-empty string IDs without colons or control characters |
+| `extract_links(text, urls)` | Extract transferable links from message text and URLs for built-in parsers; custom-drive links are stored in `ParsedResource.links` |
 | `discard(ctx)` | Clean up an empty staging directory created by `prepare` but left unused because of deduplication |
 | `reconcile_partial(ctx)` | Read-only verification that issues a receipt for files already received, after a user selects “按已到的继续” (Continue with received files) |
 | `ready() -> bool` | Whether credentials are ready; treated as ready if this method is absent |
 | `dir_path(cid)` | Directory path in the cloud drive, used by the console and approval cards to display the real destination |
-| `library()` | Cloud-drive interface for organization: `iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`, with integer IDs; `iterdir` raises `FileNotFoundError` when the directory no longer exists |
+| `library()` | Cloud-drive interface for organization: `iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`, with `int` or `str` IDs; `iterdir` raises `FileNotFoundError` when the directory no longer exists |
 | `inspect_share(parsed, describe=...)` | Read-only queries for share availability and its seasons/episodes, used by the share-probe plugin |
 | `browse(cid, offset, limit)` | List subdirectories for the console's directory picker; raises `StorageBrowseError` on failure |
-| `cooldown()` / `restore_cooldown(until, reason)` | Read and restore risk-control cooldown windows so the Worker can pause and sync across restarts and processes |
+| `cooldown()` / `restore_cooldown(until, reason)` / `sync_cooldown(saved)` | Read, restore, and cross-process sync risk-control cooldown windows so the Worker can pause and resume cleanly |
 | `probe_auth()` / `is_auth_failure(error)` | Periodically probe credentials and classify auth failures so the Worker can pause and resume transfers |
+| `connection_info(health)` | Report configuration and connection status summary for the console overview |
 
 `save` distinguishes outcomes through exceptions. `TransferRejected` means the drive explicitly rejected the request and definitely did not transfer anything, so resending is allowed. `TransferUncertain` means the request may already have executed; all subsequent handling must be verification only. If the drive's response to that request is available, put it in the exception's `response`; the core records it in the task trace for diagnosis. `StorageBusy(reason, until)` means the drive temporarily refuses all requests or deferred this request, and this request did not execute. The task resumes at `until`, without being counted as a failure. `prepare`, `reconcile`, and optional methods also raise `StorageBusy` under the same conditions.
 

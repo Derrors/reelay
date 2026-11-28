@@ -197,16 +197,41 @@ def normalize_config(data: Any) -> dict[str, Any]:
         if not isinstance(cfg[key], dict):
             raise ValueError(f"{key} 必须是对象")
     dirs = cfg["save_dirs"]
-    if not dirs or any(type(k) is not str or not k.strip() or type(v) not in (str, int)
-                       or not str(v).isdecimal() for k, v in dirs.items()):
-        raise ValueError("save_dirs 必须包含非空别名与非负整数 CID")
+    if not dirs or any(type(k) is not str or not k.strip() or type(v) not in (str, int) or isinstance(v, bool)
+                       for k, v in dirs.items()):
+        raise ValueError("save_dirs 必须包含非空别名与有效的目录 ID")
     if len({k.strip() for k in dirs}) != len(dirs) or any(k != k.strip() for k in dirs):
         raise ValueError("save_dirs 目录别名不能重复或带首尾空格")
-    if any(not re.fullmatch(r'[0-9]+', str(cid)) for cid in dirs.values()):
-        raise ValueError("save_dirs CID 必须是十进制非负整数字符串")
-    cfg["save_dirs"] = {alias: str(cid) for alias, cid in dirs.items()}
+    normalized_dirs: dict[str, str] = {}
+    for alias, raw_id in dirs.items():
+        if type(raw_id) is int:
+            if raw_id < 0:
+                raise ValueError("save_dirs 目录 ID 不能为负数")
+            cid = str(raw_id)
+        else:
+            cid = raw_id
+            if not cid or cid != cid.strip() or any(ord(ch) < 32 for ch in cid) or ":" in cid:
+                raise ValueError("save_dirs 目录 ID 必须是非空字符串，且不能包含冒号、换行或首尾空格")
+        normalized_dirs[alias] = cid
     if not isinstance(cfg["sources"], list):
         raise ValueError("sources 必须是数组")
+    # 校验存储对应的目录 ID 格式：被 p115 使用的目录仍严格要求十进制非负整数，其他存储允许字符串 ID
+    default_storage = cfg["defaults"].get("storage", "p115")
+    sources_raw = cfg["sources"]
+    non_p115_aliases = {
+        s.get("save_to") for s in sources_raw
+        if isinstance(s, dict) and s.get("storage") and s.get("storage") != "p115" and isinstance(s.get("save_to"), str)
+    }
+    p115_aliases = set(normalized_dirs) - non_p115_aliases if default_storage == "p115" else set()
+    for s in sources_raw:
+        if isinstance(s, dict) and (s.get("storage") or default_storage) == "p115":
+            target = s.get("save_to") or cfg["defaults"].get("save_to")
+            if isinstance(target, str) and target in normalized_dirs:
+                p115_aliases.add(target)
+    if any(not re.fullmatch(r"[0-9]+", normalized_dirs[alias]) for alias in p115_aliases):
+        raise ValueError("save_dirs CID 必须是十进制非负整数字符串")
+    cfg["save_dirs"] = normalized_dirs
+    dirs = normalized_dirs
     _normalize_plugins(cfg["plugins"])
     prov = cfg["providers"]
     if not isinstance(prov.get("source"), str) or not prov["source"]:

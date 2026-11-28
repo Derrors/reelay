@@ -140,15 +140,19 @@ class MyListener:
 
 | 方法 | 用途 |
 | --- | --- |
+| `display_name` / `root_dir_id` | 网盘展示名（用于告警与日志）与根目录 ID（浏览目录的默认起点，默认 `"0"`） |
+| `validate_dir_id(cid)` | 校验该存储的目录 ID 格式（非法抛 `ValueError`）；非 `p115` 存储支持任意非空字符串 ID（不含冒号与控制字符） |
+| `extract_links(text, urls)` | 从消息正文与超链接提取该网盘可转存的链接（供内置解析器调用，自定义网盘的链接保存在 `ParsedResource.links`） |
 | `discard(ctx)` | 清理 `prepare` 建立、但因去重而没用上的空暂存目录 |
 | `reconcile_partial(ctx)` | 只读核验，按已经到了的文件出回执（人工选「按已到的继续」） |
 | `ready() -> bool` | 凭证是否就绪；没有时视为就绪 |
 | `dir_path(cid)` | 目录在网盘里的路径，管理台与审批卡片据此显示真实去向 |
-| `library()` | 整理用的网盘接口：`iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`，ID 为 int；`iterdir` 遇到目录已不存在时抛 `FileNotFoundError` |
+| `library()` | 整理用的网盘接口：`iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`，ID 可为 `int` 或 `str`；`iterdir` 遇到目录已不存在时抛 `FileNotFoundError` |
 | `inspect_share(parsed, describe=...)` | 只读查询分享是否可用、有哪些季集（分享检查插件用） |
 | `browse(cid, offset, limit)` | 列出子目录（管理台选目录用）；失败抛 `StorageBrowseError` |
-| `cooldown()` / `restore_cooldown(until, reason)` | 读写风控冷却窗口（Worker 据此暂停并跨重启/跨进程同步） |
+| `cooldown()` / `restore_cooldown(until, reason)` / `sync_cooldown(saved)` | 读写并跨进程同步风控冷却窗口（Worker 据此暂停并跨重启/跨进程同步） |
 | `probe_auth()` / `is_auth_failure(error)` | 定期探活凭证与识别鉴权失效错误（供 Worker 暂停与恢复转存） |
+| `connection_info(health)` | 向管理台总览回报该存储的配置与连接状态摘要 |
 
 `save` 的结果用异常区分：`TransferRejected` 表示网盘明确拒绝、确定没有转存，可以重发；`TransferUncertain` 表示请求可能已经执行，之后只能核验（拿得到网盘对这次请求的回应时放进它的 `response`，内核写进任务轨迹供排查）；`StorageBusy(reason, until)` 表示网盘暂时拒绝一切请求或推迟了这次请求、这次请求没有执行，任务到 `until` 再继续，不算失败。`prepare`、`reconcile` 与可选方法遇到同样的情况也抛 `StorageBusy`。
 

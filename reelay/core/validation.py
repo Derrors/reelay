@@ -36,7 +36,7 @@ MEDIA_SCHEMA["required"] = list(MEDIA_SCHEMA["properties"])
 def validate_resource(data: Any, *, complete: bool = False) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("解析结果必须是对象")
-    allowed = set(MEDIA_SCHEMA["properties"]) | {"share_code", "receive_code", "ed2k", "raw_fields"}
+    allowed = set(MEDIA_SCHEMA["properties"]) | {"share_code", "receive_code", "ed2k", "links", "raw_fields"}
     if complete:
         allowed = set(MEDIA_SCHEMA["properties"])
         optional_new = {"genre_ids", "origin_country"}
@@ -74,7 +74,7 @@ def validate_resource(data: Any, *, complete: bool = False) -> dict[str, Any]:
             valid = (type(value) is list and len(value) <= 100
                      and all(type(c) is str and re.fullmatch(r"[A-Za-z]{2}", c) for c in value)
                      and len({c.upper() for c in value}) == len(value))
-        elif key == "raw_fields":
+        elif key in {"raw_fields", "links"}:
             valid = isinstance(value, dict)
         elif key == "ed2k":
             valid = type(value) is list and len(value) <= 200 and all(

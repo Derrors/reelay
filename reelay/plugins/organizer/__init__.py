@@ -51,6 +51,14 @@ def _safe(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|]', " ", str(name or "")).strip()
 
 
+def _drive_id(value) -> int | str:
+    """兼容数字 ID 网盘（115 / dryrun 用 int）与字符串 ID 网盘（Google Drive / 夸克等用 str）。"""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    text = str(value)
+    return int(text) if text.isdecimal() else text
+
+
 def _ext_of(filename: str, default: str = "mp4") -> str:
     m = re.search(r"\.([A-Za-z0-9]{1,5})$", filename or "")
     return m.group(1) if m else default
@@ -382,26 +390,27 @@ class Organizer(_MediaLibrary):
         """整理成功后：删除空的 .reelay-<task> 暂存目录（非空则保留，绝不误删），清掉只在重放时用的删除记录。"""
         state = runtime.services().state(self.name)
         for item in ctx.ns("organize").get("plan") or []:
-            state.delete(f"skipped:{int(item['src_id'])}")
+            state.delete(f"skipped:{_drive_id(item['src_id'])}")
         manifest = ctx.ns("storage").get("manifest") or {}
         stage = manifest.get("staging_cid")
-        if not isinstance(stage, int):
+        if stage is None or stage == "":
             return
+        stage_id = _drive_id(stage)
         try:
-            if drive.iterdir(stage):
-                log.info("暂存目录非空，保留：%s", stage)
+            if drive.iterdir(stage_id):
+                log.info("暂存目录非空，保留：%s", stage_id)
                 return
-            drive.delete([stage])
+            drive.delete([stage_id])
             ctx.log("已清理空暂存目录")
         except Exception as exc:  # noqa: BLE001
             # 清理失败不影响已完成的整理结果
             log.warning("清理暂存目录失败（已忽略）：%s", exc)
 
     @staticmethod
-    def _remove(drive, file_id: int, parent: int, what: str) -> None:
+    def _remove(drive, file_id: int | str, parent: int | str, what: str) -> None:
         """删除（进回收站）后读回目录，确认文件已不在原处。删除可重复执行，结果不明时重来即可。"""
         drive.delete([file_id])
-        if any(x["id"] == file_id for x in drive.iterdir(int(parent))):
+        if any(_drive_id(x["id"]) == file_id for x in drive.iterdir(_drive_id(parent))):
             raise RuntimeError(f"删除{what}后读回仍在原目录，停止整理")
 
     def _resolve_conflict(self, ctx, strategy, drive, target_cid, item, source_id, source_parent, existing, candidate,
@@ -417,7 +426,7 @@ class Organizer(_MediaLibrary):
             stem, dot, ext = name.rpartition(".")
             stem, ext = (stem, f".{ext}") if dot else (name, "")
             entries = target_items if target_items is not None else drive.iterdir(target_cid)
-            taken = {x["name"]: x["id"] for x in entries}
+            taken = {x["name"]: _drive_id(x["id"]) for x in entries}
             if taken.get(name) in (None, source_id):
                 return "suffix", name  # 文件名本来就不同（如清晰度不同），两份各用自己的名字
             for index in range(2, 100):
@@ -426,7 +435,7 @@ class Organizer(_MediaLibrary):
                     return "suffix", candidate
             raise FileExistsError(f"同名文件过多，保留源文件：{name}")
         if strategy in ("skip", "upgrade", "replace"):
-            existing_id = int(existing["id"])
+            existing_id = _drive_id(existing["id"])
             recorded = state.get(f"file:{existing_id}") or {}
             current = {"rank": recorded.get("rank") or resolution_rank(existing.get("name")),
                        "release": recorded.get("release") or release.from_text(existing.get("name")),
@@ -437,8 +446,9 @@ class Organizer(_MediaLibrary):
                 self._record_conflict(ctx, item, strategy, existing_id)
                 self._remove(drive, existing_id, target_cid, "库里的旧文件")
                 return strategy, name
-            state.set(f"skipped:{source_id}", {"kept": existing_id, "name": name, "parent": int(source_parent)})
-            self._remove(drive, source_id, source_parent, "本次转存的文件")
+            parent_id = _drive_id(source_parent)
+            state.set(f"skipped:{source_id}", {"kept": existing_id, "name": name, "parent": parent_id})
+            self._remove(drive, source_id, parent_id, "本次转存的文件")
             return "skip", name
         raise FileExistsError(f"库里已有「{existing.get('name')}」，请选择删除转存文件或覆盖保存")
 
@@ -453,7 +463,7 @@ class Organizer(_MediaLibrary):
         return None
 
     @staticmethod
-    def _record_conflict(ctx: PipelineContext, item: dict, action: str, existing_id: int) -> None:
+    def _record_conflict(ctx: PipelineContext, item: dict, action: str, existing_id: int | str) -> None:
         """记下这次冲突怎么处理的（同一个目标只记一次）；替换类的决定在删除前就落库。"""
         conflicts = ctx.ns("organize").setdefault("conflicts", [])
         target = f"{item['target_dir']}/{item['target_name']}"
@@ -463,17 +473,17 @@ class Organizer(_MediaLibrary):
             runtime.services().save_task(ctx)
 
     def _apply_sync(self, ctx: PipelineContext, p, plan: list[dict], drive) -> None:
-        base_cid = int(ctx.save_dir_cid or 0)
-        dir_cache: dict[str, int] = {}
+        base_cid = _drive_id(ctx.save_dir_cid if ctx.save_dir_cid not in (None, "") else 0)
+        dir_cache: dict[str, int | str] = {}
         # 缓存同一目标目录的现有条目，避免多集整理对同一季目录反复全量 iterdir；变更后增量同步，异常重试时清空。
-        target_entries: dict[int, list[dict]] = {}
+        target_entries: dict[int | str, list[dict]] = {}
 
-        def entries_of(cid: int) -> list[dict]:
+        def entries_of(cid: int | str) -> list[dict]:
             if cid not in target_entries:
                 target_entries[cid] = list(drive.iterdir(cid))
             return target_entries[cid]
 
-        def ensure_dir(rel_dir: str) -> int:
+        def ensure_dir(rel_dir: str) -> int | str:
             """按相对路径逐级建目录（幂等：已存在则复用），返回末级目录 cid。"""
             if rel_dir in dir_cache:
                 return dir_cache[rel_dir]
@@ -492,6 +502,7 @@ class Organizer(_MediaLibrary):
                              None)
                 if found is None:
                     found = drive.mkdir(pid, seg)
+                found = _drive_id(found)
                 dir_cache[key] = found
                 pid = found
             dir_cache[rel_dir] = pid
@@ -504,16 +515,18 @@ class Organizer(_MediaLibrary):
         state = runtime.services().state(self.name)
         new_rank = resolution_rank(p.resolution)
         title, is_tv = _safe(p.title), p.media_type == "tv" or bool(p.episodes)
-        ours = {int(item["src_id"]) for item in plan}  # 同一批的其他文件（如分段电影）不算冲突
+        ours = {_drive_id(item["src_id"]) for item in plan}  # 同一批的其他文件（如分段电影）不算冲突
 
         def apply(item: dict) -> None:
-            source_id = int(item["src_id"])
+            source_id = _drive_id(item["src_id"])
             skipped = state.get(f"skipped:{source_id}")
             if skipped:
                 # 冲突时已决定删除本次的新文件：上次删除结果不明就再删一次并读回
                 parent = skipped.get("parent")
                 try:
-                    still_there = parent is not None and any(x["id"] == source_id for x in drive.iterdir(int(parent)))
+                    still_there = parent is not None and any(
+                        _drive_id(x["id"]) == source_id for x in drive.iterdir(_drive_id(parent))
+                    )
                 except FileNotFoundError:
                     still_there = False  # 原目录都已不在，文件也就不在那里了
                 if still_there:
@@ -528,8 +541,8 @@ class Organizer(_MediaLibrary):
             target_name = item["target_name"]
             current_entries = entries_of(target_cid)
             others = [x for x in current_entries
-                      if x["name"] == target_name and x["id"] != source_id
-                      or x["id"] not in ours and _same_slot(x, target_name, title, is_tv)]
+                      if x["name"] == target_name and _drive_id(x["id"]) != source_id
+                      or _drive_id(x["id"]) not in ours and _same_slot(x, target_name, title, is_tv)]
             candidate = {"rank": resolution_rank(item.get("src_name")) or new_rank,
                          "release": release.fill(p.release, release.from_text(item.get("src_name"))),
                          "size": current.get("size") or 0}
@@ -547,10 +560,12 @@ class Organizer(_MediaLibrary):
                 action, target_name = self._resolve_conflict(
                     ctx, strategy, drive, target_cid, item, source_id, current["parent_id"], existing, candidate, state,
                     target_items=current_entries)
-                self._record_conflict(ctx, item, action, int(existing["id"]))
+                existing_id = _drive_id(existing["id"])
+                self._record_conflict(ctx, item, action, existing_id)
                 if action in ("replace", "upgrade"):
-                    existing_id = int(existing["id"])
-                    target_entries[target_cid] = [x for x in target_entries[target_cid] if int(x["id"]) != existing_id]
+                    target_entries[target_cid] = [
+                        x for x in target_entries[target_cid] if _drive_id(x["id"]) != existing_id
+                    ]
                 if action == "skip":
                     ctx.log(f"删除了本次转存的「{item.get('src_name')}」，保留库里的「{existing.get('name')}」")
                     return
@@ -559,15 +574,15 @@ class Organizer(_MediaLibrary):
             # 根据真实文件 ID 的当前位置续跑；已改名或已移动的步骤无需重做。
             if current["name"] != target_name:
                 drive.rename(source_id, target_name)
-            if current["parent_id"] != target_cid:
+            if _drive_id(current["parent_id"]) != target_cid:
                 drive.move(source_id, target_cid)
             state.set(f"file:{source_id}", {"rank": candidate["rank"], "release": candidate["release"],
                                             "size": current.get("size"), "name": item.get("src_name")})
             final = drive.get_attr(source_id)
-            if final["parent_id"] != target_cid or final["name"] != target_name:
+            if _drive_id(final["parent_id"]) != target_cid or final["name"] != target_name:
                 raise RuntimeError("整理读回核验不通过，保留计划供后续重试")
             target_entries[target_cid] = [
-                *[x for x in target_entries[target_cid] if int(x["id"]) != source_id],
+                *[x for x in target_entries[target_cid] if _drive_id(x["id"]) != source_id],
                 {"id": source_id, "name": target_name, "is_dir": False,
                  "size": final.get("size"), "parent_id": target_cid},
             ]

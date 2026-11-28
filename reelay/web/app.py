@@ -20,7 +20,7 @@ from ..core.bootstrap import open_service
 from ..core.config import load_env
 from ..core.contracts import StorageBusy
 from ..core.service import ConflictError, NotFoundError
-from . import ai, auth, config, follow, library, p115, sources, system, tasks
+from . import ai, auth, config, follow, library, p115, sources, storage, system, tasks
 from .realtime import EventBus, close_all_streams
 
 log = logging.getLogger("reelay.web")
@@ -111,7 +111,8 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     _error_responses(app)
     for api in (auth.router(store, service), system.router(service, store, bus, log_file=data / paths.LOG.name),
                 tasks.router(service), config.router(service, registry), p115.router(service),
-                sources.router(service), follow.router(service), library.router(service), ai.router(service)):
+                storage.router(service), sources.router(service), follow.router(service),
+                library.router(service), ai.router(service)):
         app.include_router(api)
     if mcp:
         # 不在 /api 下、不走管理台登录：端点自己按 MCP 访问令牌鉴权

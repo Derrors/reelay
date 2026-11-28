@@ -5,12 +5,10 @@ import asyncio
 import io
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ..core import auth115
 from ..core.auth115 import AuthState
-from ..core.contracts import StorageBrowseError
 
 _COOLDOWN_KEY = ("kernel", "p115_cooldown")
 
@@ -152,22 +150,5 @@ def router(service) -> APIRouter:
         await asyncio.to_thread(auth115.get_store().clear_oauth)
         service.store.heartbeat("p115_oauth", status=AuthState.UNKNOWN, error="", configured=False)
         return {"ok": True}
-
-    @api.get("/api/storage/dirs")
-    async def storage_dirs(cid: str = Query(default="0", pattern=r"^[0-9]+$"), offset: int = Query(default=0, ge=0),
-                           limit: int = Query(default=100, ge=1, le=1000)):
-        """选目录：列出 cid 下的子目录（默认存储 Provider 的网盘）；错误不伪装成空目录。"""
-        cfg = service.pipeline.cfg
-        storage = service.pipeline.reg.get_provider("storage", cfg["defaults"]["storage"])
-        if not hasattr(storage, "browse"):
-            raise HTTPException(status_code=409, detail=f"存储 {storage.name} 不支持浏览目录")
-        creds = getattr(storage, "_auth", None) or auth115.get_store()
-        _sync_cooldown_from_db(service.store, creds)
-        try:
-            return await asyncio.to_thread(storage.browse, cid, offset, limit)
-        except StorageBrowseError as exc:
-            return JSONResponse(status_code=exc.status, content={"detail": str(exc), "code": exc.code})
-        finally:
-            _sync_cooldown_to_db(service.store, creds)
 
     return api

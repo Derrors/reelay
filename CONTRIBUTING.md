@@ -36,10 +36,12 @@ uv pip compile pyproject.toml --extra all --extra dev --universal --python-versi
 
 ```
 reelay/
-├── core/            # 内核：契约、管线、Worker、注册机、置信度、季集与清晰度、TMDB、115 凭证
+├── core/            # 内核：契约、Worker、注册机、置信度、季集与清晰度、TMDB
+│   ├── auth115/     #   115 混合鉴权：错误分类、分级限流与冷却、扫码、混合写与凭证存储
+│   ├── pipeline/    #   管线编排：配置快照、Hook/Outbox 投递、接收决策、转存整理与巡检
 │   ├── store/       #   持久层：按表分的仓储（任务、去重、Outbox、订阅、配置快照……）组成 Store
 │   └── service/     #   管理服务：按领域分的模块（任务、审批、设置、订阅、媒体库……）组成 ManagementService
-├── providers/       # 内置 Provider：Telegram 源、LLM / 规则解析、决策、115 存储、通知；dryrun.py 是模拟源与内存网盘
+├── providers/       # 内置 Provider：Telegram 源、LLM / 规则解析、决策、storage/（115 与通用选集）、通知；dryrun.py 是模拟源与内存网盘
 ├── plugins/         # 内置插件，每个一个目录：telegra.ph 页面链接、TMDB 补全、分享检查、媒体库整理（选目录 + 整理）、失败解释、日报、缺集追更、版本更新检查
 ├── control/         # Telegram 控制 Bot、Bot 与助手共用的管理操作、对话助手
 ├── web/             # 管理 API：每个资源一个路由模块，auth.py 是访问守卫（前端在仓库的 web/）

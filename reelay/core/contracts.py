@@ -163,22 +163,40 @@ class ParsedResource:
     receive_code: str | None = None   # 访问码
     # 电驴链接（没有 115 分享时由 115 云下载）：[{name, size, hash, url}]，见 parse_rules.parse_ed2k
     ed2k: list[dict[str, Any]] = field(default_factory=list)
+    # 其他存储 Provider 提取的分享链接：{storage_name: {"code": ..., "url": ..., "password": ...}}
+    links: dict[str, Any] = field(default_factory=dict)
     reason: str | None = None         # AI 判定理由（便于回查）
     raw_fields: dict[str, Any] = field(default_factory=dict)
 
     def has_link(self) -> bool:
-        """有可以转存的链接：115 分享，或电驴链接。"""
-        return bool(self.share_code or self.ed2k)
+        """有可以转存的链接：115 分享、电驴链接，或任一存储 Provider 提取出的非空链接。"""
+        has_custom = any(bool(v) and (not isinstance(v, dict) or any(v.values())) for v in self.links.values())
+        return bool(self.share_code or self.ed2k or has_custom)
 
     def link_code(self) -> str | None:
-        """资源级去重键：115 分享码；只有电驴链接时按链接的哈希（多个时取它们合起来的摘要）。"""
-        if self.share_code or not self.ed2k:
+        """资源级去重键：分享码、电驴哈希摘要，或第三方存储 Provider 链接键。"""
+        if self.share_code:
             return self.share_code
-        hashes = sorted(item["hash"] for item in self.ed2k)
-        if len(hashes) == 1:
-            return f"ed2k{hashes[0]}"
-        import hashlib
-        return "ed2k" + hashlib.sha1(",".join(hashes).encode()).hexdigest()[:32]
+        if self.ed2k:
+            hashes = sorted(item["hash"] for item in self.ed2k)
+            if len(hashes) == 1:
+                return f"ed2k{hashes[0]}"
+            import hashlib
+            return "ed2k" + hashlib.sha1(",".join(hashes).encode()).hexdigest()[:32]
+        for provider, info in self.links.items():
+            if not info:
+                continue
+            if isinstance(info, dict):
+                code = info.get("code") or info.get("share_code")
+                if code:
+                    return f"{provider}:{code}"
+                url = info.get("url")
+                if url:
+                    import hashlib
+                    return f"{provider}:{hashlib.sha1(str(url).encode()).hexdigest()[:24]}"
+            elif isinstance(info, str):
+                return f"{provider}:{info}"
+        return None
 
 
 @dataclass
@@ -281,15 +299,19 @@ class StorageProvider(Protocol):
         ...
 
     # 可选：
+    # - ``display_name``（展示名，如 "115 网盘"）、``root_dir_id``（根目录 ID，默认 "0"）；
+    # - ``validate_dir_id(cid) -> str``：校验目录 ID 格式（非法抛 ValueError）；
+    # - ``extract_links(text, urls) -> dict | None``：从消息正文与超链接提取该网盘可转存的链接；
     # - ``discard(ctx)``：清理 prepare 建立、但因去重而未使用的空暂存目录；
     # - ``reconcile_partial(ctx)``：只读核验，按已经到了的文件出回执（人工选「按已到的文件继续」）；
     # - ``ready() -> bool``：凭证是否就绪；``dir_path(cid)``：目录在网盘里的路径（管理台显示真实去向）；
-    # - ``library()``：整理用的网盘接口（iterdir / get_attr / mkdir / rename / move / delete，ID 为 int；
+    # - ``library()``：整理用的网盘接口（iterdir / get_attr / mkdir / rename / move / delete，ID 可为 int 或 str；
     #   iterdir 遇到目录已不存在时抛 FileNotFoundError）；
     # - ``inspect_share(parsed, describe=...)``：只读查询分享是否可用、有哪些季集（share_probe 用）；
     # - ``browse(cid, offset, limit)``：列出子目录（管理台选目录用）；
-    # - ``cooldown() -> (until, reason) | None`` / ``restore_cooldown(until, reason)``：风控冷却状态读写；
-    # - ``probe_auth()`` / ``is_auth_failure(error) -> bool``：凭证探活与鉴权失效判定（供 Worker 暂停/恢复）。
+    # - ``cooldown() -> (until, reason) | None`` / ``restore_cooldown(until, reason)`` / ``sync_cooldown(saved)``：风控冷却；
+    # - ``probe_auth()`` / ``is_auth_failure(error) -> bool``：凭证探活与鉴权失效判定（供 Worker 暂停/恢复）；
+    # - ``connection_info(health) -> dict``：向总览页回报连接/凭证状态。
 
 
 @runtime_checkable

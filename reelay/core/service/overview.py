@@ -58,7 +58,9 @@ class OverviewMixin(ServiceBase):
             TaskState.SAVING, TaskState.STORED, TaskState.ORGANIZING,
         ))
         connections = self.connection_status()
-        live_ready = connections["telegram"]["configured"] and connections["p115"]["configured"]
+        storage_key = self._default_storage_name()
+        storage_conn = connections.get(storage_key) or connections.get("p115") or {}
+        live_ready = connections["telegram"]["configured"] and bool(storage_conn.get("configured"))
         health = self.store.health_status()
         worker = health.get("worker", {})
         source = health.get("source", {})
@@ -85,9 +87,27 @@ class OverviewMixin(ServiceBase):
     def _recent(self) -> dict[str, int]:
         return self.store.recent_counts(time.time() - 86400)
 
-    def connection_status(self) -> dict[str, dict[str, Any]]:
+    def _default_storage_name(self) -> str:
+        return str((self.pipeline.cfg.get("defaults") or {}).get("storage") or "p115")
 
-        connections = {
+    def _storage_connection(self, health: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
+        """返回默认存储的连接摘要：(connections 键, 基础字典, runtime_health 观察键)。"""
+        name = self._default_storage_name()
+        storage = self.pipeline.reg.providers.get("storage", {}).get(name)
+        if storage is not None and hasattr(storage, "connection_info"):
+            info = dict(storage.connection_info(health))
+            observed = info.pop("health_key", None)
+            return name, info, observed
+        if name == "p115":
+            return "p115", {"configured": self._p115_configured(), "label": "115 网盘"}, "p115_cookie"
+        ready = bool(getattr(storage, "ready", lambda: True)()) if storage is not None else False
+        label = getattr(storage, "display_name", None) or name
+        return name, {"configured": ready, "label": str(label)}, f"{name}_auth"
+
+    def connection_status(self) -> dict[str, dict[str, Any]]:
+        health = self.store.health_status()
+        storage_key, storage_entry, storage_health_key = self._storage_connection(health)
+        connections: dict[str, dict[str, Any]] = {
             "telegram": {
                 "configured": bool(secret_store.get("telegram_api_id") and secret_store.get("telegram_api_hash")),
                 "label": "Telegram 监听",
@@ -96,10 +116,7 @@ class OverviewMixin(ServiceBase):
                 "configured": bool(secret_store.get("control_bot_token") and self.pipeline.cfg["telegram"]["owner_id"]),
                 "label": "控制 Bot",
             },
-            "p115": {
-                "configured": self._p115_configured(),
-                "label": "115 网盘",
-            },
+            storage_key: storage_entry,
             "llm": {
                 "configured": bool(secret_store.get("llm_api_key")),
                 "label": "AI 解析",
@@ -109,9 +126,12 @@ class OverviewMixin(ServiceBase):
                 "label": "TMDB 元数据",
             },
         }
-        health = self.store.health_status()
-        observed_as = {"telegram": "source", "p115": "p115_cookie"}
+        observed_as = {"telegram": "source"}
+        if storage_health_key:
+            observed_as[storage_key] = storage_health_key
         for key, conn in connections.items():
+            if "status" in conn:
+                continue
             conn["status"] = "unverified" if conn["configured"] else "not_configured"
             observation = health.get(observed_as.get(key, key))
             if observation and observation.get("status") != "unknown":
