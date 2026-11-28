@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [1.5.9] - 2026-11-28
+
+### 修复
+
+- 修复多进程下 115 连接状态与风控冷却不同步的问题，冷却期浏览目录不再继续请求 115。
+- 修复整理清理暂存目录、修改管理台密码等操作阻塞响应，以及转存等待期间无法及时停机的问题。
+- 修复活跃告警持续刷盘与前端页面反复刷新，以及追剧巡检任务过多时容易超时的问题。
+- 修复相同 TMDB ID 的电影与剧集在媒体库中被错误合并的问题。
+
+### 变更
+
+- 优化数据库查询、待审批列表与批量审批响应速度，减少同季多集整理时的目录查询次数。
+- 管理台静态资源启用长期缓存，提升二次访问速度。
+- 同步更新中英文使用文档与英文流程图，补充 115 任务间隔等排查说明。
+
 ## [1.5.8] - 2026-11-21
 
 ### 新增
@@ -467,7 +482,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.5.8...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.5.9...HEAD
+[1.5.9]: https://github.com/Derrors/reelay/releases/tag/v1.5.9
 [1.5.8]: https://github.com/Derrors/reelay/releases/tag/v1.5.8
 [1.5.7]: https://github.com/Derrors/reelay/releases/tag/v1.5.7
 [1.5.6]: https://github.com/Derrors/reelay/releases/tag/v1.5.6
