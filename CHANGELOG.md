@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [1.5.10] - 2026-11-28
+
+### 变更
+
+- 管理台全部页面改为按需加载并拆分公共依赖，首屏业务包体积大幅缩小，版本升级后加载更快。
+- 解耦存储扩展能力：自定义存储插件现支持非数字目录 ID、自定义链接提取与独立状态检测，同步更新插件开发文档。
+- 按职责拆分核心模块结构，提升后续维护与扩展效率。
+
 ## [1.5.9] - 2026-11-28
 
 ### 修复
@@ -482,7 +490,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.5.9...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.5.10...HEAD
+[1.5.10]: https://github.com/Derrors/reelay/releases/tag/v1.5.10
 [1.5.9]: https://github.com/Derrors/reelay/releases/tag/v1.5.9
 [1.5.8]: https://github.com/Derrors/reelay/releases/tag/v1.5.8
 [1.5.7]: https://github.com/Derrors/reelay/releases/tag/v1.5.7
