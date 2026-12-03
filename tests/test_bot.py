@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import re
 import struct
 import time
@@ -325,6 +326,50 @@ class TestReconnect(ServiceCase):
             clients[-1].drop()
             with self.assertRaises(ValueError):
                 await asyncio.wait_for(runner, 2)
+
+    async def test_failed_open_clears_disconnected_future_exception(self):
+        """控制 Bot 握手断开时消费 client.disconnected 异常，避免 GC 刷 Future exception was never retrieved。"""
+        loop = asyncio.get_running_loop()
+        unhandled: list[dict] = []
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: unhandled.append(ctx))
+
+        class FailingClient:
+            def __init__(self, *args, **kwargs):
+                self._disconnected = loop.create_future()
+
+            @property
+            def disconnected(self):
+                return asyncio.shield(self._disconnected)
+
+            def on(self, event):
+                return lambda handler: handler
+
+            def is_connected(self):
+                return False
+
+            async def start(self, bot_token):
+                err = asyncio.IncompleteReadError(b"", 8)
+                self._disconnected.set_exception(err)
+                raise err
+
+            async def disconnect(self):
+                return None
+
+        module = types.ModuleType("telethon")
+        module.TelegramClient, module.Button = FailingClient, None
+        module.events = types.SimpleNamespace(NewMessage=lambda **kwargs: None, CallbackQuery=lambda **kwargs: None)
+        try:
+            bot = bot_for(self.service)
+            bot._token, bot._owner, bot._problem = "123:abc", "42", None
+            with patch.dict("sys.modules", {"telethon": module}):
+                await bot.start()
+            self.assertEqual(bot.health()["status"], "disconnected")
+            bot._client = None
+            gc.collect()
+            self.assertEqual(unhandled, [])
+        finally:
+            loop.set_exception_handler(previous)
 
 class TestFindShow(ServiceCase):
     """「/subs 片名」：在 TMDB 找剧，点选一季订阅；待审批里已有这部剧时可以一并转存。"""

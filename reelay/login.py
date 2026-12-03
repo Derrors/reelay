@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 
-from .core import paths, proxy, secret_store
+from .core import paths, proxy, secret_store, telegram
 from .core.config import ensure_config, load_config
 
 
@@ -28,7 +28,7 @@ async def login() -> None:
         name = f"@{account.username}" if getattr(account, "username", None) else str(account.id)
         print(f"个人 Telegram 会话已就绪（{name}），主进程会自动接上")
     finally:
-        await client.disconnect()
+        await telegram.disconnect(client)
 
 
 def main() -> None:

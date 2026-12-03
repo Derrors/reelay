@@ -72,8 +72,7 @@ class TelegramUserbotSource:
 
     async def close(self) -> None:
         self._authorized = False
-        if self._client:
-            await self._client.disconnect()
+        await telegram.disconnect(self._client)
 
     async def listen(self, emit: EmitFn) -> None:
         from telethon import events  # 延迟导入
@@ -87,7 +86,13 @@ class TelegramUserbotSource:
             if not self._authorized:
                 return
             if _peer_name(event) == "unknown" and hasattr(event, "get_chat"):
-                await event.get_chat()  # 少数短更新没有实体缓存时，补取来源标识。
+                try:
+                    await event.get_chat()  # 少数短更新没有实体缓存时，补取来源标识。
+                except Exception as exc:
+                    if not telegram.transient(exc):
+                        raise
+                    log.warning("补取消息来源失败（%s），跳过本次更新，重连后将自动补拉", telegram.describe(exc))
+                    return
             if not self.matches(event):
                 return
             msg = event.message
@@ -125,7 +130,7 @@ class TelegramUserbotSource:
                     reason = f"{type(exc).__name__}：{telegram.describe(exc)}"
                 self._authorized, self._down_at = False, time.monotonic()
                 log.info("Telegram 监听断开（%s），%s 秒后重新连接", reason, telegram.RECONNECT_SEC)
-                await self._client.disconnect()
+                await telegram.disconnect(self._client)
                 await asyncio.sleep(telegram.RECONNECT_SEC)
         finally:
             ready.set()
@@ -154,13 +159,17 @@ class TelegramUserbotSource:
                     problem = await asyncio.wait_for(self._login_problem(client), telegram.CONNECT_TIMEOUT)
                 except Exception as exc:
                     if not telegram.transient(exc):
+                        await telegram.disconnect(client)
                         raise
                     hint = "，请检查代理是否可用" if via else "；国内网络需要在「设置 → 网络代理」中配置代理"
                     problem = ("disconnected", f"连不上 Telegram：{telegram.describe(exc)}{hint}")
+                except BaseException:
+                    await telegram.disconnect(client)
+                    raise
                 if problem is None:
                     self._problem = None
                     return client
-                await client.disconnect()
+                await telegram.disconnect(client)
             self._problem = problem
             if problem != reported:
                 log.warning("Telegram 监听没有连上：%s", problem[1])

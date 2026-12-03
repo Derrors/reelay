@@ -7,7 +7,9 @@ ping 没有回应时，``run_until_disconnected()`` 立即结束，由监听与�
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+from typing import Any
 
 CLIENT_OPTIONS = {"auto_reconnect": False}  # 监听与控制 Bot 的 TelegramClient 都带上
 CONNECT_TIMEOUT = 60  # 一次连接（含确认登录）最多等多久
@@ -25,6 +27,21 @@ def transient(exc: BaseException) -> bool:
 def describe(exc: BaseException) -> str:
     """连不上的原因（给 health 与日志）。"""
     return str(exc) or ("连接超时" if isinstance(exc, TimeoutError) else type(exc).__name__)
+
+
+async def disconnect(client: Any) -> None:
+    """断开 Telethon 客户端并消费 ``client.disconnected`` 里残留的异常。
+
+    关掉自动重连后，连接在握手阶段断开时 Telethon 会把同一异常同时写入请求 Future 与
+    ``client.disconnected``；若客户端尚未进入 ``run_until_disconnected()`` 就失败并被丢弃，
+    后者无人读取，GC 回收时会由 asyncio 刷出 ``Future exception was never retrieved``。
+    """
+    if client is None:
+        return
+    await client.disconnect()
+    disconnected = getattr(client, "disconnected", None)
+    if isinstance(disconnected, asyncio.Future) and disconnected.done() and not disconnected.cancelled():
+        disconnected.exception()
 
 
 class _OwnReconnect(logging.Filter):

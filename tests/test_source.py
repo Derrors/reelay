@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import struct
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from telethon.errors import InvalidBufferError
 
-from reelay.core import runtime, secret_store
+from reelay.core import runtime, secret_store, telegram
 from reelay.core.contracts import TaskState
 from reelay.core.registry import Registry
 from reelay.plugins.episode_tracker import EpisodeTracker
@@ -248,6 +249,111 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             logger.error("Automatic reconnection failed %d time(s)", 0)  # 关掉自动重连后每次断线都有
             logger.error("Automatic reconnection failed %d time(s)", 3)
         self.assertEqual([r.getMessage() for r in logs.records], ["Automatic reconnection failed 3 time(s)"])
+
+    async def test_disconnect_clears_unretrieved_future_exception(self):
+        """握手阶段断开时 Telethon 会同时把异常写入 client.disconnected；断开后必须消费掉，避免 GC 刷 ERROR。"""
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+
+        loop = asyncio.get_running_loop()
+        unhandled: list[dict] = []
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: unhandled.append(ctx))
+        try:
+            real_client = TelegramClient(StringSession(), 1, "0" * 32, **telegram.CLIENT_OPTIONS)
+            fut = loop.create_future()
+            fut.set_exception(asyncio.IncompleteReadError(b"", 8))
+            real_client._sender._MTProtoSender__disconnected = fut
+            await telegram.disconnect(real_client)
+            del fut, real_client
+            gc.collect()
+            self.assertEqual(unhandled, [])
+
+            attempts = 0
+
+            class ShieldedFailClient(self.FakeClient):
+                def __init__(self, fail: bool):
+                    super().__init__()
+                    self._fail = fail
+                    self._disconnected = loop.create_future()
+
+                @property
+                def disconnected(self):
+                    return asyncio.shield(self._disconnected)
+
+                async def connect(self):
+                    if self._fail:
+                        err = asyncio.IncompleteReadError(b"", 8)
+                        self._disconnected.set_exception(err)
+                        raise err
+                    self.connected = True
+
+                async def disconnect(self):
+                    await super().disconnect()
+                    if not self._disconnected.done():
+                        self._disconnected.set_result(None)
+
+            def factory(*args, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                return ShieldedFailClient(fail=attempts == 1)
+
+            with self.fake_telethon(factory), patch("reelay.providers.source.RETRY_SECONDS", 0.01), \
+                    secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+                source = TelegramUserbotSource()
+                listener = asyncio.create_task(source.listen(lambda raw: None))
+                await self.wait_for_status(source, "connected")
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+            gc.collect()
+            self.assertEqual(attempts, 2)
+            self.assertEqual(unhandled, [])
+        finally:
+            loop.set_exception_handler(previous)
+
+    async def test_handler_ignores_transient_get_chat_disconnect(self):
+        """短更新补取来源标识时遇瞬时断线记 warning 并跳过（重连后补拉兜底）；非网络异常仍抛出。"""
+        emitted = []
+        client = self.FakeClient()
+
+        async def emit(raw):
+            emitted.append(raw)
+
+        with self.fake_telethon(lambda *args, **kwargs: client), \
+                secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+            source = TelegramUserbotSource()
+            source.configure(["@test"])
+            listener = asyncio.create_task(source.listen(emit))
+            await self.wait_for_status(source, "connected")
+
+            transient_event = types.SimpleNamespace(
+                chat=None, sender_id=123, chat_id=123,
+                message=types.SimpleNamespace(id=1, raw_text="https://115.com/s/abc", entities=[]),
+            )
+
+            async def fail_transient():
+                raise asyncio.IncompleteReadError(b"", 8)
+
+            transient_event.get_chat = fail_transient
+            with self.assertLogs("reelay.source", "WARNING") as logs:
+                await client.handler(transient_event)
+            self.assertTrue(any("补取消息来源失败" in msg for msg in logs.output))
+            self.assertEqual(emitted, [])
+
+            broken_event = types.SimpleNamespace(
+                chat=None, sender_id=123, chat_id=123,
+                message=types.SimpleNamespace(id=2, raw_text="https://115.com/s/def", entities=[]),
+            )
+
+            async def fail_bug():
+                raise RuntimeError("boom")
+
+            broken_event.get_chat = fail_bug
+            with self.assertRaises(RuntimeError):
+                await client.handler(broken_event)
+
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
 
 class TestSourceBackfillAndAlerts(PipelineCase):
     async def test_backfill_emits_messages_after_watermark_only(self):

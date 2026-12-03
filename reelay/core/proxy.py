@@ -19,7 +19,7 @@ import time
 import urllib.parse
 from typing import Any
 
-from . import runtime, secret_store
+from . import runtime, secret_store, telegram
 
 SERVICES = {"telegram": "Telegram", "tmdb": "TMDB", "ai": "AI 服务", "github": "GitHub（检查更新）"}
 GITHUB_PROBE = "https://api.github.com"
@@ -155,7 +155,7 @@ async def _probe_telegram(proxy_url: str, api_id: str | None, api_hash: str | No
     except ConnectionError:  # Telethon 只说连接失败，具体原因记在它的日志里
         raise ConnectionError("经代理没能连上 Telegram，检查代理的认证、规则或节点") from None
     finally:
-        await client.disconnect()
+        await telegram.disconnect(client)
 
 
 def _describe(exc: Exception, url: str) -> str:

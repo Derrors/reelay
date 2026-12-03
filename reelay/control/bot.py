@@ -99,8 +99,8 @@ class ControlBot:
         self._register_handlers(events)
         try:
             await asyncio.wait_for(self._client.start(bot_token=self._token), telegram.CONNECT_TIMEOUT)
-        except Exception:
-            await self._client.disconnect()
+        except BaseException:
+            await telegram.disconnect(self._client)
             raise
         self._problem = None
 
@@ -610,7 +610,7 @@ class ControlBot:
         delay = telegram.RECONNECT_SEC
         while True:
             await asyncio.sleep(delay)
-            await self._client.disconnect()
+            await telegram.disconnect(self._client)
             try:
                 await self._open()
             except Exception as exc:
@@ -632,5 +632,4 @@ class ControlBot:
         return {"status": "disconnected", **({"error": f"连不上 Telegram：{self._problem}"} if self._problem else {})}
 
     async def close(self) -> None:
-        if self._client:
-            await self._client.disconnect()
+        await telegram.disconnect(self._client)
