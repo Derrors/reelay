@@ -59,6 +59,10 @@ export function AiSuggestions({ className }: { className?: string }) {
   };
 
   const usage = state?.usage?.total;
+  const totalTokens = usage ? usage.prompt_tokens + usage.completion_tokens : 0;
+  const tokenText = totalTokens >= 10_000
+    ? `${(totalTokens / 10_000).toFixed(1).replace(/\.0$/, '')} 万 token`
+    : totalTokens > 0 ? `${Math.max(1, Math.round(totalTokens / 1000))} 千 token` : '';
   const empty = state && !state.auto.length && !state.subscriptions.length;
   return (
     <Panel title="AI 建议" icon={Sparkles} className={className}>
@@ -66,7 +70,7 @@ export function AiSuggestions({ className }: { className?: string }) {
         <div className="space-y-3">
           {state.auto.map((s) => (
             <div key={s.source} className="rounded-lg border border-success/25 bg-success/5 p-3">
-              <p className="flex items-center gap-1.5 text-[13px] font-medium"><TrendingUp className="size-3.5 text-success" />{(s.bots ?? [s.source]).join('、')}</p>
+              <p className="flex items-center gap-1.5 text-[13px] font-medium"><TrendingUp className="size-3.5 text-success-ink" />{(s.bots ?? [s.source]).join('、')}</p>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">{s.reason}。拿不准的资源仍会交给你。</p>
               <Button size="sm" variant="outline" className="mt-2 bg-card" disabled={busy} onClick={() => void enableAuto(s.source)}>
                 改为 AI 处理
@@ -83,11 +87,11 @@ export function AiSuggestions({ className }: { className?: string }) {
           ))}
           {empty ? <p className="text-xs leading-5 text-muted-foreground">暂时没有建议。你批准、忽略与修正得越多，建议越准。</p> : null}
           {usage ? (
-            <Link to="/stats?tab=ai" className="flex items-center justify-between gap-2 border-t border-border/70 pt-3 text-xs text-muted-foreground hover:text-primary">
+            <Link to="/stats?tab=ai" className="flex items-center justify-between gap-2 border-t border-border/70 pt-3 text-xs leading-5 text-muted-foreground hover:text-primary-ink">
               <span>
-                近 30 天 AI 调用 {usage.calls} 次
-                {usage.invalid ? `，未通过校验 ${usage.invalid} 次` : ''}
-                {usage.prompt_tokens + usage.completion_tokens ? `，约 ${Math.round((usage.prompt_tokens + usage.completion_tokens) / 1000)} 千 token` : ''}
+                近 30 天调用 {usage.calls} 次
+                {usage.invalid ? `，未通过 ${usage.invalid} 次` : ''}
+                {tokenText ? `，约 ${tokenText}` : ''}
               </span>
               <ArrowRight className="size-3.5 shrink-0" />
             </Link>

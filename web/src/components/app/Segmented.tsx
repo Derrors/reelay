@@ -79,8 +79,8 @@ export function Segmented<T extends string | number>({ value, options, onChange,
 export function SegmentCount({ count, tone }: { count: number; tone?: 'warning' | 'danger' }) {
   return (
     <span className={cn('min-w-4 text-center text-[11px] font-normal tabular-nums',
-      count && tone === 'danger' ? 'text-destructive'
-        : count && tone === 'warning' ? 'text-warning' : 'text-faint')}>
+      count && tone === 'danger' ? 'text-destructive-ink'
+        : count && tone === 'warning' ? 'text-warning-ink' : 'text-muted-foreground')}>
       {count}
     </span>
   );

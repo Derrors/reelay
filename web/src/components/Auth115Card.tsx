@@ -46,7 +46,7 @@ function MethodCard({ icon: Icon, step, title, side, description, detail, childr
       </div>
       <p className="mt-3 text-[13px] leading-6 text-foreground/85">{description}</p>
       {side?.error ? (
-        <p className="mt-2 flex items-start gap-1.5 text-xs leading-5 text-destructive">
+        <p className="mt-2 flex items-start gap-1.5 text-xs leading-5 text-destructive-ink">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0" />{side.error}
         </p>
       ) : (
@@ -175,8 +175,8 @@ export default function Auth115Card() {
   const readyCount = Number(Boolean(status?.cookie.configured)) + Number(Boolean(status?.oauth.configured));
   const qrImage = qrMode && qrUid ? storageApi.qrImageUrl(qrMode, qrUid) : '';
   const scanDisabled = Boolean(qrMode) || qrBusy !== null;
-  const scanButton = (mode: QrMode, configured: boolean, label: string, again: string) => (
-    <Button size="sm" variant={configured ? 'outline' : 'default'} disabled={scanDisabled} onClick={() => void startQr(mode)}>
+  const scanButton = (mode: QrMode, configured: boolean, label: string, again: string, primary = !configured) => (
+    <Button size="sm" variant={primary ? 'default' : 'outline'} disabled={scanDisabled} onClick={() => void startQr(mode)}>
       {qrBusy === mode ? <Loader2 className="animate-spin" /> : mode === 'cookie' ? <ScanLine /> : <QrCode />}
       {qrMode === mode ? '等待扫码…' : configured ? again : label}
     </Button>
@@ -195,7 +195,7 @@ export default function Auth115Card() {
       bodyClassName="space-y-4 p-4 sm:p-5"
     >
       {statusError ? (
-        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive-ink">
           <CircleAlert className="size-4 shrink-0" />
           <span className="min-w-0 flex-1">{statusError}</span>
           <Button size="sm" variant="outline" className="bg-card" onClick={loadStatus}>重新加载</Button>
@@ -221,9 +221,9 @@ export default function Auth115Card() {
           description="授权后才能在网盘里建文件夹、改名、移动文件；到期前会自动续期，无需反复操作。"
           detail={status?.oauth.configured ? '已授权，转存后的整理会自动完成。' : '暂未授权时，改名整理会临时改用扫码登录执行。'}
         >
-          {scanButton('oauth', Boolean(status?.oauth.configured), '扫码授权', '重新授权')}
+          {scanButton('oauth', Boolean(status?.oauth.configured), '扫码授权', '重新授权', Boolean(status?.cookie.configured && !status?.oauth.configured))}
           {status?.oauth.configured ? (
-            <Button size="sm" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => void clearOauth()}>
+            <Button size="sm" variant="ghost" className="text-destructive-ink hover:bg-destructive/10 hover:text-destructive-ink" onClick={() => void clearOauth()}>
               <Trash2 />取消授权
             </Button>
           ) : null}
@@ -238,7 +238,7 @@ export default function Auth115Card() {
             className="size-44 shrink-0 rounded-lg bg-white p-2 shadow-md ring-1 ring-black/5"
           />
           <div className="min-w-0 flex-1 text-center sm:text-left">
-            <p className="text-xs font-medium text-primary">请用手机 115 App 扫码</p>
+            <p className="text-xs font-medium text-primary-ink">请用手机 115 App 扫码</p>
             <h4 className="mt-1 text-base font-semibold">{qrMode === 'cookie' ? '登录并接收分享' : '授权文件整理'}</h4>
             <p className="mt-2 flex items-center justify-center gap-2 text-sm text-foreground/85 sm:justify-start">
               <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />{qrMsg}
@@ -262,9 +262,9 @@ export default function Auth115Card() {
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
         <Button size="sm" variant="outline" disabled={pinging} onClick={() => void ping()}>
-          {pinging ? <Loader2 className="animate-spin" /> : <RefreshCw />}检测连接是否正常
+          {pinging ? <Loader2 className="animate-spin" /> : <ShieldCheck />}检测连接是否正常
         </Button>
-        <Button size="sm" variant="ghost" onClick={loadStatus}>刷新状态</Button>
+        <Button size="sm" variant="outline" onClick={loadStatus}><RefreshCw />刷新状态</Button>
         <span className="text-xs text-muted-foreground sm:ml-auto">建议先扫码登录，再授权文件管理</span>
       </div>
 
@@ -278,7 +278,7 @@ export default function Auth115Card() {
           <Textarea
             value={cookieText} onChange={(e) => setCookieText(e.target.value)}
             placeholder="UID=...; CID=...; SEID=...; KID=..." spellCheck={false}
-            className="min-h-24 break-all bg-card font-mono text-xs md:text-xs"
+            className="min-h-24 break-all bg-card font-mono text-base md:text-xs"
           />
           <div className="flex justify-end">
             <Button size="sm" disabled={savingCookie} onClick={() => void saveCookie()}>

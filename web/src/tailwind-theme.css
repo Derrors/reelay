@@ -12,8 +12,8 @@
   --hover: #f4f5f6;
   --hover-2: #e7e9eb;
   --ink: #1f2124;
-  --ink-2: #62656b;
-  --ink-3: #9a9da3;
+  --ink-2: #575b62;
+  --ink-3: #6b6f78;
   --line: #ecedef;
   --line-strong: #e0e2e5;
   --field: #f2f2f3;
@@ -27,6 +27,7 @@
   --popover-foreground: var(--ink);
   --primary: var(--blue);
   --primary-foreground: #ffffff;
+  --primary-ink: #005ec2;
   --secondary: var(--canvas);
   --secondary-foreground: var(--ink);
   --muted: var(--canvas);
@@ -35,17 +36,18 @@
   --accent: var(--hover);
   --accent-foreground: var(--ink);
   --info: #0090bd;
+  --info-ink: #006d91;
   --destructive: #e3474c;
   --destructive-foreground: #ffffff;
+  --destructive-ink: #c2282e;
   --success: #199a4d;
+  --success-ink: #11753a;
   --warning: #ef720d;
+  --warning-foreground: #ffffff;
+  --warning-ink: #a14600;
   --border: var(--line);
   --input: var(--line-strong);
   --ring: var(--blue);
-  --chart-1: var(--blue);
-  --chart-2: #ef720d;
-  --chart-3: #199a4d;
-  --chart-5: #e3474c;
   --sidebar: var(--page);
   --sidebar-foreground: var(--ink-2);
   --sidebar-accent: #eff0f1;
@@ -88,21 +90,25 @@
   --hover: #2a2b2e;
   --hover-2: #313236;
   --ink: #f2f3f4;
-  --ink-2: #a5a8ad;
-  --ink-3: #6c6f75;
+  --ink-2: #aeb1b7;
+  --ink-3: #8c9098;
   --line: #2e3033;
   --line-strong: #3a3c40;
   --field: #2b2c2f;
   --blue: #3d9aff;
 
   --primary-foreground: #0c121a;
+  --primary-ink: #66b0ff;
   --info: #39b4dd;
-  --destructive: #ee5c61;
+  --info-ink: #57c9ef;
+  --destructive: #f4666b;
+  --destructive-foreground: #1a0708;
+  --destructive-ink: #ff8084;
   --success: #3cbb72;
+  --success-ink: #52d489;
   --warning: #f68f3c;
-  --chart-2: #f68f3c;
-  --chart-3: #3cbb72;
-  --chart-5: #ee5c61;
+  --warning-foreground: #1f1000;
+  --warning-ink: #ffa559;
   --sidebar: var(--page);
   --sidebar-accent: var(--hover);
   --shadow-2xs: 0 1px 2px #0000004c;
@@ -124,20 +130,20 @@
  * 关闭开关（html[data-glass="off"]）、系统要求减少透明度或浏览器不支持 backdrop-filter 时全部退回实色、不铺剧照。
  */
 :root {
-  --glass-page: color-mix(in srgb, var(--background) 68%, transparent);
-  --glass-card: color-mix(in srgb, var(--card) 74%, transparent);
-  --glass-strong: color-mix(in srgb, var(--background) 84%, transparent);
-  --glass-overlay: color-mix(in srgb, var(--card) 88%, transparent);
-  --glass-panel: color-mix(in srgb, var(--card) 72%, transparent);
+  --glass-page: color-mix(in srgb, var(--background) 82%, transparent);
+  --glass-card: color-mix(in srgb, var(--card) 82%, transparent);
+  --glass-strong: color-mix(in srgb, var(--background) 88%, transparent);
+  --glass-overlay: color-mix(in srgb, var(--card) 92%, transparent);
+  --glass-panel: color-mix(in srgb, var(--card) 78%, transparent);
   --glass-blur: blur(28px) saturate(170%);
   --backdrop-veil: color-mix(in srgb, var(--background) 74%, transparent);
 }
 .dark {
-  --glass-page: color-mix(in srgb, var(--background) 62%, transparent);
-  --glass-card: color-mix(in srgb, var(--card) 72%, transparent);
-  --glass-strong: color-mix(in srgb, var(--background) 82%, transparent);
-  --glass-overlay: color-mix(in srgb, var(--card) 86%, transparent);
-  --glass-panel: color-mix(in srgb, var(--card) 70%, transparent);
+  --glass-page: color-mix(in srgb, var(--background) 74%, transparent);
+  --glass-card: color-mix(in srgb, var(--card) 78%, transparent);
+  --glass-strong: color-mix(in srgb, var(--background) 86%, transparent);
+  --glass-overlay: color-mix(in srgb, var(--card) 90%, transparent);
+  --glass-panel: color-mix(in srgb, var(--card) 74%, transparent);
   --backdrop-veil: color-mix(in srgb, var(--background) 64%, transparent);
 }
 html[data-glass="off"] {
@@ -197,6 +203,7 @@ html[data-glass="off"] .app-backdrop {
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-ink: var(--primary-ink);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -208,17 +215,18 @@ html[data-glass="off"] .app-backdrop {
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-info: var(--info);
+  --color-info-ink: var(--info-ink);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-ink: var(--destructive-ink);
   --color-success: var(--success);
+  --color-success-ink: var(--success-ink);
   --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-ink: var(--warning-ink);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-5: var(--chart-5);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-accent: var(--sidebar-accent);

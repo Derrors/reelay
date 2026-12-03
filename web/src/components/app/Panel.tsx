@@ -14,10 +14,12 @@ interface PanelProps {
 
 /** 带标题栏的内容面板；没有标题时只是一张卡片。 */
 export function Panel({ title, description, icon: Icon, actions, children, className, bodyClassName }: PanelProps) {
+  const hasBody = children !== undefined && children !== null && children !== false;
   return (
     <section className={cn('glass-panel rounded-xl text-card-foreground shadow-card', className)}>
       {title || actions ? (
-        <div className={cn('flex justify-between gap-3 border-b px-4 py-3 sm:px-5 sm:py-3.5',
+        <div className={cn('flex justify-between gap-3 px-4 py-3 sm:px-5 sm:py-3.5',
+          hasBody && 'border-b',
           description ? 'items-start' : 'items-center')}>
           {/* 只有标题时与图标居中对齐；有描述时图标对齐标题行 */}
           <div className={cn('flex min-w-0 gap-3', description ? 'items-start' : 'items-center')}>
@@ -34,7 +36,7 @@ export function Panel({ title, description, icon: Icon, actions, children, class
           {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
         </div>
       ) : null}
-      {children !== undefined ? <div className={cn('p-4 sm:p-5', bodyClassName)}>{children}</div> : null}
+      {hasBody ? <div className={cn('p-4 sm:p-5', bodyClassName)}>{children}</div> : null}
     </section>
   );
 }

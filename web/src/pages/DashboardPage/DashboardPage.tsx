@@ -38,7 +38,7 @@ interface Lists {
 }
 
 const fetchLists = (): Promise<Lists> => Promise.all([
-  inboxApi.list('pending_approval', PENDING_ROWS), taskApi.list({ state: 'done', limit: 8 }),
+  inboxApi.list('pending_approval', PENDING_ROWS), taskApi.list({ state: 'done', limit: 5 }),
 ]).then(([pending, done]) => ({ pending, recent: done.items }));
 
 function HealthRow({ label, status, detail }: { label: string; status: string; detail?: string }) {
@@ -63,18 +63,18 @@ function PendingRow({ item, busy, onOpen, onAct }: {
         <MediaCover title={item.title} posterPath={item.poster_path} mediaType={item.media_type} quality="w185" className="rounded-md" />
       </button>
       <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
-        <div className="truncate text-sm font-medium hover:text-primary">
-          {item.title || '尚未识别片名'}
-          {item.year ? <span className="ml-1.5 text-xs font-normal text-muted-foreground">{item.year}</span> : null}
+        <div className="flex items-baseline gap-1.5">
+          <span className="truncate text-sm font-medium hover:text-primary-ink">{item.title || '尚未识别片名'}</span>
+          {item.year ? <span className="shrink-0 text-xs font-normal text-muted-foreground">{item.year}</span> : null}
         </div>
         <MediaMeta mediaType={item.media_type} season={item.season} episodes={item.episodes} pairs={item.episode_pairs} resolution={item.resolution}
           size={item.size} className="mt-0.5" />
         <div className="mt-0.5 truncate text-xs text-muted-foreground">{item.source} · {relativeTime(item.created_at)}</div>
       </button>
-      <div className="flex shrink-0 gap-1.5">
+      <div className="flex shrink-0 items-center gap-2 sm:gap-1.5">
         {allows(item.actions, 'reject') ? (
-          <Button size="icon" variant="ghost" disabled={busy} onClick={() => onAct('reject')} aria-label="忽略" title="忽略"
-            className="size-9 text-muted-foreground hover:text-destructive sm:size-8"><X /></Button>
+          <Button size="icon" variant="outline" disabled={busy} onClick={() => onAct('reject')} aria-label="忽略" title="忽略"
+            className="size-9 text-destructive-ink/85 not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink sm:size-8 sm:border-transparent sm:bg-transparent sm:shadow-none"><X /></Button>
         ) : null}
         {allows(item.actions, 'approve') ? (
           <Button size="sm" disabled={busy} onClick={() => onAct('approve')} aria-label="转存"><Check /><span className="max-sm:hidden">转存</span></Button>
@@ -103,6 +103,7 @@ export default function DashboardPage() {
     try {
       await taskApi.act(item.task_id, action);
       mutate((prev) => prev && { ...prev, pending: { ...prev.pending, items: prev.pending.items.filter((i) => i.task_id !== item.task_id) } });
+      void refreshDashboard();
       toast.success(action === 'approve' ? `已转存「${item.title ?? '资源'}」` : '已忽略');
     } catch (err) {
       toast.error(errorMessage(err, '操作失败'));
@@ -167,13 +168,16 @@ export default function DashboardPage() {
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[118px] rounded-xl" />)}</div>
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <StatCard label="待确认" value={pendingCount} icon={Clock3} tone="warning" to="/inbox" highlight={pendingCount > 0}
-            hint={pendingCount ? '点击去审批' : '没有需要确认的资源'} />
+          <StatCard label="待审批" value={pendingCount + manualCount} icon={Clock3} tone="warning"
+            to={pendingCount ? '/inbox' : manualCount ? '/inbox?tab=need_manual' : '/inbox'}
+            highlight={pendingCount + manualCount > 0}
+            hint={manualCount ? `待确认 ${pendingCount} · 待人工 ${manualCount}` : pendingCount ? '点击去审批' : '没有需要处理的资源'} />
           <StatCard label="进行中" value={d.active} icon={Loader} tone="primary" to="/tasks?group=active" hint="识别、排队、转存或整理" />
           <StatCard label="24 小时入库" value={d.recent?.done_24h ?? 0} icon={CheckCircle2} tone="success" to="/library"
             hint={`累计已入库 ${d.done}`} />
-          <StatCard label="失败" value={d.failed} icon={XCircle} tone="danger" to="/tasks?group=failed" highlight={false}
-            hint={manualCount ? `另有 ${manualCount} 条待人工处理` : '可在任务中重试'} />
+          <StatCard label="失败" value={d.failed} icon={XCircle} tone={d.failed > 0 ? 'danger' : 'neutral'} to="/tasks?group=failed"
+            highlight={d.failed > 0}
+            hint={d.failed ? '可在任务中查看并重试' : '没有失败的任务'} />
         </div>
       )}
 
@@ -185,7 +189,7 @@ export default function DashboardPage() {
             title="等你确认"
             icon={Inbox}
             actions={pendingCount > 0 ? (
-              <Link to="/inbox" className="flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+              <Link to="/inbox" className="flex items-center gap-1 text-xs font-medium text-primary-ink hover:underline">
                 全部 {pendingCount} 条<ArrowRight className="size-3.5" />
               </Link>
             ) : null}
@@ -201,7 +205,7 @@ export default function DashboardPage() {
               </div>
             ) : (
               <div className="flex items-center gap-3 py-2 text-sm text-muted-foreground">
-                <span className="grid size-9 place-items-center rounded-full bg-success/10 text-success"><Check className="size-4" /></span>
+                <span className="grid size-9 place-items-center rounded-full bg-success/10 text-success-ink"><Check className="size-4" /></span>
                 全部处理完了，新资源需要确认时会出现在这里。
               </div>
             )}
@@ -211,18 +215,20 @@ export default function DashboardPage() {
             className="min-w-0 lg:col-span-2 lg:row-start-2 lg:self-start"
             title="最近入库"
             icon={LibraryBig}
-            actions={<Link to="/library" className="-my-2 flex items-center gap-1 py-2 text-xs font-medium text-primary hover:underline">媒体库<ArrowRight className="size-3.5" /></Link>}
+            actions={<Link to="/library" className="-my-2 flex items-center gap-1 py-2 text-xs font-medium text-primary-ink hover:underline">媒体库<ArrowRight className="size-3.5" /></Link>}
           >
             {!snapshot ? (
-              <div className="grid grid-cols-4 gap-3 sm:grid-cols-8">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="aspect-[2/3]" />)}</div>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-5">
+                {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className={cn('aspect-[2/3]', i >= 4 && 'hidden xl:block')} />)}
+              </div>
             ) : snapshot.recent.length ? (
-              <div className="grid grid-cols-4 gap-3 sm:grid-cols-6 xl:grid-cols-8">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-5">
                 {snapshot.recent.map((item, index) => (
                   <PosterCard key={item.task_id} title={item.title ?? ''} posterPath={item.poster_path} mediaType={item.media_type}
-                    rating={item.rating} quality="w185" done onOpen={() => setOpenId(item.task_id)}
+                    rating={item.rating} quality="w342" done onOpen={() => setOpenId(item.task_id)}
                     subtitle={episodeLabel(item.season, item.episodes) || item.year || ''}
                     details={[item.resolution, item.size, relativeTime(item.updated_at)].filter(Boolean).join(' · ')}
-                    className={cn(index >= 6 && 'hidden xl:block', index >= 4 && 'max-sm:hidden')} />
+                    className={cn(index >= 4 && 'hidden xl:block')} />
                 ))}
               </div>
             ) : (
@@ -246,9 +252,9 @@ export default function DashboardPage() {
                   ))}
                 </div>
                 {worker?.config_error ? (
-                  <p className="mt-3 rounded-lg bg-destructive/5 px-3 py-2 text-xs text-destructive">{worker.config_error}</p>
+                  <p className="mt-3 rounded-lg bg-destructive/8 px-3 py-2 text-xs text-destructive-ink">{worker.config_error}</p>
                 ) : worker && worker.config_revision !== d.config_revision && !worker.stale ? (
-                  <p className="mt-3 rounded-lg bg-info/8 px-3 py-2 text-xs text-info">配置已保存，等待后台采用新版本…</p>
+                  <p className="mt-3 rounded-lg bg-info/10 px-3 py-2 text-xs text-info-ink">配置已保存，等待后台采用新版本…</p>
                 ) : null}
               </>
             )}
@@ -267,7 +273,7 @@ export default function DashboardPage() {
                   { label: '失败', value: failedDeliveries, danger: true },
                 ].map((x) => (
                   <div key={x.label} className="rounded-lg bg-muted/60 px-2 py-2.5">
-                    <div className={cn('text-lg font-semibold tabular-nums', x.danger && x.value > 0 && 'text-destructive')}>{x.value}</div>
+                    <div className={cn('text-lg font-semibold tabular-nums', x.danger && x.value > 0 && 'text-destructive-ink')}>{x.value}</div>
                     <div className="text-xs text-muted-foreground">{x.label}</div>
                   </div>
                 ))}

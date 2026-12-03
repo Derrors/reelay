@@ -65,7 +65,10 @@ function useShellStatus() {
   const { dashboard } = useDashboard();
   const counts = dashboard?.counts ?? {};
   const worker = dashboard?.runtime.worker;
-  const badges: Record<BadgeKey, number> = { pending: counts.pending_approval ?? 0, failed: counts.failed ?? 0 };
+  const badges: Record<BadgeKey, number> = {
+    pending: (counts.pending_approval ?? 0) + (counts.need_manual ?? 0),
+    failed: counts.failed ?? 0,
+  };
   return {
     badges,
     workerOnline: Boolean(worker && worker.status === 'running' && !worker.stale),
@@ -104,7 +107,7 @@ function CountBadge({ count, tone, dot }: { count: number; tone: BadgeKey; dot?:
   }
   return (
     <span className={cn('min-w-5 rounded-sm px-1 text-center text-[11px] font-medium leading-[18px] tabular-nums ring-1 ring-inset',
-      tone === 'failed' ? 'bg-destructive/8 text-destructive ring-destructive/20' : 'bg-warning/8 text-warning ring-warning/25')}>
+      tone === 'failed' ? 'bg-destructive/10 text-destructive-ink ring-destructive/25' : 'bg-warning/10 text-warning-ink ring-warning/30')}>
       {count > 99 ? '99+' : count}
     </span>
   );
@@ -123,12 +126,12 @@ function NavItem({ item, count, onNavigate, collapsed }: {
       className={({ isActive }) => cn(
         'press relative z-10 flex items-center gap-2.5 rounded-md text-[14px] lg:text-[13px]',
         collapsed ? 'size-9 justify-center' : 'px-2.5 py-2.5 lg:py-[6px]',
-        isActive ? 'bg-sidebar-accent font-medium text-foreground shadow-[inset_0_0_0_1px_var(--line)]' : 'text-sidebar-foreground hover:text-foreground',
+        isActive ? 'bg-sidebar-accent font-medium text-foreground shadow-[inset_0_0_0_1px_var(--line)]' : 'text-foreground/85 hover:text-foreground lg:text-sidebar-foreground',
       )}
     >
       {({ isActive }) => (
         <>
-          <Icon className={cn('size-4 shrink-0', isActive ? 'text-foreground' : 'text-faint')} strokeWidth={isActive ? 2.1 : 1.8} />
+          <Icon className={cn('size-4 shrink-0', isActive ? 'text-foreground' : 'text-muted-foreground')} strokeWidth={isActive ? 2.1 : 1.8} />
           {collapsed ? null : <span className="flex-1 truncate">{item.label}</span>}
           {item.badge ? <CountBadge count={count ?? 0} tone={item.badge} dot={collapsed} /> : null}
         </>
@@ -144,7 +147,7 @@ function NavGroup({ title, items, badges, onNavigate, collapsed }: {
     <div className="space-y-px">
       {title ? (collapsed
         ? <div className="mx-auto my-2.5 h-px w-5 bg-sidebar-border" />
-        : <div className="px-2.5 pb-1 pt-4 text-[11px] font-medium text-faint">{title}</div>) : null}
+        : <div className="px-2.5 pb-1 pt-4 text-[11px] font-medium text-muted-foreground">{title}</div>) : null}
       {items.map((item) => (
         <NavItem key={item.path} item={item} count={item.badge ? badges[item.badge] : undefined}
           onNavigate={onNavigate} collapsed={collapsed} />
@@ -191,7 +194,7 @@ function Brand({ compact }: { compact?: boolean }) {
       {compact ? null : (
         <div className="leading-tight">
           <div className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">Reelay</div>
-          <div className="text-[11px] text-faint">网盘转存助手</div>
+          <div className="text-[11px] text-muted-foreground">网盘转存助手</div>
         </div>
       )}
     </div>
@@ -201,13 +204,13 @@ function Brand({ compact }: { compact?: boolean }) {
 function SearchButton({ onOpen, collapsed, narrow }: { onOpen: () => void; collapsed?: boolean; narrow?: boolean }) {
   return (
     <button type="button" onClick={onOpen} title={collapsed ? `搜索（${isMac ? '⌘' : 'Ctrl+'}K）` : undefined}
-      className={cn('press flex items-center gap-2 rounded-md bg-card text-[13px] text-faint shadow-btn hover:text-muted-foreground',
+      className={cn('press flex items-center gap-2 rounded-md bg-card text-[13px] text-muted-foreground shadow-btn hover:text-foreground',
         collapsed ? 'mx-auto size-9 justify-center' : 'w-full px-2.5 py-1.5')}>
       <Search className="size-3.5 shrink-0" />
       {collapsed ? null : (
         <>
           <span className="flex-1 text-left">搜索</span>
-          {narrow ? null : <kbd className="rounded-sm bg-muted px-1 font-mono text-[10px] text-muted-foreground">{isMac ? '⌘' : 'Ctrl'} K</kbd>}
+          {narrow ? null : <kbd className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] leading-none text-muted-foreground">{isMac ? '⌘' : 'Ctrl'} K</kbd>}
         </>
       )}
     </button>
@@ -220,12 +223,12 @@ function VersionLine({ version, update, onNavigate, centered }: {
   return (
     <span className={cn('mt-0.5 flex items-center gap-1.5', centered ? 'justify-center' : 'pl-3.5')}>
       {/* 反馈问题时需要附上版本号：可选中复制 */}
-      <span className="select-all font-mono text-[11px] text-faint" title="当前版本，反馈问题时请附上">
+      <span className="select-all font-mono text-[11px] text-muted-foreground" title="当前版本，反馈问题时请附上">
         v{version.replace(/^v/, '')}
       </span>
       {update?.available ? null : (
         <NavLink to={UPDATE_PATH} onClick={onNavigate} title="检查更新" aria-label="检查更新"
-          className="relative grid size-4 place-items-center rounded text-faint transition-colors after:absolute after:-inset-2.5 hover:text-foreground">
+          className="relative grid size-4 place-items-center rounded text-muted-foreground transition-colors after:absolute after:-inset-2.5 hover:text-foreground">
           <RefreshCw className="size-3" />
         </NavLink>
       )}
@@ -243,7 +246,7 @@ function UpdateEntry({ update, onNavigate, collapsed, narrow }: {
   const short = busy ? '升级中…' : `v${update?.latest} 可升级`;
   return (
     <NavLink to={UPDATE_PATH} onClick={onNavigate} title={collapsed || narrow ? text : '查看更新说明与升级方法'}
-      className={cn('press flex min-h-9 items-center gap-2 rounded-md bg-primary/8 text-xs font-medium text-primary ring-1 ring-inset ring-primary/15 hover:bg-primary/12 sm:min-h-0',
+      className={cn('press flex min-h-9 items-center gap-2 rounded-md bg-primary/10 text-xs font-medium text-primary-ink ring-1 ring-inset ring-primary/20 hover:bg-primary/15 sm:min-h-0',
         collapsed ? 'mx-auto size-9 justify-center' : 'w-full px-2.5 py-1.5')}>
       <Icon className={cn('size-3.5 shrink-0', busy && 'animate-spin')} />
       {collapsed ? null : <span className="flex-1 truncate text-left">{narrow ? short : text}</span>}
@@ -284,12 +287,12 @@ function ShellFooter({ workerOnline, loaded, version, update, onNavigate, collap
   return (
     <div className="space-y-3 border-t border-sidebar-border px-3 py-3">
       <UpdateEntry update={update} onNavigate={onNavigate} narrow={narrow} />
-      <div className={cn('flex gap-2 px-1', narrow ? 'flex-col' : 'items-center justify-between')}>
+      <div className={cn('flex gap-3 px-1', narrow ? 'flex-col' : 'items-center justify-between')}>
         <span className={cn('flex min-w-0 flex-col text-xs text-sidebar-foreground', narrow && 'items-center')}>
           <span className="flex min-w-0 items-center gap-1.5">{dot}<span className="truncate">{state}</span></span>
           {version ? <VersionLine version={version} update={update} onNavigate={onNavigate} centered={narrow} /> : null}
         </span>
-        <ThemeToggle fill={narrow} className={narrow ? 'w-full' : undefined} />
+        <ThemeToggle fill={narrow} className={narrow ? 'w-full' : 'shrink-0'} />
       </div>
       {auth.data?.auth_required ? (
         <button
@@ -378,21 +381,15 @@ export const Layout = () => {
         </div>
       </aside>
 
-      {/* 移动端顶栏 */}
+      {/* 移动端顶栏：搜索放右上角，次级导航统一由底部 Dock「更多」打开，避免重复入口 */}
       <header className="sticky top-0 z-30 flex h-[calc(3.5rem+env(safe-area-inset-top))] items-center justify-between border-b glass-page glass-blur px-4 pt-[env(safe-area-inset-top)] lg:hidden">
         <Brand />
-        <div className="flex items-center gap-1">
-          <button type="button" onClick={openCommand} aria-label="搜索"
-            className="press grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
-            <Search className="size-[18px]" />
-          </button>
-          <button type="button" onClick={() => setDrawer(true)} aria-label="打开导航"
-            className="press grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
-            <Menu className="size-5" />
-          </button>
-        </div>
+        <button type="button" onClick={openCommand} aria-label="搜索"
+          className="press grid size-9 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+          <Search className="size-[18px]" />
+        </button>
       </header>
-      <Sheet open={drawer} onOpenChange={setDrawer} title="导航" side="left" className="p-0">
+      <Sheet open={drawer} onOpenChange={setDrawer} title="更多页面" side="left" className="p-0">
         <div className="-mx-5 -my-5 flex h-[calc(100%+2.5rem)] flex-col">
           <NavContent badges={status.badges} onNavigate={() => setDrawer(false)} mobile />
           <ShellFooter {...footer} onNavigate={() => setDrawer(false)} />
@@ -418,12 +415,10 @@ export const Layout = () => {
         </div>
       ) : null}
 
-      {/* 移动端浮动 Dock：选中底块随标签滑动（参照 MoviePilot） */}
-      <nav aria-label="快捷导航" className="fixed inset-x-3 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-5 rounded-2xl glass-page glass-blur p-1.5 shadow-overlay lg:hidden">
-        {tabIndex >= 0 ? (
-          <span aria-hidden className="absolute inset-y-1.5 left-1.5 w-[calc((100%-0.75rem)/5)] rounded-xl bg-muted shadow-[inset_0_0_0_1px_var(--line)] transition-transform duration-300 ease-(--ease-out-strong)"
-            style={{ transform: `translateX(${tabIndex * 100}%)` }} />
-        ) : null}
+      {/* 移动端浮动 Dock：选中底块随标签滑动；处于次级页面时高亮「更多」 */}
+      <nav aria-label="快捷导航" className="fixed inset-x-3 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-5 rounded-2xl glass-overlay glass-blur p-1.5 shadow-overlay lg:hidden">
+        <span aria-hidden className="absolute inset-y-1.5 left-1.5 w-[calc((100%-0.75rem)/5)] rounded-xl bg-muted shadow-[inset_0_0_0_1px_var(--line)] transition-transform duration-300 ease-(--ease-out-strong)"
+          style={{ transform: `translateX(${(tabIndex >= 0 ? tabIndex : 4) * 100}%)` }} />
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon;
           const count = item.badge ? status.badges[item.badge] : 0;
@@ -442,8 +437,10 @@ export const Layout = () => {
                   {item.label}
                   {count ? (
                     <span className={cn(
-                      'absolute left-1/2 top-0.5 ml-1.5 min-w-4 rounded-full px-1 text-center text-[10px] font-semibold leading-4 text-white',
-                      item.badge === 'failed' ? 'bg-destructive' : 'bg-warning',
+                      'absolute left-1/2 top-0.5 ml-1.5 min-w-4 rounded-full px-1 text-center text-[11px] font-semibold leading-4',
+                      item.badge === 'failed'
+                        ? 'bg-destructive text-destructive-foreground'
+                        : 'bg-warning-ink text-warning-foreground dark:bg-warning',
                     )}>
                       {count > 99 ? '99+' : count}
                     </span>
@@ -456,17 +453,26 @@ export const Layout = () => {
         <button
           type="button"
           onClick={() => setDrawer(true)}
-          className="press relative flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium text-faint"
+          className={cn(
+            'press relative flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium',
+            tabIndex < 0 ? 'text-foreground' : 'text-muted-foreground',
+          )}
+          aria-current={tabIndex < 0 ? 'page' : undefined}
           aria-label={update.data?.available ? '更多（有新版本）' : undefined}
         >
-          <Menu className="size-5" strokeWidth={1.8} />
+          <Menu className="size-5" strokeWidth={tabIndex < 0 ? 2.1 : 1.8} />
           更多
           {update.data?.available ? <span className="absolute left-1/2 top-1 ml-2 size-2 rounded-full bg-primary" /> : null}
         </button>
       </nav>
 
       <CommandMenu open={command} onOpenChange={setCommand} pages={COMMAND_PAGES} />
-      <Toaster position="top-right" closeButton />
+      <Toaster
+        position={pullEnabled ? 'bottom-center' : 'top-right'}
+        offset={pullEnabled ? { bottom: 'calc(5.25rem + env(safe-area-inset-bottom))' } : undefined}
+        mobileOffset={{ bottom: 'calc(5.25rem + env(safe-area-inset-bottom))', left: 12, right: 12 }}
+        closeButton
+      />
       <ConfirmHost />
     </div>
   );

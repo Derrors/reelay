@@ -12,8 +12,8 @@ function NativeSelect({ className, ...props }: React.ComponentProps<"select">) {
       <select
         data-slot="native-select"
         className={cn(
-          "not-[[multiple]]:has-[option[value='']:checked]:text-muted-foreground selection:bg-primary selection:text-primary-foreground h-9 w-full min-w-0 appearance-none rounded-md bg-card px-3 py-1.5 pr-9 text-sm leading-5 shadow-btn transition-[color,box-shadow,background-color] outline-none enabled:hover:bg-accent disabled:cursor-not-allowed sm:h-8 md:text-[13px]",
-          "focus-visible:ring-[3px] focus-visible:ring-ring/20",
+          "not-[[multiple]]:has-[option[value='']:checked]:text-muted-foreground selection:bg-primary selection:text-primary-foreground block h-9 w-full min-w-0 appearance-none rounded-md border border-input bg-card px-3 py-1 pr-9 text-base leading-5 shadow-xs transition-[color,box-shadow,border-color,background-color] outline-none enabled:hover:border-line-strong enabled:hover:bg-accent disabled:cursor-not-allowed dark:bg-field sm:h-8 md:text-[13px]",
+          "focus-visible:border-primary/60 focus-visible:ring-[3px] focus-visible:ring-ring/20",
           "aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
           className
         )}

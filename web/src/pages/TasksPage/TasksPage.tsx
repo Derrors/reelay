@@ -17,7 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { useLiveReload } from '@/hooks/useLiveReload';
 import { useDebounced } from '@/hooks/useDebounced';
-import { useDashboard } from '@/hooks/useDashboard';
+import { useDashboard, refreshDashboard } from '@/hooks/useDashboard';
 import { confirmDialog } from '@/lib/confirm';
 import { groupByDay } from '@/lib/dayGroups';
 import { fullTime, relativeTime } from '@/lib/format';
@@ -49,7 +49,7 @@ function TaskRow({ item, onOpen, selecting, selected, onSelect }: {
   selecting: boolean; selected: boolean; onSelect: (range: boolean) => void;
 }) {
   const unrecognized = !item.title;
-  const title = item.title || (item.state === 'rejected' || item.state === 'skipped' ? '未识别为影视资源' : '尚未识别片名');
+  const title = item.title || (item.state === 'rejected' || item.state === 'skipped' ? '未识别为影视资源' : item.state === 'received' ? '等待识别片名' : '尚未识别片名');
   return (
     <button
       type="button"
@@ -79,9 +79,14 @@ function TaskRow({ item, onOpen, selecting, selected, onSelect }: {
         </div>
         <MediaMeta mediaType={item.media_type} season={item.season} episodes={item.episodes} pairs={item.episode_pairs}
           resolution={item.resolution} size={item.size} className="mt-0.5" />
-        {item.error ? <p className="mt-0.5 truncate text-xs text-destructive">{item.error}</p> : null}
-        <p className="mt-0.5 truncate text-xs text-muted-foreground md:hidden">
-          {item.source} · {clock(item.updated_at)}
+        {item.error ? (
+          <p className={cn('mt-0.5 truncate text-xs', item.state === 'need_manual' ? 'text-warning-ink' : 'text-destructive-ink')}>
+            {item.error}
+          </p>
+        ) : null}
+        <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground md:hidden" title={fullTime(item.updated_at)}>
+          <span className="min-w-0 truncate">{item.source}</span>
+          <span className="shrink-0 tabular-nums">· {relativeTime(item.updated_at)}</span>
         </p>
       </div>
       <span className="hidden w-44 shrink-0 truncate text-xs text-muted-foreground md:block">{item.source}</span>
@@ -95,10 +100,6 @@ function TaskRow({ item, onOpen, selecting, selected, onSelect }: {
     </button>
   );
 }
-
-const CLOCK = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
-/** 列表已按日期分组，行里只写时刻。 */
-const clock = (seconds: number) => CLOCK.format(new Date(seconds * 1000));
 
 /** 批量操作：按钮、提示与后端动作。 */
 const BULK = [
@@ -199,6 +200,7 @@ export default function TasksPage() {
       if (r.done) toast.success(`${meta.done} ${r.done} 条${skipped ? `，${skipped} 条不适用（${r.failed[0].error}）` : ''}`);
       else toast.error(`没有可以${meta.label}的任务${skipped ? `：${r.failed[0].error}` : ''}`);
       stopSelecting();
+      void refreshDashboard();
       reload();
     } catch (err) {
       toast.error(errorMessage(err, `批量${meta.label}失败`));
@@ -241,10 +243,9 @@ export default function TasksPage() {
     >
       {result && list.error ? <RefreshError error={`刷新失败：${list.error}`} onRetry={reload} /> : null}
       <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-center">
-        {/* 窄屏横向滑动，不换成好几行 */}
-        <div className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
+        {/* 移动端自动折行展示全部状态，避免「失败」等异常筛选项被裁切隐藏 */}
         <Segmented
-          variant="plain" size="md" label="按状态筛选" value={group.key} className="flex-nowrap sm:flex-wrap"
+          variant="plain" size="md" label="按状态筛选" value={group.key} className="flex-wrap"
           onChange={(key) => setParams(key === 'all' ? {} : { group: key }, { replace: true })}
           options={STATE_GROUPS.map((g) => {
             const count = countOf(g.states);
@@ -261,7 +262,6 @@ export default function TasksPage() {
             };
           })}
         />
-        </div>
         <div className="relative xl:ml-auto xl:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={query} onChange={(e) => editQuery(e.target.value)} placeholder="搜索片名、来源或错误信息" className="pl-9" />
@@ -312,7 +312,7 @@ export default function TasksPage() {
                 <section key={day.label} className="border-t first:border-t-0">
                   <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-10 flex items-center gap-2 border-b glass-card glass-blur px-4 py-1.5 text-xs lg:top-0">
                     {selecting ? (
-                      <button type="button" onClick={() => toggleMany(ids)} className="press font-medium text-primary">
+                      <button type="button" onClick={() => toggleMany(ids)} className="press font-medium text-primary-ink">
                         {all ? '取消' : '全选'}
                       </button>
                     ) : null}
@@ -347,7 +347,7 @@ export default function TasksPage() {
           <span className="mr-1 text-[13px] tabular-nums">已选 <b className="font-semibold">{chosen.size}</b> 条</span>
           {BULK.map(({ action, label, icon: Icon }) => (
             <Button key={action} size="sm" variant={action === 'reject' ? 'ghost' : 'outline'} disabled={bulkBusy || !chosen.size}
-              onClick={() => void runBulk(action)} className={action === 'reject' ? 'text-destructive hover:text-destructive' : undefined}>
+              onClick={() => void runBulk(action)} className={action === 'reject' ? 'text-destructive-ink not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink' : undefined}>
               <Icon />{label}
             </Button>
           ))}

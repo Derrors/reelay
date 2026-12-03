@@ -1,7 +1,7 @@
 /** 任务操作：服务端在 actions 里给出此刻允许的操作，界面只按这个列表显示按钮，不自己推断。 */
 import type { TaskEndpoint } from '@/api/tasks';
 import type { ConflictChoice } from '@/lib/conflict';
-import type { TaskActionName } from '@/lib/types';
+import type { IParsedResource, TaskActionName } from '@/lib/types';
 
 /** 走 POST /api/tasks/<id>/<endpoint> 的操作；correct（修正识别）与 subscribe（订阅）各有自己的接口。 */
 export type PostedAction = Exclude<TaskActionName, 'correct' | 'subscribe'>;
@@ -28,3 +28,39 @@ export function actionBody(action: PostedAction, options: { dir?: string; confli
 
 export const allows = (actions: readonly TaskActionName[] | undefined, action: TaskActionName) =>
   Boolean(actions?.includes(action));
+
+/** 集号输入（逗号/空格分隔）转为去重正整数列表。 */
+export function parseEpisodes(text: string): number[] {
+  return [...new Set(text.split(/[,，\s]+/).map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0))];
+}
+
+/** 任务详情表单提交给 /api/tasks/<id>/correct 的修正载荷；电影不携带季号与集号。 */
+export function buildParsedPatch(draft: Partial<IParsedResource>, episodesText: string) {
+  const isMovie = draft.media_type === 'movie';
+  return {
+    title: draft.title,
+    media_type: draft.media_type,
+    year: draft.year ? Number(draft.year) : null,
+    season: isMovie ? null : (draft.season == null ? null : Number(draft.season)),
+    episodes: isMovie ? [] : parseEpisodes(episodesText),
+    resolution: draft.resolution,
+    reason: draft.reason,
+  };
+}
+
+/** 表单草稿相对服务端识别结果是否有改动；parsed 为 null（解析失败后手动补全）时以空对象作为基线。 */
+export function isParsedDirty(
+  draft: Partial<IParsedResource>,
+  episodesText: string,
+  parsed: IParsedResource | null | undefined,
+): boolean {
+  const base: Partial<IParsedResource> = parsed ?? {};
+  const isMovie = draft.media_type === 'movie';
+  return (draft.title ?? '') !== (base.title ?? '')
+    || (draft.media_type ?? '') !== (base.media_type ?? '')
+    || (draft.year ? Number(draft.year) : null) !== (base.year ?? null)
+    || (!isMovie && (draft.season == null ? null : Number(draft.season)) !== (base.season ?? null))
+    || (!isMovie && parseEpisodes(episodesText).join(',') !== (base.episodes ?? []).join(','))
+    || (draft.resolution ?? '') !== (base.resolution ?? '')
+    || (draft.reason ?? '') !== (base.reason ?? '');
+}

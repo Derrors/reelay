@@ -14,6 +14,7 @@ export const APPROVAL_HINTS: Record<string, string> = {
 export const BOOLEAN_OPTIONS = [{ value: 'on', label: '开' }, { value: 'off', label: '关' }];
 export const booleanValue = (v: unknown) => (v === undefined || v === null ? '' : v ? 'on' : 'off');
 export const SUBSCRIPTIONS_ONLY_HINT = '开启后只处理有效订阅的作品与季，需 TMDB 匹配。未订阅、订阅已取消或结束、无法确认属于订阅的资源直接忽略，不进入待审批。仅提醒的订阅也算有效；匹配后仍遵守过滤、置信度和审批规则。';
+export const SUBSCRIPTIONS_ONLY_SHORT = '开启后仅处理有效订阅剧集，未订阅资源直接忽略。';
 
 export const SLOT_ORDER = ['source', 'parser', 'decision', 'storage'];
 
@@ -54,15 +55,15 @@ export function providerHint(slot: string, name: string, catalog?: Catalog | nul
   return PROVIDER_HINTS[slot]?.[name] ?? catalog?.providers[slot]?.find(x => x.name === name)?.description ?? '';
 }
 
-const STAGE_ORDER = ['after_parse', 'before_save', 'after_save'];
+export const HOOK_STAGES = ['before_parse', 'after_parse', 'before_save', 'after_save'] as const;
 export const stageNames = (slot: string) => slot.split(',').map(s => s.trim()).filter(Boolean)
   .map(s => STAGE_LABELS[s] ?? s);
 
 /** 自动处理动作按流程环节排序，同一环节按 order。 */
 export function sortHooks(items: IExtension[]): IExtension[] {
   const rank = (x: IExtension) => {
-    const i = STAGE_ORDER.indexOf(x.slot.split(',')[0]);
-    return i < 0 ? STAGE_ORDER.length : i;
+    const i = (HOOK_STAGES as readonly string[]).indexOf(x.slot.split(',')[0]);
+    return i < 0 ? HOOK_STAGES.length : i;
   };
   return [...items].sort((a, b) => rank(a) - rank(b) || (a.order ?? 0) - (b.order ?? 0));
 }
@@ -111,6 +112,24 @@ export function describeConfigError(message: string): string {
   const section = CONFIG_SECTIONS.find(s => s.paths.some(p => p === key || p.startsWith(`${key}.`))
     && (key !== 'defaults' || s.paths.some(p => message.startsWith(p))));
   return section ? `「${section.label}」${message}` : message;
+}
+
+/** 将后端/SDK 的模型列表报错整理为单前缀中文提示，避免重复前缀或裸露英文异常名。 */
+export function formatModelError(raw: string): { summary: string; detail?: string } {
+  const cleaned = raw.replace(/^(?:获取模型列表失败[：:]\s*)+/, '').trim();
+  if (/APIConnectionError|Connection error/i.test(cleaned)) {
+    return { summary: '无法连接到接口地址，请检查地址、网络或代理设置', detail: cleaned };
+  }
+  if (/AuthenticationError|HTTP 401/i.test(cleaned)) {
+    return { summary: '密钥认证失败，请检查 AI 接口密钥', detail: cleaned };
+  }
+  if (/TimeoutError|APITimeoutError|timed out/i.test(cleaned)) {
+    return { summary: '连接接口超时，请检查网络或代理设置', detail: cleaned };
+  }
+  if (/NotFoundError|HTTP 404/i.test(cleaned)) {
+    return { summary: '该接口未提供模型列表查询（404）', detail: cleaned };
+  }
+  return { summary: `获取模型列表失败：${cleaned}` };
 }
 
 /** 接口地址、代理地址 → 属于它的密钥：地址改了，后端保存时会清除这个密钥。 */

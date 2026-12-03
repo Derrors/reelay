@@ -67,7 +67,12 @@ export function SecretField({ name, secrets, onSaved, hint, placeholder, generat
         <Button variant="outline" disabled={busy || !value.trim()} onClick={() => void save(value.trim())}>
           {busy ? <Loader2 className="animate-spin" /> : null}保存
         </Button>
-        {isSet ? <Button variant="ghost" disabled={busy} onClick={() => void save(null)}>清除</Button> : null}
+        {isSet ? (
+          <Button variant="outline" disabled={busy} onClick={() => void save(null)}
+            className="border-destructive/30 text-destructive-ink not-disabled:hover:border-destructive/50 not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink">
+            清除
+          </Button>
+        ) : null}
       </div>
       {hint ? <p className="text-xs leading-5 text-muted-foreground">{hint}</p> : null}
     </div>
@@ -118,14 +123,17 @@ export function PasswordField({ secrets, onSaved }: { secrets: ISecretStatus; on
           placeholder="再次输入新密码" value={confirm} onChange={e => setConfirm(e.target.value)}
           aria-invalid={mismatch || undefined} />
       </div>
-      {mismatch ? <p className="text-xs text-destructive">两次输入的新密码不一致</p> : null}
+      {mismatch ? <p className="text-xs text-destructive-ink">两次输入的新密码不一致</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={busy || !next || next !== confirm || (isSet && !current)}
+        <Button variant="outline" disabled={busy || !next || next !== confirm || (isSet && !current)}
           onClick={() => void save(next)}>
           {busy ? <Loader2 className="animate-spin" /> : null}{isSet ? '修改密码' : '设置密码'}
         </Button>
         {isSet ? (
-          <Button variant="ghost" size="sm" disabled={busy || !current} onClick={() => void save(null)}>清除密码</Button>
+          <Button variant="outline" disabled={busy || !current} onClick={() => void save(null)}
+            className="border-destructive/30 text-destructive-ink not-disabled:hover:border-destructive/50 not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink">
+            清除密码
+          </Button>
         ) : null}
       </div>
       <p className="text-xs leading-5 text-muted-foreground">

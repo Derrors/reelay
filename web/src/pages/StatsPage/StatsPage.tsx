@@ -263,6 +263,7 @@ export default function StatsPage() {
   const actions = TABS.find((t) => t.value === tab)?.ranged === false ? null : (
     <Segmented<Range>
       label="时间范围"
+      variant="plain"
       value={range}
       onChange={setRange}
       options={RANGES.map((r) => ({ value: r, label: `近 ${r} 天` }))}
@@ -312,6 +313,7 @@ export default function StatsPage() {
                 value={counts.failed}
                 hint={counts.failed ? '可在任务页查看并重试' : '没有失败的任务'}
                 to="/tasks?group=failed"
+                highlight={counts.failed > 0}
               />
             </div>
             <TrendPanel view={view} range={stats.data.range} />
@@ -332,7 +334,7 @@ export default function StatsPage() {
   }
 
   return (
-    <Page title="统计" description="时间范围作用于每日任务、来源质量与 AI 调用；片名排行与状态分布为累计数据。" actions={actions}>
+    <Page title="统计" description="时间范围作用于每日任务、来源质量与 AI 调用；顶部指标、片名排行与状态分布为累计数据。" actions={actions}>
       {body}
     </Page>
   );

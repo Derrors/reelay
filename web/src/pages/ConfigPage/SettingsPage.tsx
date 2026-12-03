@@ -50,7 +50,7 @@ export default function SettingsPage() {
     <ConfigFrame
       draft={draft}
       title="设置"
-      description="系统配置：保存目录、监听来源、确认方式、AI 与 TMDB、Telegram、115 网盘、网络代理与访问安全。修改后在页面底部保存，与配置文件同步。"
+      description="调整目录、来源与服务参数；常规项在底部统一保存，密钥与外观立即生效。"
       dirtyLabels={dirtySections.map(s => s.label)}
       onSave={() => void draft.save('设置已保存并立即生效')}
     >

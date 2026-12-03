@@ -76,36 +76,36 @@ export function CommandMenu({ open, onOpenChange, pages }: {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/15 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 dark:bg-black/45" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 dark:bg-black/45" />
         <DialogPrimitive.Content
           onKeyDown={onKeyDown}
-          className="fixed left-1/2 top-[14vh] z-50 w-[calc(100%-2rem)] max-w-[560px] -translate-x-1/2 overflow-hidden rounded-xl glass-overlay glass-blur shadow-overlay outline-none duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.97] data-[state=open]:ease-(--ease-out-strong) data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.97]"
+          className="fixed left-1/2 top-[7vh] z-50 w-[calc(100%-2rem)] max-w-[560px] -translate-x-1/2 overflow-hidden rounded-xl glass-overlay glass-blur shadow-overlay outline-none duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.97] data-[state=open]:ease-(--ease-out-strong) data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.97]"
         >
           <DialogPrimitive.Title className="sr-only">命令搜索</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">输入页面名称、操作或片名</DialogPrimitive.Description>
           <div className="flex items-center gap-2.5 border-b px-4">
-            <Search className="size-4 shrink-0 text-faint" />
+            <Search className="size-4 shrink-0 text-muted-foreground" />
             <input
               autoFocus
               value={text}
               onChange={(e) => { setText(e.target.value); setActive(0); }}
               placeholder="搜索页面、操作，或输入片名搜索任务"
-              className="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
+              className="h-12 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground sm:text-sm"
               role="combobox"
               aria-expanded
               aria-controls="command-list"
               aria-activedescendant={shown[active] ? `command-${shown[active].id}` : undefined}
             />
-            <kbd className="hidden rounded border bg-muted px-1.5 font-mono text-[10px] text-muted-foreground sm:inline">Esc</kbd>
+            <kbd className="hidden rounded border bg-muted px-1.5 py-0.5 font-mono text-[11px] leading-none text-muted-foreground sm:inline">Esc</kbd>
           </div>
-          <div ref={list} id="command-list" role="listbox" className="max-h-[min(60vh,380px)] overflow-y-auto p-1.5">
+          <div ref={list} id="command-list" role="listbox" className="max-h-[min(76vh,620px)] overflow-y-auto p-1.5">
             {shown.length ? shown.map((entry, index) => {
               const header = entry.group !== lastGroup ? entry.group : null;
               lastGroup = entry.group;
               const Icon = entry.icon;
               return (
                 <div key={entry.id}>
-                  {header ? <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium text-faint">{header}</div> : null}
+                  {header ? <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground first:pt-1">{header}</div> : null}
                   <button
                     type="button"
                     id={`command-${entry.id}`}
@@ -114,18 +114,20 @@ export function CommandMenu({ open, onOpenChange, pages }: {
                     data-index={index}
                     onMouseMove={() => setActive(index)}
                     onClick={entry.run}
-                    className={cn('flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors duration-100',
-                      index === active ? 'bg-accent text-foreground' : 'text-foreground/85')}
+                    className={cn('flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors duration-100',
+                      index === active
+                        ? 'bg-primary/10 font-medium text-foreground shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--primary)_22%,transparent)]'
+                        : 'text-foreground/85')}
                   >
-                    <Icon className="size-4 shrink-0 text-muted-foreground" />
+                    <Icon className={cn('size-4 shrink-0', index === active ? 'text-primary-ink' : 'text-muted-foreground')} />
                     <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    {index === active ? <CornerDownLeft className="size-3.5 text-faint" /> : null}
+                    {index === active ? <CornerDownLeft className="size-3.5 text-muted-foreground" /> : null}
                   </button>
                 </div>
               );
             }) : <p className="px-3 py-8 text-center text-sm text-muted-foreground">没有匹配的结果</p>}
           </div>
-          <div className="flex items-center gap-3 border-t px-4 py-2 text-[11px] text-faint">
+          <div className="flex items-center gap-3 border-t px-4 py-2 text-[11px] text-muted-foreground">
             <span><kbd className="font-mono">↑↓</kbd> 选择</span>
             <span><kbd className="font-mono">↵</kbd> 打开</span>
             <span className="ml-auto">{isMac ? '⌘' : 'Ctrl'} K 随时打开</span>

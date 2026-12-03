@@ -8,12 +8,14 @@ interface MediaCoverProps {
   posterPath?: string | null;
   mediaType?: string | null;
   className?: string;
+  /** 外层已渲染左上角类型角标时隐藏文字封面内置图标，避免重叠。 */
+  hideIcon?: boolean;
   /** 海报尺寸：小缩略图用 w185，卡片用 w342。 */
   quality?: 'w185' | 'w342' | 'w500';
 }
 
 /** 2:3 海报；没有 TMDB 海报或加载失败时，用片名生成配色稳定的文字封面。 */
-export function MediaCover({ title, posterPath, mediaType, className, quality = 'w342' }: MediaCoverProps) {
+export function MediaCover({ title, posterPath, mediaType, className, hideIcon = false, quality = 'w342' }: MediaCoverProps) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const url = failed ? null : posterUrl(posterPath, quality);
@@ -32,11 +34,11 @@ export function MediaCover({ title, posterPath, mediaType, className, quality = 
         <div
           aria-label={name}
           role="img"
-          className="@container flex size-full flex-col justify-between p-[9%] text-white"
+          className={cn('@container flex size-full flex-col p-[9%] text-white', hideIcon ? 'justify-end' : 'justify-between')}
           style={{ background: `linear-gradient(150deg, hsl(${hue} 42% 42%), hsl(${(hue + 40) % 360} 46% 24%))` }}
         >
           {/* 窄缩略图只显示首字，较大的封面显示图标与完整片名 */}
-          <Icon className="hidden size-[16cqw] opacity-70 @[4.5rem]:block" />
+          {hideIcon ? null : <Icon className="hidden size-[16cqw] opacity-70 @[4.5rem]:block" />}
           <div className="hidden @[4.5rem]:block">
             <span className="line-clamp-3 text-[13cqw] font-semibold leading-tight drop-shadow-sm">{name}</span>
           </div>

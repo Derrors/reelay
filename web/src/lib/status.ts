@@ -6,11 +6,11 @@ export type Tone = 'neutral' | 'info' | 'primary' | 'warning' | 'success' | 'dan
 /** 语义色调 → 徽标样式；页面只选色调，不直接写颜色。 */
 export const TONE_CLASS: Record<Tone, { badge: string; dot: string; text: string; soft: string }> = {
   neutral: { badge: 'bg-muted text-muted-foreground ring-line-strong', dot: 'bg-faint', text: 'text-muted-foreground', soft: 'bg-muted' },
-  info: { badge: 'bg-info/8 text-info ring-info/20', dot: 'bg-info', text: 'text-info', soft: 'bg-info/10' },
-  primary: { badge: 'bg-primary/8 text-primary ring-primary/20', dot: 'bg-primary', text: 'text-primary', soft: 'bg-primary/10' },
-  warning: { badge: 'bg-warning/8 text-warning ring-warning/25', dot: 'bg-warning', text: 'text-warning', soft: 'bg-warning/10' },
-  success: { badge: 'bg-success/8 text-success ring-success/20', dot: 'bg-success', text: 'text-success', soft: 'bg-success/10' },
-  danger: { badge: 'bg-destructive/8 text-destructive ring-destructive/20', dot: 'bg-destructive', text: 'text-destructive', soft: 'bg-destructive/10' },
+  info: { badge: 'bg-info/10 text-info-ink ring-info/25', dot: 'bg-info', text: 'text-info-ink', soft: 'bg-info/10' },
+  primary: { badge: 'bg-primary/10 text-primary-ink ring-primary/25', dot: 'bg-primary', text: 'text-primary-ink', soft: 'bg-primary/10' },
+  warning: { badge: 'bg-warning/10 text-warning-ink ring-warning/30', dot: 'bg-warning', text: 'text-warning-ink', soft: 'bg-warning/10' },
+  success: { badge: 'bg-success/10 text-success-ink ring-success/25', dot: 'bg-success', text: 'text-success-ink', soft: 'bg-success/10' },
+  danger: { badge: 'bg-destructive/10 text-destructive-ink ring-destructive/25', dot: 'bg-destructive', text: 'text-destructive-ink', soft: 'bg-destructive/10' },
 };
 
 /* ---------------- 任务 ---------------- */
@@ -33,13 +33,13 @@ export const STATE_META: Record<TaskState, { label: string; tone: Tone }> = {
 /** 还在流水线上推进的状态（识别、排队、转存、整理）。 */
 export const ACTIVE_STATES: TaskState[] = ['received', 'parsed', 'queued', 'saving', 'stored', 'organizing'];
 
-/** 任务列表的筛选分组：一个分组对应后端的一个或多个状态。 */
+/** 任务列表的筛选分组：一个分组对应后端的一个或多个状态；异常与待处理排在前面，移动端首屏可见。 */
 export const STATE_GROUPS: Array<{ key: string; label: string; states: TaskState[] }> = [
   { key: 'all', label: '全部', states: [] },
   { key: 'pending', label: '待确认', states: ['pending_approval'] },
-  { key: 'active', label: '进行中', states: ACTIVE_STATES },
   { key: 'manual', label: '待人工', states: ['need_manual'] },
   { key: 'failed', label: '失败', states: ['failed'] },
+  { key: 'active', label: '进行中', states: ACTIVE_STATES },
   { key: 'done', label: '已入库', states: ['done'] },
   { key: 'filtered', label: '已过滤', states: ['rejected', 'skipped'] },
 ];
@@ -187,7 +187,7 @@ export const PROVIDER_LABELS: Record<string, Record<string, string>> = {
 
 /** 运行时机（hook 阶段 / 事件名）→ 中文 */
 export const STAGE_LABELS: Record<string, string> = {
-  after_parse: '识别完成后', before_save: '转存前', after_save: '转存完成后',
+  before_parse: '识别前', after_parse: '识别完成后', before_save: '转存前', after_save: '转存完成后',
   on_message: '收到消息时', on_identified: '识别出资源后', on_rejected: '判为广告后',
   on_saved: '入库后', on_failed: '失败时', on_daily: '每日',
 };

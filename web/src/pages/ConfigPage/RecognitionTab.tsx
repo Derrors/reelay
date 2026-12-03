@@ -22,7 +22,7 @@ function OrderedChips({ label, options, value, onChange }: {
           <button key={option.value} type="button" aria-pressed={rank >= 0}
             onClick={() => onChange(rank >= 0 ? value.filter((v) => v !== option.value) : [...value, option.value])}
             className={cn('inline-flex h-9 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors sm:h-7',
-              rank >= 0 ? 'border-primary/50 bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-muted/60')}>
+              rank >= 0 ? 'border-primary/50 bg-primary/10 font-medium text-primary-ink' : 'border-border text-muted-foreground hover:bg-muted/60')}>
             {rank >= 0 ? <span className="grid size-4 place-items-center rounded-full bg-primary text-[10px] text-primary-foreground">{rank + 1}</span> : null}
             {option.label}
           </button>
@@ -52,7 +52,7 @@ export function RecognitionTab({ config, setField }: {
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <label htmlFor="confidence-threshold" className="text-[13px] font-medium leading-5">最低置信度</label>
-                <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-semibold tabular-nums text-primary">
+                <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-semibold tabular-nums text-primary-ink">
                   {Math.round(threshold * 100)}%
                 </span>
               </div>
@@ -61,8 +61,10 @@ export function RecognitionTab({ config, setField }: {
                 onChange={e => setField('defaults', 'confidence_threshold', Number(e.target.value))}
                 className="h-9 w-full cursor-pointer accent-primary"
               />
-              <div className="flex justify-between text-[11px] text-muted-foreground">
-                <span>更积极</span><span>建议 60% 左右</span><span>更谨慎</span>
+              <div className="relative flex justify-between text-[11px] text-muted-foreground">
+                <span>更积极</span>
+                <span className="absolute left-[60%] -translate-x-1/2 whitespace-nowrap font-medium text-foreground/80">建议 60%</span>
+                <span>更谨慎</span>
               </div>
             </div>
             <Field label="AI 返回格式" hint="老模型不支持结构化输出时再切换。">
@@ -121,7 +123,7 @@ export function RecognitionTab({ config, setField }: {
         </Panel>
 
         <Panel icon={BrainCircuit} title="AI 能力"
-          description="AI 提议，事实源校验，人工裁决，裁决结果反馈给 AI：你的批准、忽略与修正会让 AI 越来越懂你。"
+          description="你的批准、忽略与修正会持续反馈，让 AI 识别与判断越来越贴合你的偏好。"
           bodyClassName="p-4 sm:p-5">
           <div className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">

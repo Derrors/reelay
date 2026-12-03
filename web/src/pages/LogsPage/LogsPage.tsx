@@ -48,9 +48,9 @@ function parse(lines: string[]): LogLine[] {
 
 const LEVEL_STYLE: Record<Level, { label: string; text: string; row: string }> = {
   DEBUG: { label: 'DEBUG', text: 'text-muted-foreground', row: '' },
-  INFO: { label: 'INFO', text: 'text-info', row: '' },
-  WARNING: { label: 'WARN', text: 'text-warning', row: 'bg-warning/[0.07]' },
-  ERROR: { label: 'ERROR', text: 'text-destructive', row: 'bg-destructive/[0.07]' },
+  INFO: { label: 'INFO', text: 'text-info-ink', row: '' },
+  WARNING: { label: 'WARN', text: 'text-warning-ink', row: 'bg-warning/[0.08]' },
+  ERROR: { label: 'ERROR', text: 'text-destructive-ink', row: 'bg-destructive/[0.08]' },
 };
 
 function highlight(text: string, query: string): ReactNode {
@@ -178,23 +178,34 @@ export default function LogsPage() {
           aria-live="off"
           aria-label="运行日志"
           className={cn(
-            'h-[62vh] min-h-[360px] overflow-auto bg-muted/35 py-2 font-mono text-xs leading-5 transition-opacity',
+            'h-[62vh] min-h-[360px] overflow-auto scroll-pt-2.5 bg-muted/35 py-2.5 font-mono text-xs leading-5 transition-opacity',
             logs.stale && 'opacity-60',
           )}
         >
           {visible.length ? visible.map((line) => {
             const style = LEVEL_STYLE[line.level];
             return (
-              <div key={line.key} className={cn('flex gap-3 px-4 py-px hover:bg-foreground/[0.04]', style.row)}>
-                <span className="w-[14ch] shrink-0 tabular-nums text-muted-foreground/80">{line.time}</span>
-                <span className={cn('w-[5ch] shrink-0 font-semibold', line.continued ? 'opacity-0' : style.text)}>
-                  {line.continued ? '' : style.label}
-                </span>
+              <div key={line.key} className={cn(
+                'flex flex-col gap-0.5 px-3.5 py-1 hover:bg-foreground/[0.04] sm:flex-row sm:gap-3 sm:px-4 sm:py-0.5',
+                style.row,
+              )}>
+                {line.continued ? (
+                  <>
+                    <span className="hidden w-[14ch] shrink-0 sm:inline" aria-hidden />
+                    <span className="hidden w-[5ch] shrink-0 sm:inline" aria-hidden />
+                  </>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-2 text-[11px] sm:contents sm:text-xs">
+                    <span className="shrink-0 tabular-nums text-muted-foreground sm:w-[14ch]">{line.time}</span>
+                    <span className={cn('shrink-0 font-semibold sm:w-[5ch]', style.text)}>{style.label}</span>
+                    {line.logger ? <span className="min-w-0 truncate text-muted-foreground sm:hidden">{line.logger}</span> : null}
+                  </div>
+                )}
                 <span className={cn(
                   'min-w-0 flex-1 whitespace-pre-wrap break-words',
-                  line.level === 'ERROR' ? 'text-destructive' : 'text-foreground/90',
+                  line.level === 'ERROR' ? 'text-destructive-ink' : 'text-foreground/90',
                 )}>
-                  {line.logger ? <span className="mr-2 text-muted-foreground">{line.logger}</span> : null}
+                  {line.logger ? <span className="mr-2 hidden text-muted-foreground sm:inline">{line.logger}</span> : null}
                   {highlight(line.message, shownQuery)}
                 </span>
               </div>
@@ -227,7 +238,7 @@ export default function LogsPage() {
           <Button variant="outline" className="bg-card" disabled={logs.loading} onClick={reload}>
             <RefreshCw className={cn(logs.loading && 'animate-spin')} />刷新
           </Button>
-          <Button variant="outline" className="bg-card hover:border-destructive/40 hover:bg-destructive/5 hover:text-destructive"
+          <Button variant="outline" className="border-destructive/30 bg-card text-destructive-ink not-disabled:hover:border-destructive/50 not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink sm:ml-1"
             disabled={clearing || missing} onClick={() => void clear()}>
             <Trash2 />清空日志
           </Button>
@@ -263,7 +274,7 @@ export default function LogsPage() {
         </div>
 
         {error && lines !== null ? (
-          <div role="alert" className="flex items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-4 py-2 text-xs text-destructive">
+          <div role="alert" className="flex items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-4 py-2 text-xs text-destructive-ink">
             <CircleAlert className="size-3.5 shrink-0" />刷新失败：{error}
           </div>
         ) : null}

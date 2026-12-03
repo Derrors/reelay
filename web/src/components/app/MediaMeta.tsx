@@ -23,14 +23,16 @@ export function MediaMeta({ mediaType, season, episodes, pairs, resolution, size
   ].filter(Boolean);
   if (!parts.length) return null;
   return (
-    <div className={cn('flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground', className)}>
-      {parts.map((part, i) => (
-        // 分隔点挂在前一项末尾，换行时不会出现在行首
-        <span key={i} className="inline-flex items-center gap-1.5">
-          <span className={cn(i === 0 && showType ? 'text-foreground/70' : '', 'tabular-nums')}>{part}</span>
-          {i < parts.length - 1 ? <span className="text-muted-foreground/40">·</span> : null}
-        </span>
-      ))}
+    <div className={cn('overflow-hidden text-xs text-muted-foreground', className)}>
+      {/* 负边距裁切行首分隔点：换行后既不会在行尾悬点，也不会在行首露点 */}
+      <div className="-ml-3.5 flex flex-wrap items-center gap-y-0.5">
+        {parts.map((part, i) => (
+          <span key={i} className="inline-flex items-center">
+            <span aria-hidden className="w-3.5 text-center text-muted-foreground/45">·</span>
+            <span className={cn(i === 0 && showType ? 'text-foreground/75' : '', 'tabular-nums')}>{part}</span>
+          </span>
+        ))}
+      </div>
     </div>
   );
 }

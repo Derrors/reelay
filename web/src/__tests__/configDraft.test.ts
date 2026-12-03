@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { equal, getPath, obj, prune, rows, setPath } from '@/lib/values';
 import {
-  booleanValue, clearSecrets, CONFIG_SECTIONS, describeConfigError, dirNamesFrom, normalizeUrl, pathLabel,
+  booleanValue, clearSecrets, CONFIG_SECTIONS, describeConfigError, dirNamesFrom, formatModelError, normalizeUrl, pathLabel,
 } from '@/pages/ConfigPage/shared';
 
 describe('配置草稿的读写', () => {
@@ -92,5 +92,32 @@ describe('保存目录的显示名', () => {
     const config = { save_dirs: { 剧集: '101', 电影: '102', 根: '0' } };
     expect(dirNamesFrom(config, { 剧集: '/影视/剧集', 根: '/' })).toEqual({ '0': '根目录', '101': '影视 / 剧集' });
     expect(pathLabel('/')).toBe('');
+  });
+});
+
+describe('AI 模型列表报错整理', () => {
+  it('去除重复前缀并将常见 SDK 异常映射为中文提示', () => {
+    expect(formatModelError('获取模型列表失败：获取模型列表失败：APIConnectionError: Connection error.')).toEqual({
+      summary: '无法连接到接口地址，请检查地址、网络或代理设置',
+      detail: 'APIConnectionError: Connection error.',
+    });
+    expect(formatModelError('获取模型列表失败：AuthenticationError: invalid key')).toEqual({
+      summary: '密钥认证失败，请检查 AI 接口密钥',
+      detail: 'AuthenticationError: invalid key',
+    });
+    expect(formatModelError('APITimeoutError: Request timed out')).toEqual({
+      summary: '连接接口超时，请检查网络或代理设置',
+      detail: 'APITimeoutError: Request timed out',
+    });
+    expect(formatModelError('NotFoundError: HTTP 404')).toEqual({
+      summary: '该接口未提供模型列表查询（404）',
+      detail: 'NotFoundError: HTTP 404',
+    });
+  });
+
+  it('未知错误保留单一中文前缀', () => {
+    expect(formatModelError('获取模型列表失败：获取模型列表失败：服务暂时不可用')).toEqual({
+      summary: '获取模型列表失败：服务暂时不可用',
+    });
   });
 });

@@ -34,7 +34,7 @@ interface ExtensionsTabProps {
 }
 
 const DirtyTag = () => (
-  <span className="rounded-full bg-warning/12 px-1.5 text-[11px] font-medium leading-[18px] text-warning">未保存</span>
+  <span className="rounded-full bg-warning/12 px-1.5 text-[11px] font-medium leading-[18px] text-warning-ink">未保存</span>
 );
 
 function SchemaField({ field, config, setConfig }: { field: IExtensionField; config: Obj; setConfig: Dispatch<SetStateAction<Obj>> }) {
@@ -206,7 +206,7 @@ export function ExtensionsTab({ catalog, hooks, events, config, saved, setConfig
       <Panel
         icon={Workflow}
         title="核心能力"
-        description={<>选择消息接入与通知方式。识别方式与放行方式按来源设置，在 <Link to="/config?tab=sources" className="text-primary hover:underline">设置 → 监听来源</Link> 的来源卡片上选择。</>}
+        description={<>选择消息接入与通知方式。识别方式与放行方式按来源设置，在 <Link to="/config?tab=sources" className="text-primary-ink hover:underline">设置 → 监听来源</Link> 的来源卡片上选择。</>}
         actions={coreDirty ? (
           <>
             <DirtyTag />
@@ -217,8 +217,9 @@ export function ExtensionsTab({ catalog, hooks, events, config, saved, setConfig
         ) : undefined}
         bodyClassName="p-4 sm:p-5"
       >
-        <div className="grid gap-x-5 gap-y-4 md:grid-cols-2">
-          {slots.map(slot => {
+        {(() => {
+          const singleRow = slots.length === 1 && notify.length > 0;
+          const slotFields = slots.map(slot => {
             const value = slotValue(slot);
             const entries = catalog.providers[slot] ?? [];
             const options = entries.map(x => ({ value: x.name, label: providerLabel(slot, x.name, catalog) }));
@@ -228,25 +229,36 @@ export function ExtensionsTab({ catalog, hooks, events, config, saved, setConfig
                 <Select value={value} options={options} onValueChange={v => setField(slot === 'source' ? 'providers' : 'defaults', slot, v)} />
               </Field>
             );
-          })}
-        </div>
-        {notify.length ? (
-          <div className="mt-5 border-t border-border/70 pt-5">
-            <p className="text-[13px] font-medium leading-5">通知渠道</p>
-            <p className="mb-3 mt-0.5 text-xs text-muted-foreground">确认卡片与处理结果从这里发给你，可同时开启多个。</p>
-            <div className="grid gap-2 md:grid-cols-2">
-              {notify.map(x => (
-                <SwitchRow
-                  key={x.name}
-                  title={providerLabel('notify', x.name, catalog)}
-                  description={providerHint('notify', x.name, catalog)}
-                  checked={enabledNotify.includes(x.name)}
-                  onCheckedChange={v => setField('providers', 'notify', v ? [...enabledNotify, x.name] : enabledNotify.filter(n => n !== x.name))}
-                />
-              ))}
+          });
+          const notifyBlock = notify.length ? (
+            <div className={singleRow ? undefined : 'mt-5 border-t border-border/70 pt-5'}>
+              <p className="text-[13px] font-medium leading-5">通知渠道</p>
+              <p className={cn('mt-0.5 text-xs text-muted-foreground', singleRow ? 'mb-2' : 'mb-3')}>确认卡片与处理结果从这里发给你，可同时开启多个。</p>
+              <div className={cn('grid gap-2', !singleRow && 'md:grid-cols-2')}>
+                {notify.map(x => (
+                  <SwitchRow
+                    key={x.name}
+                    title={providerLabel('notify', x.name, catalog)}
+                    description={providerHint('notify', x.name, catalog)}
+                    checked={enabledNotify.includes(x.name)}
+                    onCheckedChange={v => setField('providers', 'notify', v ? [...enabledNotify, x.name] : enabledNotify.filter(n => n !== x.name))}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-        ) : null}
+          ) : null;
+          return singleRow ? (
+            <div className="grid gap-x-6 gap-y-5 md:grid-cols-2 md:items-start">
+              {slotFields}
+              {notifyBlock}
+            </div>
+          ) : (
+            <>
+              <div className="grid gap-x-5 gap-y-4 md:grid-cols-2">{slotFields}</div>
+              {notifyBlock}
+            </>
+          );
+        })()}
       </Panel>
 
       <section className="space-y-4">

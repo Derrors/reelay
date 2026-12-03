@@ -15,7 +15,7 @@ import type { ISecretStatus } from '@/lib/types';
 import { errorMessage } from '@/lib/utils';
 import { numberOrBlank, obj, text, type Obj } from '@/lib/values';
 import { PasswordField, SecretField } from './SecretField';
-import { normalizeUrl } from './shared';
+import { formatModelError, normalizeUrl } from './shared';
 
 type SetField = (key: string, name: string, value: unknown) => void;
 type SecretProps = { secrets: ISecretStatus; onSecrets: (status: ISecretStatus) => void };
@@ -109,27 +109,42 @@ function ModelFields({ llm, savedUrl, setField, keySet, apiKey, moved }: {
     ...models.map(m => ({ value: m, label: m })),
   ];
   const stale = list !== null && list.url !== form.base_url;
+  const modelError = list?.error ? formatModelError(list.error) : null;
   const hint = moved && !usable ? '接口地址改了：填写这个地址的密钥后，才能获取它的模型列表与测试。'
     : !keySet && !moved ? '先保存 AI 接口密钥，再从接口获取可用的模型。'
     : list === null ? (moved ? '点「刷新列表」获取这个地址的模型。' : '正在获取模型列表…')
-    : list.error ? `获取模型列表失败：${list.error}`
+    : modelError ? undefined
     : stale ? '接口地址改了，点「刷新列表」获取这个地址的模型。'
     : models.length ? `接口提供 ${models.length} 个模型，从中选择。` : '接口没有返回任何模型。';
 
   return (
     <>
-      <Field label="模型" hint={<span className={list?.error ? 'text-destructive' : undefined}>{hint}</span>}>
+      <Field label="模型" hint={hint}>
         <div className="flex gap-2">
-          <Select className="min-w-0 flex-1" value={current} options={options} disabled={!models.length}
+          <Select
+            className={current && !models.length
+              ? 'min-w-0 flex-1 [&_[data-slot=native-select-wrapper]:has(select:disabled)]:opacity-90'
+              : 'min-w-0 flex-1'}
+            value={current} options={options} disabled={!models.length}
             placeholder={current ? undefined : '请选择模型'}
-            onValueChange={v => { setField('llm', 'model', v); setResult(null); }} />
+            onValueChange={v => { setField('llm', 'model', v); setResult(null); }}
+          />
           <Button variant="outline" disabled={!usable || loading !== null} onClick={() => void refresh()}
             title={usable ? undefined : unusable}>
             {loading === 'models' ? <Loader2 className="animate-spin" /> : <RefreshCw />}刷新列表
           </Button>
         </div>
+        {modelError ? (
+          <div role="alert" className="mt-2 flex items-start gap-2 rounded-lg border border-destructive/25 bg-destructive/8 px-3 py-2 text-xs leading-5 text-destructive-ink">
+            <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+            <div className="min-w-0">
+              <p>{modelError.summary}</p>
+              {modelError.detail ? <p className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">{modelError.detail}</p> : null}
+            </div>
+          </div>
+        ) : null}
       </Field>
-      <Field label="推理强度" hint={<span className={known?.[effort] === 'unsupported' ? 'text-destructive' : undefined}>{effortHint}</span>}>
+      <Field label="推理强度" hint={<span className={known?.[effort] === 'unsupported' ? 'text-destructive-ink' : undefined}>{effortHint}</span>}>
         <div className="flex gap-2">
           <Select className="min-w-0 flex-1" value={effort} options={effortOptions}
             onValueChange={v => { setField('llm', 'reasoning_effort', v); setResult(null); }} />
@@ -147,13 +162,13 @@ function ModelFields({ llm, savedUrl, setField, keySet, apiKey, moved }: {
         </Button>
         {result ? (
           result.ok ? (
-            <p className="flex items-start gap-1.5 text-xs leading-5 text-success">
+            <p className="flex items-start gap-1.5 text-xs leading-5 text-success-ink">
               <CircleCheck className="mt-0.5 size-3.5 shrink-0" />
               <span>可以使用：{result.model} 回复「{result.reply || '（空）'}」，用时 {result.seconds} 秒
                 {typeof result.completion_tokens === 'number' ? `，输出 ${result.completion_tokens} token` : ''}。</span>
             </p>
           ) : (
-            <p className="flex items-start gap-1.5 text-xs leading-5 text-destructive">
+            <p className="flex items-start gap-1.5 text-xs leading-5 text-destructive-ink">
               <CircleAlert className="mt-0.5 size-3.5 shrink-0" /><span className="break-all">{result.error}</span>
             </p>
           )
@@ -205,7 +220,7 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
             hint="v3 API Key 或 v4 Read Access Token（eyJ 开头）均可；未设置时沿用 AI 识别的片名。" />
           <Field label="接口地址"
             hint={tmdbMoved && secrets.tmdb_api_key?.set
-              ? <span className="text-warning">地址改了：已保存的 TMDB 密钥属于原来的地址，保存设置时会被清除，之后需要重新填写。</span>
+              ? <span className="text-warning-ink">地址改了：已保存的 TMDB 密钥属于原来的地址，保存设置时会被清除，之后需要重新填写。</span>
               : '留空使用官方地址；国内网络连不上时可在「网络代理」里设置代理，或改用 https://api.tmdb.org/3、自己的反向代理。'}>
             <Input className="bg-card" placeholder="https://api.themoviedb.org/3" value={text(tmdb.base_url)}
               onChange={e => setField('tmdb', 'base_url', e.target.value)} />
@@ -284,21 +299,21 @@ export function P115LimitsPanel({ config, setField }: { config: Obj; setField: S
   );
 }
 
-const CODE = 'mx-0.5 rounded bg-muted px-1 py-0.5 font-mono text-[11px] break-all';
+const CODE = 'rounded bg-muted px-1 py-0.5 font-mono text-[11px] break-all';
 
 export function SystemTab({ config, setField, secrets, onSecrets }: { config: Obj; setField: SetField } & SecretProps) {
   const runtime = obj(config.runtime);
   return (
     <PanelColumns
       left={<>
-        <Panel icon={ShieldCheck} title="访问安全" bodyClassName="p-4 sm:p-5">
+        <Panel icon={ShieldCheck} title="访问安全" description="设置或修改管理台登录密码，保存后立即生效。" bodyClassName="p-4 sm:p-5">
           <PasswordField secrets={secrets} onSaved={onSecrets} />
         </Panel>
 
         <Panel icon={ServerCog} title="运行参数" description={RESTART_HINT} bodyClassName="p-4 sm:p-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <NumberField label="同时转存的任务数" min={1} max={20} value={runtime.concurrency}
-              hint="调大会加快积压处理，但更容易触发 115 风控。" onChange={v => setField('runtime', 'concurrency', v)} />
+              hint="调大可加快积压处理，但也更容易触发 115 风控。" onChange={v => setField('runtime', 'concurrency', v)} />
             <Field label="日志级别" hint="排查问题时改为调试，平时用一般即可。">
               <Select value={text(runtime.log_level)} onValueChange={v => setField('runtime', 'log_level', v)} options={LOG_LEVELS} />
             </Field>
@@ -319,8 +334,7 @@ export function SystemTab({ config, setField, secrets, onSecrets }: { config: Ob
             <SecretField name="mcp_readonly_token" secrets={secrets} onSaved={onSecrets} generate placeholder="至少 24 个字符"
               hint="只能查询，看不到写操作工具。" />
             <p className="text-xs leading-5 text-muted-foreground">
-              地址 <code className={CODE}>{window.location.origin}{appUrl('mcp')}</code>，请求头
-              <code className={CODE}>Authorization: Bearer 令牌</code>。令牌保存后读不回原值，生成后先复制再保存；两个都没设置时
+              地址 <code className={CODE}>{window.location.origin}{appUrl('mcp')}</code>，请求头 <code className={CODE}>Authorization: Bearer 令牌</code>。令牌保存后读不回原值，生成后先复制再保存；两个都没设置时
               /mcp 不可用。与 Reelay 同机时也可以用 stdio 方式（reelay-mcp），见 README。
             </p>
           </div>

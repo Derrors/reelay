@@ -5,7 +5,7 @@ import {
   ArrowUpCircle, CircleAlert, CircleCheck, CircleX, Copy, ExternalLink, Info, Loader2, PackageCheck, RefreshCw, Terminal,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { isUpgrading, updateApi } from '@/api/update';
+import { isUpgrading, parseReleaseNoteLines, updateApi } from '@/api/update';
 import { Notice } from '@/components/app/Notice';
 import { Page } from '@/components/app/Page';
 import { Panel } from '@/components/app/Panel';
@@ -17,6 +17,11 @@ import type { IUpdateStatus, UpgradeStep } from '@/lib/types';
 import { copyText, errorMessage } from '@/lib/utils';
 
 const UPGRADE_COMMAND = 'docker compose pull && docker compose up -d';
+const MANUAL_SOURCE_COMMANDS = [
+  'git pull',
+  'pip install -c constraints.txt -e ".[all]"',
+  'npm ci --prefix web && npm run build --prefix web',
+].join('\n');
 
 const STEP_LABELS: Record<UpgradeStep, string> = {
   fetch: '拉取新版本', checkout: '切换代码', pip: '更新 Python 依赖', npm: '构建管理台', restart: '重启主进程与管理服务',
@@ -24,9 +29,9 @@ const STEP_LABELS: Record<UpgradeStep, string> = {
 
 /** 更新说明（GitHub Release 的 Markdown）：标题加粗、列表加圆点，其余按原文显示，不解析 HTML。 */
 function ReleaseNotes({ text }: { text: string }) {
-  const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
+  const lines = parseReleaseNoteLines(text);
   return (
-    <div className="space-y-1 text-[13px] leading-6">
+    <div className="space-y-1.5 text-[13px] leading-6">
       {lines.map((line, i) => {
         const heading = /^#{1,6}\s+(.*)$/.exec(line);
         if (heading) return <p key={i} className="pt-1 font-medium first:pt-0">{heading[1]}</p>;
@@ -94,10 +99,27 @@ function SourceUpgrade({ status, onChange }: { status: IUpdateStatus; onChange: 
           )}
         </>
       ) : (
-        <Notice tone="info" icon={Info} title={`不能一键升级：${reason}`}>
-          手动升级：在项目目录执行 git pull；依赖有变化时执行 pip install -c constraints.txt -e ".[all]"；管理台有变化时执行
-          npm ci --prefix web && npm run build --prefix web；最后重启主进程与管理服务。
-        </Notice>
+        <div className="space-y-3">
+          <Notice tone="info" icon={Info} title="当前无法一键升级">
+            {reason}
+          </Notice>
+          <p className="text-[13px] leading-6 text-muted-foreground">
+            可在项目目录依次执行以下命令（依赖或管理台未变化时可跳过对应步骤），最后重启主进程与管理服务：
+          </p>
+          <div className="relative rounded-lg border bg-muted/50 px-3 py-2.5 pr-12">
+            <pre className="overflow-x-auto font-mono text-xs leading-6 text-foreground">{MANUAL_SOURCE_COMMANDS}</pre>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="absolute right-1.5 top-1.5 size-9 sm:size-8"
+              onClick={() => copyText(MANUAL_SOURCE_COMMANDS).then(() => toast.success('已复制升级命令'), () => toast.error('复制失败，请手动选择命令'))}
+              aria-label="复制手动升级命令"
+              title="复制命令"
+            >
+              <Copy className="size-3.5" />
+            </Button>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -118,7 +140,7 @@ function DockerUpgrade({ status }: { status: IUpdateStatus }) {
       <p className="text-[13px] leading-6 text-muted-foreground">在服务器的部署目录（compose.yaml 所在目录）执行，升级前建议先备份数据卷：</p>
       <div className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2">
         <code className="min-w-0 flex-1 select-all break-all font-mono text-xs">{UPGRADE_COMMAND}</code>
-        <Button size="icon" variant="ghost" className="size-8 shrink-0" onClick={copy} aria-label="复制升级命令">
+        <Button size="icon" variant="ghost" className="size-9 shrink-0 sm:size-8" onClick={copy} aria-label="复制升级命令">
           <Copy className="size-3.5" />
         </Button>
       </div>
@@ -163,10 +185,13 @@ export default function UpdatePage() {
           {status.error ? <Notice tone="warning" icon={CircleAlert}>{status.error}</Notice> : null}
           {status.available || busy ? (
             <div className="grid gap-5 xl:grid-cols-2 xl:items-start">
-              <Panel icon={PackageCheck} title={`Reelay v${status.latest} 更新说明`}
+              <Panel
+                icon={PackageCheck}
+                title={`Reelay v${status.latest} 更新说明`}
+                description={status.published_at ? `v${status.current} → v${status.latest} · ${status.published_at.slice(0, 10)}` : `v${status.current} → v${status.latest}`}
                 actions={(
                   <a href={status.url} target="_blank" rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[13px] font-medium text-primary hover:underline">
+                    className="inline-flex items-center gap-1 text-[13px] font-medium text-primary-ink hover:underline">
                     GitHub<ExternalLink className="size-3.5" />
                   </a>
                 )} bodyClassName="p-4 sm:p-5">

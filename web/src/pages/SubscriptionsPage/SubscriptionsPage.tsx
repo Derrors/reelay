@@ -57,6 +57,9 @@ function CandidateCard({ candidate, wanted, onSubscribe, busy }: {
   );
 }
 
+/** 后端分类「电视剧」与全站「剧集」术语统一。 */
+const categoryLabel = (c: string) => (c === '电视剧' ? '剧集' : c);
+
 function SubscriptionRow({ item, busy, onRemove, onReopen }: {
   item: ISubscription; busy: boolean; onRemove: () => void; onReopen: () => void;
 }) {
@@ -70,10 +73,15 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
       <MediaCover title={item.title} posterPath={item.poster_path} mediaType="tv" quality="w185"
         className={cn('w-11 shrink-0 rounded-md shadow-card', finished && 'opacity-60 grayscale')} />
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="truncate text-sm font-medium">《{item.title}》第 {item.season} 季</span>
-          <ToneBadge tone="neutral">{item.category}</ToneBadge>
-          {finished ? <ToneBadge tone="neutral"><Flag className="-ml-0.5 size-3" />已完结</ToneBadge>
+        <div className="flex min-w-0 items-baseline gap-1">
+          <span className="truncate text-sm font-medium">《{item.title}》</span>
+          <span className="shrink-0 text-sm font-medium">第 {item.season} 季</span>
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <span className="rounded-sm bg-muted px-1.5 py-px text-xs font-medium leading-5 text-muted-foreground ring-1 ring-inset ring-line-strong">
+            {categoryLabel(item.category)}
+          </span>
+          {finished ? <ToneBadge tone="neutral" dot={false}><Flag className="size-3" />已完结</ToneBadge>
             : item.auto ? <ToneBadge tone="success">新集自动转存</ToneBadge> : <ToneBadge tone="neutral">只提醒缺集</ToneBadge>}
           {!item.tmdbid ? <ToneBadge tone="warning" className="max-sm:hidden">按片名匹配</ToneBadge> : null}
         </div>
@@ -84,7 +92,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
             <EpisodeProgress have={item.have} missing={item.missing} total={item.total} aired={item.aired} className="mt-2 max-w-md" />
             <p className="mt-1.5 truncate text-xs text-muted-foreground">
               <span className="font-medium tabular-nums text-foreground">{item.have.length}</span>{total ? ` / ${total}` : ''} 集
-              {item.missing.length ? <span className="text-warning"> · 缺 {compactEpisodes(item.missing)}</span> : ''}
+              {item.missing.length ? <span className="text-warning-ink"> · 缺 {compactEpisodes(item.missing)}</span> : ''}
               {item.aired ? ` · TMDB 已播 ${item.aired} 集` : ''}
             </p>
           </>
@@ -97,7 +105,7 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
       ) : null}
       <Button variant="ghost" size="icon" disabled={busy} onClick={onRemove} aria-label={`删除订阅《${item.title}》`}
         title={finished ? '删除订阅' : '取消订阅'}
-        className="size-9 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-8">
+        className="size-9 shrink-0 text-destructive-ink/80 not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink sm:size-8">
         <Trash2 />
       </Button>
     </div>
@@ -185,7 +193,7 @@ export default function SubscriptionsPage() {
   return (
     <Page
       title="追剧订阅"
-      description="订阅的剧之后的新集直接转存，不再逐条等你确认；过滤规则、置信度、TMDB 匹配与分享清单校验照常生效。每日缺集巡检也会检查订阅的剧。"
+      description="订阅剧集的新集将自动转存，原有过滤、校验与每日缺集巡检照常生效。"
     >
       {subs.error && !data ? (
         <ErrorState title="订阅读取失败" error={subs.error} onRetry={subs.reload} retrying={subs.loading} className="mb-5" />
@@ -193,17 +201,17 @@ export default function SubscriptionsPage() {
 
       {data?.inactive.length ? (
         <div role="alert" className="mb-5 flex items-start gap-3 rounded-xl border border-warning/35 bg-warning/8 px-4 py-3 text-sm">
-          <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+          <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning-ink" />
           <p className="min-w-0 leading-6">
             「{data.inactive.join('」「')}」的放行方式是「规则判断」，订阅的新集仍会等你确认。
-            可以在 <Link to="/config?tab=sources" className="text-primary hover:underline">设置 → 监听来源</Link> 把来源的放行方式改为「规则 + 订阅放行」。
+            可以在 <Link to="/config?tab=sources" className="text-primary-ink hover:underline">设置 → 监听来源</Link> 把来源的放行方式改为「规则 + 订阅放行」。
           </p>
         </div>
       ) : null}
 
       {/* 两列两行：第一行「添加订阅」与「订阅建议」等高，第二行两张面板顶边对齐 */}
       <div className="grid gap-5 lg:grid-cols-5">
-          <Panel icon={Search} title="添加订阅" className="min-w-0 lg:col-span-3 lg:row-start-1" description="用一句话说在追哪部剧，AI 帮你对应到 TMDB 条目和季。">
+          <Panel icon={Search} title="添加订阅" className="min-w-0 lg:col-span-3 lg:row-start-1" description="用一句话描述在追的剧，AI 自动匹配 TMDB 条目与季数。">
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void search(); }}>
               <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="如：我在追《一瓯春》第二季"
                 className="bg-card" aria-label="在追的剧" />
@@ -245,7 +253,7 @@ export default function SubscriptionsPage() {
                     <Segmented label="类型" size="md" value={category} onChange={setCategory}
                       options={['', ...categories].map((c) => ({
                         value: c,
-                        label: <>{c || '全部'}<span className="text-xs tabular-nums text-muted-foreground">
+                        label: <>{c ? categoryLabel(c) : '全部'}<span className="text-xs tabular-nums text-muted-foreground">
                           {data.items.filter((i) => !c || i.category === c).length}</span></>,
                       }))} />
                   ) : null}
@@ -262,7 +270,7 @@ export default function SubscriptionsPage() {
           </Panel>
 
           <Panel icon={Lightbulb} title="订阅建议" className="min-w-0 lg:col-span-2 lg:col-start-4 lg:row-start-1"
-            description="同一部剧同一季批准过至少 3 条、还没订阅的剧；满 3 条时也会在 Telegram 上问你一次。">
+            description="同一部剧批准满 3 集时自动提示订阅，并同步到 Telegram。">
             {!data ? (subs.error ? null : <Skeleton className="h-20" />) : data.suggestions.length ? (
               <div className="space-y-3">
                 {data.suggestions.map((s) => (
@@ -281,7 +289,7 @@ export default function SubscriptionsPage() {
                   </div>
                 ))}
               </div>
-            ) : <p className="text-sm text-muted-foreground">暂时没有。批准过几集同一部剧后，这里会提示你订阅。</p>}
+            ) : <p className="text-sm text-muted-foreground">暂时没有建议。</p>}
           </Panel>
 
           <Panel icon={Ban} title="不再接收" className="min-w-0 lg:col-span-2 lg:col-start-4 lg:row-start-2 lg:self-start"

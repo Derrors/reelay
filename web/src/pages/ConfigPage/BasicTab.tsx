@@ -37,8 +37,8 @@ interface BasicTabProps {
 function Tag({ children, muted }: { children: React.ReactNode; muted?: boolean }) {
   return (
     <span className={cn(
-      'rounded-full px-1.5 text-[11px] font-medium leading-[18px]',
-      muted ? 'bg-muted text-muted-foreground' : 'bg-primary/10 text-primary',
+      'rounded-full px-1.5 text-[11px] font-medium leading-[18px] ring-1 ring-inset',
+      muted ? 'bg-muted text-muted-foreground ring-line-strong' : 'bg-primary/10 text-primary-ink ring-primary/20',
     )}>{children}</span>
   );
 }
@@ -96,36 +96,43 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
         description="给 115 网盘里的常用目录取个好记的名字，之后选择保存位置时直接选名字即可。"
         bodyClassName="p-4 sm:p-5"
       >
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-2.5 md:grid-cols-2">
           {Object.entries(dirs).map(([alias, cid]) => {
             const u = usage(alias);
+            const inUse = u.isDefault || u.sources > 0;
             const name = dirLabel(text(cid));
             return (
-              <div key={alias} className="flex items-center gap-3 rounded-lg border border-border bg-background/60 p-3">
-                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+              <div key={alias} className="flex items-center gap-3 rounded-lg bg-muted/55 p-3 transition-colors hover:bg-muted/80">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary-ink">
                   <Folder className="size-4" />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-sm font-medium">{alias}</span>
-                    {u.isDefault ? <Tag>默认</Tag> : null}
+                    {u.isDefault ? <Tag>{alias === '默认' ? '默认位置' : '默认'}</Tag> : null}
                     {u.sources ? <Tag muted>{u.sources} 个来源</Tag> : null}
                   </div>
-                  <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground" title={`115 目录编号 ${text(cid)}`}>
+                  <p className="mt-0.5 flex items-center gap-1 text-xs leading-5 text-muted-foreground" title={`115 目录编号 ${text(cid)}`}>
                     <span className="truncate">{name === undefined ? `目录编号 ${text(cid)}` : `115 / ${name}`}</span>
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center">
+                <div className="flex shrink-0 items-center gap-1">
                   <Button
-                    variant="ghost" size="icon" className="size-9 text-muted-foreground hover:text-primary sm:size-8"
+                    variant="ghost" size="sm" className="px-2 text-muted-foreground hover:text-primary-ink"
                     aria-label={`更换「${alias}」对应的目录`} title="更换目录"
                     onClick={() => setPicker({ alias, cid: text(cid), name: name?.split(' / ').at(-1) || alias })}
                   >
-                    <FolderSearch />
+                    <FolderSearch /><span>更换</span>
                   </Button>
                   <Button
-                    variant="ghost" size="icon" className="size-9 text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-8"
-                    aria-label={`删除目录「${alias}」`} title="删除"
+                    variant="ghost" size="icon"
+                    disabled={inUse}
+                    className={cn(
+                      'size-9 sm:size-8',
+                      inUse ? 'text-muted-foreground' : 'text-destructive-ink/80 hover:bg-destructive/10 hover:text-destructive-ink',
+                    )}
+                    aria-label={`删除目录「${alias}」`}
+                    title={inUse ? '正在被默认规则或监听来源使用，先改用其他目录再删除' : '删除'}
                     onClick={() => removeDir(alias)}
                   >
                     <Trash2 />
@@ -136,9 +143,9 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
           })}
         </div>
         {Object.values(dirs).some(cid => dirLabel(text(cid)) === undefined) ? (
-          <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-            <CircleAlert className="size-3.5 text-muted-foreground" />
-            只显示编号的目录还没有转存过，后台第一次存入时会记下它在网盘里的路径；也可以点「更换目录」重新选一次。
+          <p className="mt-3 flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
+            <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+            <span>只显示编号的目录还没有转存过，后台第一次存入时会记下它在网盘里的路径；也可以点「更换」重新选一次。</span>
           </p>
         ) : null}
 
@@ -148,7 +155,7 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
             <Input
               aria-label="新目录名称" placeholder="名字，如：纪录片" className="bg-card"
               value={newAlias} onChange={e => { setNewAlias(e.target.value); setAddError(''); }}
-              onKeyDown={e => { if (e.key === 'Enter') addDir(); }}
+              onKeyDown={e => { if (e.key === 'Enter' && newAlias.trim() && newDir) addDir(); }}
             />
             <Button
               type="button" variant="outline" className="min-w-0 justify-start bg-card font-normal"
@@ -157,9 +164,9 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
               <FolderSearch className="text-primary" />
               <span className={cn('truncate', !newDir && 'text-muted-foreground')}>{newDir ? `115 / ${newDir.name}` : '选择 115 目录'}</span>
             </Button>
-            <Button type="button" onClick={addDir}><Plus />添加</Button>
+            <Button type="button" disabled={!newAlias.trim() || !newDir} onClick={addDir}><Plus />添加</Button>
           </div>
-          {addError ? <p className="mt-2 text-xs text-destructive">{addError}</p> : null}
+          {addError ? <p className="mt-2 text-xs text-destructive-ink">{addError}</p> : null}
         </div>
       </Panel>
 
@@ -203,7 +210,7 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
               label="收藏偏好"
               hint={preferencesActive
                 ? '用大白话告诉 AI 你想要什么，它会据此辅助判断是否转存。'
-                : <>只对放行方式为「{providerLabel('decision', 'llm', catalog)}」的来源生效，目前没有这样的来源；可在 <Link to="/config?tab=sources" className="text-primary hover:underline">监听来源</Link> 的来源卡片上切换。</>}
+                : <>只对放行方式为「{providerLabel('decision', 'llm', catalog)}」的来源生效，目前没有这样的来源；可在 <Link to="/config?tab=sources" className="text-primary-ink hover:underline">监听来源</Link> 的来源卡片上切换。</>}
             >
               <Textarea
                 className="min-h-20 bg-card"
@@ -230,7 +237,7 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
               <Field label="消息样式">
                 <Textarea
                   ref={templateRef}
-                  className="min-h-28 bg-card font-mono text-xs leading-6 md:text-xs"
+                  className="min-h-28 bg-card font-mono text-base leading-6 md:text-xs"
                   value={text(forward.template)}
                   onChange={e => setField('forward', 'template', e.target.value)}
                   placeholder={'{title} ({year}) {resolution}\n{size}\n{link}'}
@@ -241,7 +248,7 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
                 {FORWARD_TOKENS.map(([token, label]) => (
                   <button
                     key={token} type="button" onClick={() => insertToken(token)}
-                    className="min-h-9 rounded-md border border-border bg-muted/60 px-2 py-1.5 transition-colors hover:border-primary/40 hover:text-primary sm:min-h-0 sm:px-1.5 sm:py-0.5"
+                    className="min-h-9 rounded-md border border-border bg-muted/60 px-2 py-1.5 transition-colors hover:border-primary/40 hover:text-primary-ink sm:min-h-0 sm:px-1.5 sm:py-0.5"
                   >
                     {label} <code className="font-mono text-[11px]">{token}</code>
                   </button>

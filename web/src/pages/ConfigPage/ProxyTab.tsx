@@ -56,7 +56,7 @@ export function ProxyTab({ config, saved, setField, secrets, onSecrets, pendingS
   return (
     <div className="space-y-5">
       <Notice tone="info" icon={Info}>
-        TMDB、AI 服务与 GitHub 保存后立即生效；Telegram 要重启主进程（Docker：docker compose restart worker），还没连上 Telegram 时下次重试就会用上。115 的服务器在国内，始终直连。
+        TMDB、AI 服务与 GitHub 保存后立即生效；Telegram 需重启主进程（Docker：docker compose restart worker），未连上时下次重试会自动启用。115 始终直连。
       </Notice>
       <div className="grid gap-5 xl:grid-cols-2 xl:items-start">
         <Panel icon={Globe} title="代理服务器" description="支持 HTTP 与 SOCKS5；Clash、mihomo、v2rayN 等客户端的 HTTP 端口或混合端口都可以用。"
@@ -72,17 +72,19 @@ export function ProxyTab({ config, saved, setField, secrets, onSecrets, pendingS
                 hint={passwordSet
                   ? '已保存的密码属于原来的地址，保存设置时会被清除；需要认证就在这里填新地址的密码，保存设置后一并写入（选填）。'
                   : '代理需要认证时填写，保存设置后一并写入（选填）；也用于下面的测试。'}>
-                <Input type="password" autoComplete="new-password" className="bg-card"
+                <Input type="password" autoComplete="new-password" placeholder="需要认证时填写（选填）" className="bg-card"
                   value={newPassword} onChange={e => setPendingSecret('proxy_password', e.target.value)} />
               </Field>
             ) : !moved ? (
-              <SecretField name="proxy_password" secrets={secrets} onSaved={onSecrets}
+              <SecretField name="proxy_password" secrets={secrets} onSaved={onSecrets} placeholder="需要认证时填写（选填）"
                 hint="代理需要认证时填写，地址里要写上用户名；不需要认证就留空。" />
             ) : null}
           </div>
         </Panel>
 
-        <Panel icon={Route} title="走代理的服务" description="没开代理的服务按原来的方式连接。" bodyClassName="p-4 sm:p-5">
+        <Panel icon={Route} title="走代理的服务"
+          description={url ? '没开代理的服务按原来的方式连接。' : '当前未填写代理地址，以下开关在填入地址并保存后生效。'}
+          bodyClassName="p-4 sm:p-5">
           <div className="space-y-4">
             <div className="grid gap-2">
               {SERVICES.map(s => (
@@ -98,7 +100,7 @@ export function ProxyTab({ config, saved, setField, secrets, onSecrets, pendingS
               {tested ? (
                 <ul className="space-y-1">
                   {tested.results.map(r => (
-                    <li key={r.service} className={`flex items-start gap-1.5 text-xs leading-5 ${r.ok ? 'text-success' : 'text-destructive'}`}>
+                    <li key={r.service} className={`flex items-start gap-1.5 text-xs leading-5 ${r.ok ? 'text-success-ink' : 'text-destructive-ink'}`}>
                       {r.ok ? <CircleCheck className="mt-0.5 size-3.5 shrink-0" /> : <CircleAlert className="mt-0.5 size-3.5 shrink-0" />}
                       <span className="break-all">{r.label}：{r.ok ? `可以连接，用时 ${r.seconds} 秒` : r.error}</span>
                     </li>

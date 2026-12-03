@@ -1,4 +1,4 @@
-import { ArrowRight, Check, ChevronRight, CircleAlert, Copy, Folder, FolderOpen, Hash, House, RefreshCw } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Folder, FolderOpen, Hash, House, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -56,8 +56,8 @@ export default function StoragePage() {
         </Button>
       )}
     >
-      <Panel bodyClassName="p-0">
-        <div className="flex items-center gap-3 border-b border-border/70 px-3 py-2.5 sm:px-4">
+      <Panel bodyClassName="p-0 overflow-hidden">
+        <div className="flex items-center gap-3 border-b border-border/70 px-4 py-2.5 sm:px-5">
           <nav aria-label="当前位置" className="min-w-0 flex-1 overflow-x-auto">
             <ol className="flex items-center gap-0.5 whitespace-nowrap text-sm">
               <li>
@@ -104,21 +104,21 @@ export default function StoragePage() {
             >
               <Hash className="size-3.5" />
               <span className="font-mono tabular-nums">{current}</span>
-              {copied === current ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+              {copied === current ? <Check className="size-3.5 text-success-ink" /> : <Copy className="size-3.5" />}
             </button>
           ) : null}
         </div>
 
         {error ? (
           <div role="alert" className="flex flex-col items-center px-6 py-14 text-center">
-            <span className="grid size-11 place-items-center rounded-full bg-destructive/10 text-destructive">
+            <span className="grid size-11 place-items-center rounded-full bg-destructive/10 text-destructive-ink">
               <CircleAlert className="size-5" />
             </span>
             <p className="mt-4 text-sm font-medium">无法读取这个目录</p>
             <p className="mt-1 max-w-sm text-xs leading-5 text-muted-foreground">{error}</p>
             <div className="mt-5 flex flex-wrap justify-center gap-2">
               <Button variant="outline" onClick={dir.reload}><RefreshCw />重新查询</Button>
-              <Button asChild variant="ghost" className="text-primary">
+              <Button asChild variant="ghost" className="text-primary-ink">
                 <Link to="/config?tab=connections">检查 115 连接<ArrowRight /></Link>
               </Button>
             </div>
@@ -135,32 +135,38 @@ export default function StoragePage() {
             className="m-4 border-none py-12"
           />
         ) : (
-          <ul className={cn('p-1.5 transition-opacity sm:p-2', busy && 'opacity-60')}>
+          <ul className={cn('divide-y divide-border/60 transition-opacity', busy && 'opacity-60')}>
             {items.map((item) => (
-              <li key={item.id} className="group flex items-center gap-1 rounded-lg transition-colors hover:bg-muted/70">
+              <li key={item.id} className="group flex items-center gap-1 px-2 py-1 transition-colors hover:bg-muted/60 sm:px-3">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => dir.open(item.id, [...path, { id: item.id, name: item.name }])}
-                  className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 text-left"
+                  className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg px-2 text-left"
                 >
-                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary-ink">
                     <Folder className="size-4" />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-sm font-medium">{item.name}</span>
-                  <span className="hidden font-mono text-[11px] tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 sm:inline">
-                    {item.id}
-                  </span>
-                  <ChevronRight className="size-4 shrink-0 text-muted-foreground/50" />
                 </button>
                 <button
                   type="button"
-                  aria-label={`复制「${item.name}」的目录编号`}
-                  title="复制目录编号"
+                  aria-label={`复制「${item.name}」的目录编号 ${item.id}`}
+                  title={`复制目录编号 ${item.id}`}
                   onClick={() => copy(item.id)}
-                  className="mr-1 grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:bg-card hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition hover:bg-card hover:text-foreground focus-visible:opacity-100 sm:h-8 sm:opacity-0 sm:group-hover:opacity-100"
                 >
-                  {copied === item.id ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
+                  <span className="hidden font-mono text-[11px] tabular-nums sm:inline">{item.id}</span>
+                  {copied === item.id ? <Check className="size-3.5 text-success-ink" /> : <Copy className="size-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`打开「${item.name}」`}
+                  onClick={() => dir.open(item.id, [...path, { id: item.id, name: item.name }])}
+                  className="grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground/70 transition-colors group-hover:text-foreground sm:size-8"
+                >
+                  <ChevronRight className="size-4" />
                 </button>
               </li>
             ))}
@@ -174,32 +180,37 @@ export default function StoragePage() {
         ) : null}
       </Panel>
 
-      <div className="mt-4 px-1">
+      <div className="mt-4 overflow-hidden rounded-xl border border-border bg-card/60">
         <button
           type="button"
           onClick={() => setShowAdvanced((v) => !v)}
           aria-expanded={showAdvanced}
-          className="inline-flex min-h-9 items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground sm:min-h-8"
+          className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-muted/40"
         >
-          <Hash className="size-3.5" />{showAdvanced ? '收起按编号定位' : '知道目录编号？直接定位'}
+          <span className="flex items-center gap-2">
+            <Hash className="size-4 text-muted-foreground" />知道目录编号？直接定位
+          </span>
+          <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', showAdvanced && 'rotate-180')} />
         </button>
         {showAdvanced ? (
-          <form className="mt-2 flex max-w-md gap-2" onSubmit={(e) => { e.preventDefault(); jump(); }}>
-            <Input
-              aria-label="目录编号"
-              inputMode="numeric"
-              value={manualCid}
-              onChange={(e) => setManualCid(e.target.value)}
-              className="bg-card font-mono"
-              placeholder="输入目录编号"
-            />
-            <Button type="submit" variant="outline" className="bg-card" disabled={busy || !manualCid.trim()}>定位</Button>
-          </form>
+          <div className="space-y-2.5 border-t border-border/70 px-4 py-3">
+            <form className="flex max-w-md gap-2" onSubmit={(e) => { e.preventDefault(); jump(); }}>
+              <Input
+                aria-label="目录编号"
+                inputMode="numeric"
+                value={manualCid}
+                onChange={(e) => setManualCid(e.target.value)}
+                className="bg-card font-mono"
+                placeholder="输入目录编号"
+              />
+              <Button type="submit" variant="outline" className="bg-card" disabled={busy || !manualCid.trim()}>定位</Button>
+            </form>
+            <p className="text-xs leading-5 text-muted-foreground">
+              一般使用不需要关心目录编号，只在对接外部工具时才用得到。保存目录在
+              <Link to="/config" className="mx-0.5 font-medium text-primary-ink hover:underline">设置</Link>中修改。
+            </p>
+          </div>
         ) : null}
-        <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
-          一般使用不需要关心目录编号，只在对接外部工具时才用得到。保存目录在
-          <Link to="/config" className="mx-0.5 font-medium text-primary hover:underline">设置</Link>中修改。
-        </p>
       </div>
     </Page>
   );

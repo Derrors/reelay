@@ -54,6 +54,7 @@ interface PasswordInputProps {
   visible: boolean;
   onToggle: () => void;
   autoComplete: string;
+  placeholder?: string;
   autoFocus?: boolean;
   invalid?: boolean;
   describedBy?: string;
@@ -61,7 +62,7 @@ interface PasswordInputProps {
 }
 
 /** 带锁图标与「显示 / 隐藏」按钮的密码框。 */
-function PasswordInput({ id, value, onChange, visible, onToggle, autoComplete, autoFocus, invalid, describedBy, inputRef }: PasswordInputProps) {
+function PasswordInput({ id, value, onChange, visible, onToggle, autoComplete, placeholder, autoFocus, invalid, describedBy, inputRef }: PasswordInputProps) {
   return (
     <div className="relative mt-1.5">
       <Lock className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -70,6 +71,7 @@ function PasswordInput({ id, value, onChange, visible, onToggle, autoComplete, a
         id={id}
         type={visible ? 'text' : 'password'}
         autoComplete={autoComplete}
+        placeholder={placeholder}
         autoFocus={autoFocus}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -91,7 +93,7 @@ function PasswordInput({ id, value, onChange, visible, onToggle, autoComplete, a
 
 function FormError({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <p id={id} role="alert" className="mt-2 flex items-start gap-1.5 text-xs leading-5 text-destructive">
+    <p id={id} role="alert" className="mt-2 flex items-start gap-1.5 text-xs leading-5 text-destructive-ink">
       <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
       <span>{children}</span>
     </p>
@@ -99,6 +101,7 @@ function FormError({ id, children }: { id: string; children: ReactNode }) {
 }
 
 const SECRETS_FILE = <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">data/secrets.json</code>;
+const PASSWORD_KEY = <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">web_password</code>;
 
 /** 服务端拒绝这次访问：说明原因，不进入控制台。 */
 export function AccessDenied({ message }: { message: string }) {
@@ -157,13 +160,13 @@ export function SetupGate({ blocked, onDone, onExisting }: SetupGateProps) {
         <label htmlFor="setup-password" className="text-[13px] font-medium">登录密码</label>
         <PasswordInput
           id="setup-password" value={password} onChange={setPassword} visible={visible}
-          onToggle={() => setVisible((v) => !v)} autoComplete="new-password" autoFocus describedBy="setup-hint"
+          onToggle={() => setVisible((v) => !v)} autoComplete="new-password" placeholder="输入登录密码" autoFocus describedBy="setup-hint"
         />
         <p id="setup-hint" className="mt-1.5 text-xs text-muted-foreground">至少 {MIN_PASSWORD_LENGTH} 个字符</p>
         <label htmlFor="setup-confirm" className="mt-4 block text-[13px] font-medium">再输入一次</label>
         <PasswordInput
           id="setup-confirm" value={confirm} onChange={setConfirm} visible={visible}
-          onToggle={() => setVisible((v) => !v)} autoComplete="new-password"
+          onToggle={() => setVisible((v) => !v)} autoComplete="new-password" placeholder="再次输入登录密码"
           invalid={Boolean(error)} describedBy={error ? 'setup-error' : undefined}
         />
         {error ? <FormError id="setup-error">{error}</FormError> : null}
@@ -174,7 +177,7 @@ export function SetupGate({ blocked, onDone, onExisting }: SetupGateProps) {
       </form>
 
       <p className="mt-5 text-center text-xs leading-5 text-muted-foreground">
-        之后从任何设备打开控制台都要输入这个密码，可以在「设置 → 运行与安全」修改；忘记时删掉 {SECRETS_FILE} 里的 web_password，再打开管理台重新设置
+        可在「设置 → 运行与安全」修改；忘记时删除 {SECRETS_FILE} 中的 {PASSWORD_KEY} 并刷新重设。
       </p>
     </GateShell>
   );
@@ -233,7 +236,7 @@ export default function LoginGate({ onOk }: { onOk: () => void }) {
         <label htmlFor="login-password" className="text-[13px] font-medium">访问密码</label>
         <PasswordInput
           id="login-password" value={password} onChange={setPassword} visible={visible}
-          onToggle={() => setVisible((v) => !v)} autoComplete="current-password" autoFocus inputRef={input}
+          onToggle={() => setVisible((v) => !v)} autoComplete="current-password" placeholder="输入访问密码" autoFocus inputRef={input}
           invalid={Boolean(error)} describedBy={error ? 'login-error' : undefined}
         />
         {error ? (
@@ -246,7 +249,7 @@ export default function LoginGate({ onOk }: { onOk: () => void }) {
       </form>
 
       <p className="mt-5 text-center text-xs leading-5 text-muted-foreground">
-        密码可以在「设置 → 运行与安全」修改；忘记时删掉 {SECRETS_FILE} 里的 web_password，再打开管理台重新设置
+        可在「设置 → 运行与安全」修改；忘记时删除 {SECRETS_FILE} 中的 {PASSWORD_KEY} 并刷新重设。
       </p>
     </GateShell>
   );

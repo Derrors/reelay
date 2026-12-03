@@ -103,7 +103,7 @@ function GroupSheet({ group, onClose }: { group: ITitleGroup | null; onClose: ()
                   ) : null}
                   <div className="flex flex-wrap gap-1.5">
                     {eps.map((ep) => (
-                      <span key={ep} className="min-w-9 rounded-md bg-primary/10 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-primary">
+                      <span key={ep} className="min-w-9 rounded-md bg-primary/10 px-1.5 py-0.5 text-center text-xs font-medium tabular-nums text-primary-ink">
                         {String(ep).padStart(2, '0')}
                       </span>
                     ))}
@@ -174,7 +174,7 @@ export default function LibraryPage() {
             <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索片名" className="pl-9" />
           </div>
           <Select value={sort} onValueChange={(v) => setSort(v as Sort)} options={SORTS} aria-label="排序" className="w-28 shrink-0" />
-          <Segmented label="显示方式" size="md" value={view} onChange={switchView} options={VIEWS} className="hidden shrink-0 sm:inline-flex" />
+          <Segmented label="显示方式" size="md" value={view} onChange={switchView} options={VIEWS} className="shrink-0" />
         </div>
       </div>
 
@@ -182,7 +182,7 @@ export default function LibraryPage() {
         library.error ? (
           <ErrorState title="读取媒体库失败" error={library.error} onRetry={library.reload} retrying={library.loading} />
         ) : (
-          <div className="grid grid-cols-3 gap-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
             {Array.from({ length: 12 }, (_, i) => <Skeleton key={i} className="aspect-[2/3] rounded-lg" />)}
           </div>
         )
@@ -193,7 +193,7 @@ export default function LibraryPage() {
           description={submitted || type ? '换个关键词或类型试试。' : '资源转存并整理完成后，会按片名汇总到这里。'}
         />
       ) : view === 'grid' ? (
-        <div className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-x-4 md:grid-cols-5 lg:grid-cols-6">
+        <div className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-x-4 md:grid-cols-5 lg:grid-cols-6">
           {groups.map((g) => (
             <PosterCard key={groupKey(g)} title={g.title} subtitle={summary(g)} posterPath={g.poster_path} mediaType={g.media_type}
               rating={g.rating} overview={g.overview} onOpen={() => setOpen(g)}

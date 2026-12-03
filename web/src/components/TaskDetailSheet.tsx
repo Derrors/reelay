@@ -1,4 +1,4 @@
-import { AlertTriangle, BellPlus, Check, EyeOff, FolderTree, RefreshCw, RotateCcw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { AlertTriangle, BellPlus, Check, CircleAlert, EyeOff, FolderTree, RefreshCw, RotateCcw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { inboxApi, type ISaveDirs } from '@/api/inbox';
@@ -17,23 +17,23 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { useAsync } from '@/hooks/useAsync';
+import { refreshDashboard } from '@/hooks/useDashboard';
+import { confirmDialog } from '@/lib/confirm';
 import { CONFLICT_DONE, confirmAbandon, type ConflictChoice } from '@/lib/conflict';
 import { fullTime, relativeTime } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, MEDIA_TYPE_LABELS } from '@/lib/status';
 import { announceSubscription } from '@/lib/subscriptions';
-import { ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, type PostedAction } from '@/lib/taskActions';
+import {
+  ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, buildParsedPatch, isParsedDirty, type PostedAction,
+} from '@/lib/taskActions';
 import type { IOrganizeConflict, IParsedResource, ITaskDetail, ITransferPartial, TaskActionName } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
 const MEDIA_TYPES = Object.entries(MEDIA_TYPE_LABELS).map(([value, label]) => ({ value, label }));
 
-function parseEpisodes(text: string): number[] {
-  return [...new Set(text.split(/[,，\s]+/).map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0))];
-}
-
 function Section({ title, icon: Icon, children }: { title: string; icon?: typeof FolderTree; children: React.ReactNode }) {
   return (
-    <section className="space-y-2.5">
+    <section className="space-y-3">
       <h3 className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
         {Icon ? <Icon className="size-3.5 text-muted-foreground" /> : null}{title}
       </h3>
@@ -66,13 +66,18 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const [targetDir, setTargetDir] = useState('');
   const [busy, setBusy] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  const [actionError, setActionError] = useState('');
   // 换了任务或保存了修改：表单回到这份详情（渲染时同步，而不是在 effect 里再设一次）
   if (detail !== shown) {
+    const switchedTask = detail?.task_id !== shown?.task_id;
     setShown(detail);
     setDraft(detail?.context.parsed ?? {});
     setEpisodesText((detail?.context.parsed?.episodes ?? []).join(', '));
-    setTargetDir('');  // 空值 = 审批时按自动分类、重新整理时保持当前目录
-    setChoosing(false);
+    if (switchedTask) {
+      setTargetDir('');  // 空值 = 审批时按自动分类、重新整理时保持当前目录；同任务保存后保留已选目录
+      setChoosing(false);
+      setActionError('');
+    }
   }
 
   const can = (action: TaskActionName) => allows(detail?.actions, action);
@@ -84,20 +89,56 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   );
   const dirs = saveDirs ?? fetchedDirs.data ?? null;
 
+  const parsed = detail?.context.parsed;
+  const isMovie = draft.media_type === 'movie';
+  const patchPayload = () => buildParsedPatch(draft, episodesText);
+  const dirty = can('correct') && isParsedDirty(draft, episodesText, parsed);
+
+  const updateDraft = (patch: Partial<IParsedResource>) => {
+    setActionError('');
+    setDraft((prev) => ({ ...prev, ...patch }));
+  };
+
   const finish = (message: string) => {
     toast.success(message);
+    void refreshDashboard();
     onChanged?.();
     onClose();
   };
 
-  const run = async (action: PostedAction, conflict?: ConflictChoice) => {
+  const requestClose = () => {
+    if (busy) return;
+    if (!dirty) { onClose(); return; }
+    void confirmDialog({
+      title: '放弃未保存的识别修改？',
+      description: '你修改了识别结果但尚未保存，关闭后这些更改将丢失。',
+      confirmText: '放弃并关闭',
+      cancelText: '继续编辑',
+      destructive: true,
+    }).then((ok) => { if (ok) onClose(); });
+  };
+
+  const run = async (action: PostedAction, conflictChoice?: ConflictChoice) => {
     if (!detail) return;
     setBusy(true);
+    setActionError('');
+    let savedFirst = false;
     try {
-      await taskApi.act(detail.task_id, ACTION_ENDPOINT[action], actionBody(action, { dir: targetDir, conflict }));
-      finish(conflict ? CONFLICT_DONE[conflict] : ACTION_DONE[action]);
+      // 有未保存的识别修改时，批准转存、重新整理或处理冲突前先保存，避免静默丢弃修改
+      if (dirty && can('correct') && (action === 'approve' || action === 'reorganize' || action === 'resolve_conflict')) {
+        const next = await taskApi.correct(detail.task_id, patchPayload());
+        loaded.mutate(() => next);
+        savedFirst = true;
+        void refreshDashboard();
+        onChanged?.();
+      }
+      await taskApi.act(detail.task_id, ACTION_ENDPOINT[action], actionBody(action, { dir: targetDir, conflict: conflictChoice }));
+      finish(conflictChoice ? CONFLICT_DONE[conflictChoice] : ACTION_DONE[action]);
     } catch (err) {
-      toast.error(errorMessage(err, '操作失败'));
+      const base = errorMessage(err, '操作失败');
+      const msg = savedFirst ? `识别修改已保存，但操作失败：${base}` : base;
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -106,13 +147,17 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const subscribe = async () => {
     if (!detail) return;
     setBusy(true);
+    setActionError('');
     try {
       const { subscription, pending } = await subscriptionApi.addFromTask(detail.task_id);
       announceSubscription(subscription, pending, () => onChanged?.());
+      void refreshDashboard();
       onChanged?.();
       loaded.reload();
     } catch (err) {
-      toast.error(errorMessage(err, '订阅失败'));
+      const msg = errorMessage(err, '订阅失败');
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
@@ -121,24 +166,22 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const saveParsed = async () => {
     if (!detail) return;
     setBusy(true);
+    setActionError('');
     try {
-      const next = await taskApi.correct(detail.task_id, {
-        title: draft.title, media_type: draft.media_type,
-        year: draft.year ? Number(draft.year) : null,
-        season: draft.season == null ? null : Number(draft.season),
-        episodes: parseEpisodes(episodesText), resolution: draft.resolution, reason: draft.reason,
-      });
+      const next = await taskApi.correct(detail.task_id, patchPayload());
       loaded.mutate(() => next);
       toast.success('识别信息已保存');
+      void refreshDashboard();
       onChanged?.();
     } catch (err) {
-      toast.error(errorMessage(err, '保存失败'));
+      const msg = errorMessage(err, '保存失败');
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const parsed = detail?.context.parsed;
   const backdrop = parsed?.raw_fields?.backdrop_path as string | undefined;
   const meta = (detail?.context.meta ?? {}) as TaskMeta;
   const plan = meta.organize?.plan ?? [];
@@ -147,33 +190,72 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   const conflict = can('resolve_conflict') ? meta.organize?.pending_conflict : undefined;
   const reorganize = () => (conflict ? setChoosing(true) : void run('reorganize'));
 
+  // 底部按钮明确主次：每个状态只突出一个主推荐操作
+  const primaryAction = can('approve') ? 'approve'
+    : (conflict || can('reorganize')) ? 'reorganize'
+    : can('accept_partial') ? 'accept_partial'
+    : can('reconcile') ? 'reconcile'
+    : can('retry') ? 'retry'
+    : dirty && can('correct') ? 'correct' : null;
+  const dangerBtn = 'border-destructive/30 text-destructive-ink not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink';
+
   const footer = detail && detail.actions.length ? (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap gap-2">
-        {can('correct') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void saveParsed()}>保存修改</Button> : null}
-        {can('reparse') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reparse')}><RotateCcw />重新识别</Button> : null}
-        {can('retry') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('retry')}><RefreshCw />重试</Button> : null}
-        {can('reconcile') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reconcile')}><ShieldCheck />核验转存</Button> : null}
-        {can('accept_partial') ? (
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('accept_partial')}>
-            <Check />按已到的{partial ? ` ${partial.landed} 个` : '文件'}继续
-          </Button>
-        ) : null}
-        {can('abandon') ? (
-          <Button variant="outline" size="sm" disabled={busy} className="text-destructive"
-            onClick={() => void confirmAbandon(parsed?.title, partial).then((ok) => { if (ok) void run('abandon'); })}>
-            <Trash2 />放弃并删除
-          </Button>
-        ) : null}
-        {can('reorganize') || conflict ? (
-          <Button variant="outline" size="sm" disabled={busy} onClick={reorganize}><FolderTree />重新整理</Button>
-        ) : null}
-        {can('subscribe') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void subscribe()}><BellPlus />追这部剧</Button> : null}
-      </div>
-      <div className="flex gap-2">
-        {can('dismiss') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('dismiss')} className="text-destructive"><EyeOff />忽略</Button> : null}
-        {can('reject') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reject')} className="text-destructive"><X />忽略</Button> : null}
-        {can('approve') ? <Button size="sm" disabled={busy} onClick={() => void run('approve')}><Check />确认转存</Button> : null}
+    <div className="space-y-2.5">
+      {actionError ? (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs leading-5 text-destructive-ink">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{actionError}</span>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-2">
+          {can('correct') ? (
+            <Button variant={primaryAction === 'correct' ? 'default' : 'outline'} size="sm" disabled={busy || !dirty} onClick={() => void saveParsed()}>
+              保存修改{dirty ? ' *' : ''}
+            </Button>
+          ) : null}
+          {can('reparse') ? (
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reparse')} title="清空识别结果并重新解析原始消息">
+              <RotateCcw />重新识别
+            </Button>
+          ) : null}
+          {can('retry') ? (
+            <Button variant={primaryAction === 'retry' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => void run('retry')} title="从上次失败的步骤继续执行">
+              <RefreshCw />重试
+            </Button>
+          ) : null}
+          {can('reconcile') ? (
+            <Button variant={primaryAction === 'reconcile' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => void run('reconcile')}>
+              <ShieldCheck />核验转存
+            </Button>
+          ) : null}
+          {can('accept_partial') ? (
+            <Button variant={primaryAction === 'accept_partial' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={() => void run('accept_partial')}>
+              <Check />按已到的{partial ? ` ${partial.landed} 个` : '文件'}继续
+            </Button>
+          ) : null}
+          {can('abandon') ? (
+            <Button variant="outline" size="sm" disabled={busy} className={dangerBtn}
+              onClick={() => void confirmAbandon(parsed?.title, partial).then((ok) => { if (ok) void run('abandon'); })}>
+              <Trash2 />放弃并删除
+            </Button>
+          ) : null}
+          {can('reorganize') || conflict ? (
+            <Button variant={primaryAction === 'reorganize' ? 'default' : 'outline'} size="sm" disabled={busy} onClick={reorganize}>
+              <FolderTree />{conflict ? (dirty ? '保存并处理冲突' : '处理冲突') : dirty ? '保存并整理' : '重新整理'}
+            </Button>
+          ) : null}
+          {can('subscribe') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void subscribe()}><BellPlus />追这部剧</Button> : null}
+        </div>
+        <div className="flex gap-2">
+          {can('dismiss') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('dismiss')} className={dangerBtn}><EyeOff />忽略</Button> : null}
+          {can('reject') ? <Button variant="outline" size="sm" disabled={busy} onClick={() => void run('reject')} className={dangerBtn}><X />忽略</Button> : null}
+          {can('approve') ? (
+            <Button size="sm" disabled={busy} onClick={() => void run('approve')}>
+              <Check />{dirty ? '保存并转存' : '确认转存'}
+            </Button>
+          ) : null}
+        </div>
       </div>
     </div>
   ) : null;
@@ -183,7 +265,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
   return (
     <Sheet
       open={taskId !== null}
-      onOpenChange={(open) => { if (!open) onClose(); }}
+      onOpenChange={(open) => { if (!open) requestClose(); }}
       title={detail ? (parsed?.title || '尚未识别片名') : '任务详情'}
       description={detail ? `${detail.context.raw.source} · ${relativeTime(detail.created_at)}` : undefined}
       footer={footer}
@@ -196,11 +278,11 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           <div className="space-y-3"><Skeleton className="h-32 w-full" /><Skeleton className="h-48 w-full" /></div>
         )
       ) : (
-        <div className="space-y-6">
-          <div className={cn('flex gap-4', backdrop && 'pt-24')}>
+        <div className="space-y-5">
+          <div className={cn('flex gap-4', backdrop ? 'items-end pt-24' : 'items-start')}>
             <MediaCover title={parsed?.title} posterPath={parsed?.raw_fields?.poster_path as string | undefined}
-              mediaType={parsed?.media_type} className="relative w-20 shrink-0 shadow-raised" quality="w185" />
-            <div className="relative min-w-0 space-y-2 self-end">
+              mediaType={parsed?.media_type} className="relative w-16 shrink-0 shadow-raised sm:w-[72px]" quality="w185" />
+            <div className="relative min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge state={detail.state} />
                 {parsed?.year ? <span className="text-sm text-muted-foreground">{parsed.year}</span> : null}
@@ -222,13 +304,18 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           </div>
 
           {detail.error || organizeError || detail.explanation ? (
-            <div className="flex gap-2.5 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm text-destructive">
+            <div className={cn(
+              'flex gap-2.5 rounded-lg border p-3 text-sm',
+              detail.state === 'need_manual'
+                ? 'border-warning/30 bg-warning/10 text-warning-ink'
+                : 'border-destructive/30 bg-destructive/8 text-destructive-ink',
+            )}>
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div className="min-w-0 space-y-1">
                 <p className="break-words">{detail.explanation?.text ?? (organizeError || detail.error)}</p>
                 {detail.explanation ? <p className="font-medium">建议：{detail.explanation.label}</p> : null}
                 {detail.explanation && (organizeError || detail.error) ? (
-                  <p className="break-words text-xs text-destructive/80">原始错误：{organizeError || detail.error}</p>
+                  <p className="break-words text-xs opacity-80">原始错误：{organizeError || detail.error}</p>
                 ) : null}
               </div>
             </div>
@@ -237,7 +324,7 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           {conflict ? (
             <Section title="库里已有同一份资源">
               <OrganizeConflict conflict={conflict} />
-              <p className="text-xs leading-5 text-muted-foreground">点下方「重新整理」选择保留哪一份。</p>
+              <p className="text-xs leading-5 text-muted-foreground">点下方「处理冲突」选择保留哪一份。</p>
               <ConflictDialog conflict={conflict} open={choosing} onOpenChange={setChoosing} canReplan={can('reorganize')}
                 onChoose={(choice) => void (choice ? run('resolve_conflict', choice) : run('reorganize'))} />
             </Section>
@@ -260,19 +347,34 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           {can('correct') ? (
             <Section title="识别结果（可修改）">
               <div className="grid grid-cols-2 gap-3">
-                <Field label="片名" className="col-span-2"><Input value={String(draft.title ?? '')} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></Field>
+                <Field label="片名" className="col-span-2"><Input value={String(draft.title ?? '')} onChange={(e) => updateDraft({ title: e.target.value })} /></Field>
                 <Field label="类型">
-                  <Select value={String(draft.media_type ?? '')} onValueChange={(v) => setDraft({ ...draft, media_type: v || null })}
+                  <Select value={String(draft.media_type ?? '')} onValueChange={(v) => updateDraft({ media_type: v || null })}
                     placeholder="未识别" options={MEDIA_TYPES} />
                 </Field>
-                <Field label="年份"><Input inputMode="numeric" value={String(draft.year ?? '')} onChange={(e) => setDraft({ ...draft, year: Number(e.target.value) || null })} /></Field>
-                <Field label="季"><Input inputMode="numeric" value={String(draft.season ?? '')} onChange={(e) => {
-                  const value = e.target.value.trim(); // 第 0 季是特别篇；非数字不接受，避免保存时悄悄清空季号
-                  if (value === '' || /^\d+$/.test(value)) setDraft({ ...draft, season: value === '' ? null : Number(value) });
-                }} /></Field>
-                <Field label="清晰度"><Input value={String(draft.resolution ?? '')} onChange={(e) => setDraft({ ...draft, resolution: e.target.value })} /></Field>
-                <Field label="集号（逗号分隔）" className="col-span-2"><Input value={episodesText} onChange={(e) => setEpisodesText(e.target.value)} /></Field>
-                <Field label="判断理由" className="col-span-2"><Textarea value={String(draft.reason ?? '')} onChange={(e) => setDraft({ ...draft, reason: e.target.value })} className="min-h-16" /></Field>
+                <Field label="年份"><Input inputMode="numeric" value={String(draft.year ?? '')} onChange={(e) => updateDraft({ year: Number(e.target.value) || null })} /></Field>
+                {!isMovie ? (
+                  <Field label="季"><Input inputMode="numeric" value={String(draft.season ?? '')} onChange={(e) => {
+                    const value = e.target.value.trim(); // 第 0 季是特别篇；非数字不接受，避免保存时悄悄清空季号
+                    if (value === '' || /^\d+$/.test(value)) updateDraft({ season: value === '' ? null : Number(value) });
+                  }} /></Field>
+                ) : null}
+                <Field label="清晰度" className={isMovie ? 'col-span-2' : undefined}>
+                  <Input value={String(draft.resolution ?? '')} onChange={(e) => updateDraft({ resolution: e.target.value })} />
+                </Field>
+                {!isMovie ? (
+                  <Field label="集号（逗号分隔）" className="col-span-2">
+                    <Input value={episodesText} onChange={(e) => { setActionError(''); setEpisodesText(e.target.value); }} />
+                  </Field>
+                ) : null}
+                <Field label="判断理由" className="col-span-2">
+                  <Textarea
+                    value={String(draft.reason ?? '')}
+                    onChange={(e) => updateDraft({ reason: e.target.value })}
+                    placeholder="可选：补充说明或判断依据"
+                    className="min-h-10 resize-y"
+                  />
+                </Field>
               </div>
             </Section>
           ) : parsed?.reason ? (

@@ -1,5 +1,6 @@
 import { CheckCheck, Inbox, Search, Sparkles, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useLiveReload } from '@/hooks/useLiveReload';
 import { toast } from 'sonner';
 import { inboxApi } from '@/api/inbox';
@@ -15,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
+import { refreshDashboard } from '@/hooks/useDashboard';
 import { CONFLICT_DONE, type ConflictChoice } from '@/lib/conflict';
 import type { ChangeScope } from '@/lib/realtime';
 import { announceSubscription } from '@/lib/subscriptions';
@@ -39,7 +41,9 @@ const fetchInbox = (): Promise<InboxData> => Promise.all([inboxApi.list('pending
 const LIVE_SCOPES: ChangeScope[] = ['counts', 'tasks'];
 
 export default function InboxPage() {
-  const [tab, setTab] = useState<InboxTab>('pending_approval');
+  const [params, setParams] = useSearchParams();
+  const tab: InboxTab = params.get('tab') === 'need_manual' ? 'need_manual' : 'pending_approval';
+  const setTab = (next: InboxTab) => setParams(next === 'pending_approval' ? {} : { tab: next }, { replace: true });
   const inbox = useAsync(fetchInbox, [], '读取待审批列表失败');
   const { reload, mutate } = inbox;
   const [query, setQuery] = useState('');
@@ -53,6 +57,15 @@ export default function InboxPage() {
 
   const data = inbox.data;
   const pending = useMemo(() => data?.pending_approval.items ?? [], [data]);
+  // 从侧栏/Dock/统计页进入 /inbox 时若未指定 tab、待确认为空而待人工有任务，自动落到待人工页签
+  const autoChecked = useRef(false);
+  useEffect(() => {
+    if (!data || autoChecked.current) return;
+    autoChecked.current = true;
+    if (!params.get('tab') && data.pending_approval.items.length === 0 && data.need_manual.items.length > 0) {
+      setParams({ tab: 'need_manual' }, { replace: true });
+    }
+  }, [data, params, setParams]);
 
   // 规则理由先显示，再请求 AI 按同样的事实措辞（服务端按事实缓存；事实变化时理由也会变，再请求一次）。
   const phrased = useRef(new Set<string>());
@@ -93,6 +106,7 @@ export default function InboxPage() {
     try {
       await taskApi.act(item.task_id, ACTION_ENDPOINT[action], actionBody(action, options));
       remove([item.task_id]);
+      void refreshDashboard();
       toast.success(options.conflict ? CONFLICT_DONE[options.conflict]
         : action === 'approve' ? `已转存「${item.title ?? '资源'}」` : ACTION_DONE[action]);
     } catch (err) {
@@ -110,6 +124,7 @@ export default function InboxPage() {
       const result = await taskApi.batch(ids, action, action === 'approve' ? dir : undefined);
       const failedIds = new Set(result.failed.map((f) => f.task_id));
       remove(ids.filter((id) => !failedIds.has(id)));
+      void refreshDashboard();
       if (result.failed.length) toast.error(`${result.done} 条成功，${result.failed.length} 条失败：${result.failed[0].error}`);
       else toast.success(action === 'approve' ? `已批准 ${result.done} 条，开始转存` : `已忽略 ${result.done} 条`);
     } catch (err) {
@@ -131,6 +146,7 @@ export default function InboxPage() {
     try {
       const { subscription, pending: same } = await subscriptionApi.addFromTask(item.task_id);
       mutate((prev) => prev && markSubscribed(prev, same));
+      void refreshDashboard();
       announceSubscription(subscription, same, remove);
     } catch (err) {
       toast.error(errorMessage(err, '订阅失败'));
@@ -179,20 +195,22 @@ export default function InboxPage() {
           </label>
           <div className="ml-auto flex items-center gap-2">
             {dirs.length > 1 ? (
-              <Select value={batchDir} onValueChange={setBatchDir} placeholder="各自按分类存放" aria-label="批量保存目录"
+              <Select value={batchDir} onValueChange={setBatchDir} disabled={!chosen.size || working}
+                placeholder="各自按分类存放" aria-label="批量保存目录"
                 options={dirs.map((d) => ({ value: d, label: `改存到「${d}」` }))} className="hidden w-40 md:block" />
             ) : null}
             {pending.some((i) => i.advice) ? (
               <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void followAdvice()}
                 title="所选条目按各自的建议批准或忽略；需要你看一下的保留">
-                <Wand2 />按建议<span className="max-sm:hidden">处理</span>
+                <Wand2 /><span>按建议<span className="max-sm:hidden">处理</span></span>
               </Button>
             ) : null}
-            <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void batch('reject', [...chosen])}>
-              <X />忽略<span className="max-sm:hidden">所选</span>
+            <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void batch('reject', [...chosen])}
+              className="text-destructive-ink not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink">
+              <X /><span>忽略<span className="max-sm:hidden">所选</span></span>
             </Button>
             <Button size="sm" disabled={!chosen.size || working} onClick={() => void batch('approve', [...chosen], batchDir)}>
-              <CheckCheck />转存<span className="max-sm:hidden">所选</span>
+              <CheckCheck /><span>转存<span className="max-sm:hidden">所选</span></span>
             </Button>
           </div>
         </div>
