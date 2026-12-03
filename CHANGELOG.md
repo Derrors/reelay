@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [1.5.12] - 2026-12-03
+
+### 修复
+
+- 修复网络波动导致 Telegram 重连握手失败时，运行日志持续刷出 `Future exception was never retrieved` 异常堆栈的问题。
+- 修复监听收到短更新恰好遇上 Telegram 瞬时断线时记录未处理异常的问题，改为记录警告并在重连后自动补拉。
+
 ## [1.5.11] - 2026-12-03
 
 ### 修复
@@ -505,7 +512,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.5.11...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.5.12...HEAD
+[1.5.12]: https://github.com/Derrors/reelay/releases/tag/v1.5.12
 [1.5.11]: https://github.com/Derrors/reelay/releases/tag/v1.5.11
 [1.5.10]: https://github.com/Derrors/reelay/releases/tag/v1.5.10
 [1.5.9]: https://github.com/Derrors/reelay/releases/tag/v1.5.9
