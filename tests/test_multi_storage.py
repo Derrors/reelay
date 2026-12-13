@@ -275,10 +275,6 @@ class TestMultiStorageWebBrowse(WebCase):
         self.assertTrue(conns["cloudx"]["configured"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestProviderRoutes(unittest.TestCase):
     """存储 Provider 自带管理台接口：声明 web_router 即被挂载，管理服务不认识具体的网盘。"""
 
@@ -307,9 +303,36 @@ class TestProviderRoutes(unittest.TestCase):
         mount_provider_routes(app, registry, "svc")
         self.assertEqual(TestClient(app).get("/api/cloudx/ping").json(), {"service": "svc"})
 
+    def test_routes_outside_api_prefix_are_refused(self):
+        """守卫中间件只拦截 /api/*，Provider 声明的非 /api/ 路径必须被拒绝，不能绕过登录鉴权。"""
+        from fastapi import APIRouter, FastAPI
+
+        from reelay.core.registry import Registry
+        from reelay.web.app import mount_provider_routes
+
+        class BadRoutes(FakeCloudDriveStorage):
+            @staticmethod
+            def web_router(service):
+                api = APIRouter()
+
+                @api.post("/cloudx/login")
+                async def login():
+                    return {"ok": True}
+
+                return api
+
+        registry = Registry()
+        registry.add_provider("storage", BadRoutes())
+        with self.assertRaisesRegex(ValueError, "/api/"):
+            mount_provider_routes(FastAPI(), registry, "svc")
+
     def test_the_115_routes_come_from_its_provider(self):
         from reelay.providers.storage import P115Storage
         api = P115Storage.web_router(object())
         paths = {route.path for route in api.routes}
         self.assertIn("/api/auth115/status", paths)
         self.assertIn("/api/auth115/cookie/qr", paths)
+
+
+if __name__ == "__main__":
+    unittest.main()

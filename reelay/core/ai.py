@@ -227,8 +227,20 @@ _CODE_RE = re.compile(r"((?:访问码|password|pwd|提取码)[:：]?\s*)[0-9a-zA
 
 
 def _link_host(url: str) -> str | None:
+    """只对 http/https 或无协议的常规域名提取 host；拒绝 ed2k/magnet 等非 HTTP URI，防止载荷与哈希泄露给模型。"""
+    raw = (url or "").strip()
+    if not raw:
+        return None
     try:
-        return urlsplit(url if "://" in url else f"https://{url}").hostname
+        if "://" in raw:
+            parsed = urlsplit(raw)
+            return parsed.hostname if parsed.scheme in ("http", "https") else None
+        head = raw.split("/", 1)[0]
+        if ":" in head:
+            host_part, _, port = head.partition(":")
+            if not (port.isdigit() and "." in host_part):
+                return None
+        return urlsplit(f"https://{raw}").hostname
     except ValueError:
         return None
 

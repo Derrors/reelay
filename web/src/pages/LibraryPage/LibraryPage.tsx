@@ -1,5 +1,5 @@
 import { FolderTree, LayoutGrid, LibraryBig, List, Search } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { libraryApi, type ILibraryResp, type ITitleGroup } from '@/api/library';
 import { EmptyState } from '@/components/app/EmptyState';
@@ -16,7 +16,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { useDebounced } from '@/hooks/useDebounced';
 import { compactEpisodes, fullTime, mediaTypeLabel, relativeTime, seasonsLabel } from '@/lib/format';
-import { LIBRARY_PAGE_SIZE, mergeUnique } from '@/lib/libraryPaging';
+import { appendLibraryPage, initLibraryPages, LIBRARY_PAGE_SIZE, type LibraryPageState } from '@/lib/libraryPaging';
 import { MEDIA_TYPE_LABELS } from '@/lib/status';
 import { cn, errorMessage } from '@/lib/utils';
 
@@ -155,23 +155,41 @@ export default function LibraryPage() {
   );
   const result = library.stale ? undefined : library.data;
 
-  // 「加载更多」读到的后续页；换了第一页的结果（筛选、排序、刷新）就作废
-  const [more, setMore] = useState<{ base: ILibraryResp | undefined; groups: ITitleGroup[] }>({ base: undefined, groups: [] });
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loaded = useMemo(
-    () => mergeUnique(result?.groups ?? [], more.base === result ? more.groups : [], groupKey),
-    [result, more],
-  );
-  const total = result?.total_groups ?? 0;
+  // 「加载更多」读到的后续页；换了第一页的结果（筛选、排序、刷新）就作废并使在途旧请求失效
+  const [pagedState, setPagedState] = useState<LibraryPageState | null>(null);
+  const [loadingBase, setLoadingBase] = useState<ILibraryResp | null>(null);
+  const loadSeqRef = useRef(0);
+  useEffect(() => () => { loadSeqRef.current += 1; }, [result]);
+
+  const page = useMemo(() => {
+    if (!result) return null;
+    return pagedState?.base === result ? pagedState : initLibraryPages(result, paged);
+  }, [result, pagedState, paged]);
+  const loaded = useMemo(() => page?.groups ?? [], [page]);
+  const total = page?.total ?? 0;
+  const estimatedGb = page?.estimatedGb ?? 0;
+  const hasMore = page?.hasMore ?? false;
+  const loadingMore = result !== undefined && loadingBase === result;
+
   const loadMore = async () => {
-    setLoadingMore(true);
+    if (!result || !page || !page.hasMore || loadingMore) return;
+    const base = result;
+    const seq = ++loadSeqRef.current;
+    const offset = page.cursor;
+    setLoadingBase(base);
     try {
-      const next = await libraryApi.list({ ...params, limit: LIBRARY_PAGE_SIZE, offset: loaded.length });
-      setMore({ base: result, groups: [...(more.base === result ? more.groups : []), ...next.groups] });
+      const next = await libraryApi.list({ ...params, limit: LIBRARY_PAGE_SIZE, offset });
+      if (loadSeqRef.current !== seq) return;
+      setPagedState((prev) => appendLibraryPage(
+        prev?.base === base ? prev : initLibraryPages(base, paged),
+        next,
+        groupKey,
+      ));
     } catch (e) {
+      if (loadSeqRef.current !== seq) return;
       toast.error(errorMessage(e, '读取更多作品失败'));
     } finally {
-      setLoadingMore(false);
+      if (loadSeqRef.current === seq) setLoadingBase(null);
     }
   };
 
@@ -192,7 +210,7 @@ export default function LibraryPage() {
       actions={result ? (
         <span className="text-sm text-muted-foreground">
           <b className="font-semibold tabular-nums text-foreground">{total}</b> 部 ·
-          约 <b className="font-semibold tabular-nums text-foreground">{result.estimated_gb}</b> GB
+          约 <b className="font-semibold tabular-nums text-foreground">{estimatedGb}</b> GB
         </span>
       ) : null}
     >
@@ -255,7 +273,7 @@ export default function LibraryPage() {
         </div>
       )}
 
-      {result && loaded.length < total ? (
+      {result && hasMore ? (
         <div className="mt-6 flex flex-col items-center gap-2">
           <span className="text-xs text-muted-foreground">已显示 {loaded.length} / {total} 部</span>
           <Button variant="outline" onClick={loadMore} disabled={loadingMore}>{loadingMore ? '读取中…' : '加载更多'}</Button>

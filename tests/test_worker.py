@@ -124,6 +124,48 @@ class TestWorkerBackoffAndAuthPause(PipelineCase):
             await worker._handle(ctx.task_id, TaskState.QUEUED)
         self.assertEqual(self.store._conn.execute("SELECT state FROM tasks").fetchone()[0], "stored")
 
+    async def test_error_after_organize_sets_done_still_retries_from_stored(self):
+        """_organize 在 notify/save_task 之前已把 state 置为 DONE：收尾异常不能把已落盘转存退回 queued。"""
+        worker = self.worker("x")
+        ctx = self.queued()
+
+        async def finalize_then_fail(task):
+            task.ns("storage")["phase"] = "stored"
+            task.state = TaskState.DONE  # 模拟 _organize 已改状态，但随后的通知或落库抛了异常
+            raise RuntimeError("database is locked")
+
+        with patch.object(worker.pipeline, "execute_save", side_effect=finalize_then_fail):
+            await worker._handle(ctx.task_id, TaskState.QUEUED)
+        self.assertEqual(self.store._conn.execute("SELECT state FROM tasks").fetchone()[0], "stored")
+        self.assertEqual(self.store.get_task(ctx.task_id).ns("task")["retry_from"], "stored")
+
+    async def test_auth_failure_checks_the_tasks_own_storage_in_multi_storage_setup(self):
+        """多存储混用：默认存储为 cloudx、某任务使用 p115 时，115 鉴权失败仍能识别并按 p115 提示重登。"""
+        class CloudX:
+            name = "cloudx"
+            display_name = "CloudX"
+            relogin_hint = "在 CloudX 控制台重新授权"
+            is_auth_failure = staticmethod(lambda _err: False)
+
+        registry = Registry()
+        registry.add_provider("storage", CloudX())
+        p115 = FailingStorage("{'state': False, 'error': '请重新登录', 'errno': 99}")
+        p115.display_name, p115.relogin_hint = "115", "在管理台「设置 → 115 网盘」重新扫码登录"
+        registry.add_provider("storage", p115)
+        cfg = {"save_dirs": {"默认": "0"}, "defaults": {"save_to": "默认", "storage": "cloudx"}}
+        worker = Worker(self.pipeline(cfg=cfg, registry=registry), self.store)
+        ctx = self.queued()
+        ctx.source_rule = {"storage": "p115"}
+        ctx.ns("storage")["provider"] = "p115"
+        self.store.save_task(ctx)
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        row = self.store._conn.execute("SELECT state, retries FROM tasks").fetchone()
+        self.assertEqual((row["state"], row["retries"]), ("queued", 0))
+        self.assertIn("115 返回鉴权失败", worker.storage_paused or "")
+        self.assertEqual(self.store.active_alerts()[0]["key"], "p115_auth")
+        worker.resume_storage()
+        self.assertEqual(self.store.active_alerts(), [])
+
     async def test_deterministic_failures_are_not_auto_retried(self):
         worker = self.worker("x")
         ctx = self.queued()

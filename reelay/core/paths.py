@@ -40,11 +40,19 @@ def on_data_dir(listener: Callable[[], None]) -> None:
     _listeners.append(listener)
 
 
-def use_data_dir(data_dir: Path) -> None:
-    """入口程序按数据目录设定进程级的文件位置：密钥，以及各扩展登记过的文件。须在 discover() 之前调用。"""
+def use_data_dir(data_dir: Path | None) -> None:
+    """入口程序按数据目录设定进程级的文件位置：密钥，以及各扩展登记过的文件。须在 discover() 之前调用。
+
+    传 None 恢复为无数据目录（内存态，供测试清理与隔离）。
+    """
     global _data_dir
     from . import secret_store
-    secret_store.use(data_dir / SECRETS_NAME)
+    secret_store.use(data_dir / SECRETS_NAME if data_dir is not None else None)
     _data_dir = data_dir
     for listener in _listeners:
         listener()
+
+
+def reset_data_dir() -> None:
+    """清除进程级数据目录设置，恢复为无目录的内存态（主要给测试清理用）。"""
+    use_data_dir(None)

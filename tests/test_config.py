@@ -88,6 +88,26 @@ class TestPluginSettings(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "naming.movie"):
             normalize_config({"plugins": {"organizer": {"naming": {"movie": "{{ title.__class__ }}{{ fileExt }}"}}}})
 
+    def test_builtin_settings_does_not_import_plugins_without_settings_module(self):
+        """读配置调用 builtin_settings 时，不能提前导入没有 settings.py 的内置插件并触发 @register。"""
+        import importlib
+        from reelay.core import registry
+        registry.builtin_settings.cache_clear()
+        imported: list[str] = []
+        real_import = importlib.import_module
+
+        def spy(name, package=None):
+            imported.append(name)
+            return real_import(name, package)
+
+        try:
+            with patch.object(registry.importlib, "import_module", side_effect=spy):
+                found = registry.builtin_settings()
+        finally:
+            registry.builtin_settings.cache_clear()
+        self.assertEqual(set(found), {"organizer"})
+        self.assertEqual(imported, ["reelay.plugins", "reelay.plugins.organizer.settings"])
+
     def test_extensions_bound_to_a_storage_reject_other_storages(self):
         class LocalStorage:
             name = "local"

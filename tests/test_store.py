@@ -596,6 +596,27 @@ class TestRetention(unittest.TestCase):
         self.store.save_task(ctx)
         self.assertEqual(self.store.delivery_counts(), {"pending": 1})
 
+    def test_transaction_rollback_after_write_task_does_not_mark_staged_in_memory(self):
+        """_write_task 之后的同事务 SQL 或提交失败回滚时，内存中的投递意图不能被误标为 staged。"""
+        ctx = message()
+        ctx.ns("deliveries")["0:notify:saved:console:0"] = {"kind": "notify", "event": "saved", "target": "console"}
+        # 通过触发器在 defer_task 的第二条 UPDATE 语句上制造失败并回滚整个事务
+        with self.store._conn:
+            self.store._conn.execute(
+                "CREATE TEMP TRIGGER fail_defer BEFORE UPDATE OF not_before ON tasks "
+                "BEGIN SELECT RAISE(ABORT, 'commit failed'); END"
+            )
+        try:
+            with self.assertRaises(sqlite3.Error):
+                self.store.defer_task(ctx, until=time.time() + 60)
+        finally:
+            with self.store._conn:
+                self.store._conn.execute("DROP TRIGGER IF EXISTS fail_defer")
+        self.assertEqual(self.store.delivery_counts(), {})
+        self.assertFalse(ctx.ns("deliveries")["0:notify:saved:console:0"].get("staged"))
+        self.store.save_task(ctx)
+        self.assertEqual(self.store.delivery_counts(), {"pending": 1})
+
     def test_saving_a_task_serializes_the_snapshot_once(self):
         ctx = message()
         ctx.ns("deliveries").update({str(i): {"kind": "notify", "event": "saved", "target": "console"} for i in range(5)})

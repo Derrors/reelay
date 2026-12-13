@@ -627,10 +627,13 @@ class TestParserCostControls(PipelineCase):
     def test_share_links_and_access_codes_never_reach_the_model(self):
         ctx = message(text="剧 (2026) 第3集 1080p 链接：https://115.com/s/sw1secret?password=ab12 访问码：cd34 "
                            "频道 t.me/promo 备用 115cdn.com/s/sw2secret",
-                      urls=("https://115.com/s/sw1secret?password=ab12", "https://t.me/promo"))
+                      urls=("https://115.com/s/sw1secret?password=ab12", "https://t.me/promo",
+                            "ed2k://|file|Secret.Movie.2026.1080p.mkv|12345|0123456789ABCDEF|/",
+                            "magnet:?xt=urn:btih:ABCDEF0123456789", "tg://resolve?domain=secret_chan"))
         payload = json.loads(LLMParser.messages(ctx, [])[-1]["content"])
         sent = json.dumps(payload, ensure_ascii=False)
-        for secret in ("sw1secret", "sw2secret", "ab12", "cd34"):
+        for secret in ("sw1secret", "sw2secret", "ab12", "cd34", "0123456789ABCDEF", "0123456789abcdef",
+                       "Secret.Movie", "btih", "secret_chan"):
             self.assertNotIn(secret, sent)
         self.assertIn("<链接:115.com>", payload["text"])  # 链接类型仍可区分，推广与分享不会混在一起
         self.assertEqual(payload["urls"], ["115.com", "t.me"])

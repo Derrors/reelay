@@ -61,6 +61,52 @@ class TestLogSetup(unittest.TestCase):
         logsetup.setup(to_file=False)
         self.assertEqual(logging.getLogger("telethon").level, logging.WARNING)
 
+    def test_setup_replaces_preexisting_root_handlers(self):
+        """调用 setup 前根日志器已有 handler 时，force=True 仍须接管并写入日志文件。"""
+        logging.getLogger().addHandler(logging.NullHandler())
+        logsetup.setup(to_file=True, rotate=False)
+        logging.getLogger("reelay.web").error("替换后落盘")
+        self.assertIn("替换后落盘", self.log.read_text(encoding="utf-8"))
+
+    def test_config_error_does_not_open_log_file_before_basic_config(self):
+        with patch.object(logsetup, "load_config", side_effect=OSError("disk error")):
+            with self.assertRaises(OSError):
+                logsetup.setup(to_file=True, rotate=False)
+        self.assertFalse(self.log.exists())
+
+    def test_uvicorn_error_propagates_to_log_file_without_access_noise(self):
+        """Web 进程使用 _uvicorn_log_config 时，uvicorn.error 写入 reelay.log，uvicorn.access 不刷屏。"""
+        import logging.config
+        try:
+            import uvicorn.config
+        except ImportError:
+            self.skipTest("未安装 uvicorn")
+        from reelay.web.app import _uvicorn_log_config
+
+        saved_loggers = {}
+        for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+            logger = logging.getLogger(name)
+            saved_loggers[name] = (logger.handlers[:], logger.level, logger.propagate)
+
+        def restore_uvicorn_loggers() -> None:
+            for name, (handlers, level, propagate) in saved_loggers.items():
+                logger = logging.getLogger(name)
+                for handler in logger.handlers:
+                    if handler not in handlers:
+                        handler.close()
+                logger.handlers = handlers
+                logger.setLevel(level)
+                logger.propagate = propagate
+
+        self.addCleanup(restore_uvicorn_loggers)
+        logsetup.setup(to_file=True, rotate=False)
+        logging.config.dictConfig(_uvicorn_log_config(uvicorn.config.LOGGING_CONFIG))
+        logging.getLogger("uvicorn.error").error("未捕获的 500 堆栈")
+        logging.getLogger("uvicorn.access").info("GET /api/health 200")
+        content = self.log.read_text(encoding="utf-8")
+        self.assertIn("未捕获的 500 堆栈", content)
+        self.assertNotIn("GET /api/health 200", content)
+
 
 if __name__ == "__main__":
     unittest.main()

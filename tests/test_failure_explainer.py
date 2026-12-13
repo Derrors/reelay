@@ -123,10 +123,6 @@ class TestFailureExplainer(ServiceCase):
         self.store.save_task(ctx, error="无法从文件名识别集号：a.mp4")
         self.assertEqual((await self.run_on(ctx))["source"], "rule")
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     async def test_relogin_advice_names_the_storage_and_where_to_log_in(self):
         # 重新登录去哪里点、网盘叫什么由存储 Provider 提供，不写死在插件里
         storage = self.registry.providers["storage"][self.pl.cfg["defaults"]["storage"]]
@@ -142,3 +138,30 @@ if __name__ == "__main__":
         self.assertIn("CloudX 登录已失效", record["text"])
         self.assertNotIn("115", record["text"] + record["label"])
         self.assertIn("在 CloudX 控制台重新授权", self.notices()[0])
+
+    async def test_relogin_advice_uses_the_tasks_own_storage_not_only_default(self):
+        # 多存储混用：默认存储是 cloudx，但该来源任务用的是 p115，应按 p115 识别鉴权失败并给出 115 的重登指引
+        class OtherStorage:
+            name = "cloudx"
+            display_name = "CloudX"
+            relogin_hint = "在 CloudX 控制台重新授权"
+            is_auth_failure = staticmethod(lambda _err: False)
+            library = staticmethod(lambda: None)
+
+        self.registry.add_provider("storage", OtherStorage())
+        self.configure({**self.CFG, "defaults": {"save_to": "默认", "storage": "cloudx"}})
+        ctx = tv_ctx()
+        ctx.source_rule = {"storage": "p115", "approval_mode": "manual"}
+        ctx.ns("storage")["provider"] = "p115"
+        ctx.state = TaskState.NEED_MANUAL
+        ctx.ns("task")["no_auto_retry"] = True
+        self.store.save_task(ctx)
+        self.store.set_state(ctx.task_id, TaskState.NEED_MANUAL, error="{'state': False, 'error': '请重新登录', 'errno': 99}")
+        record = await self.run_on(self.store.get_task(ctx.task_id))
+        self.assertEqual(record["action"], "relogin")
+        self.assertIn("115", record["label"])
+        self.assertIn("115 登录已失效", record["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()

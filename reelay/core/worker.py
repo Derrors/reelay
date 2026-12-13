@@ -64,8 +64,9 @@ class Worker:
         self._queue: asyncio.Queue[tuple[str, TaskState]] = asyncio.Queue()
         self._seen_inflight: set[str] = set()
         self._stop = asyncio.Event()
-        # 转存/整理暂停的原因：auth（115 凭证失效）、cooldown（115 风控冷却）；只有 _monitor 与鉴权失败会修改。
+        # 转存/整理暂停的原因：auth（网盘凭证失效）、cooldown（网盘风控冷却）；只有 _monitor 与鉴权失败会修改。
         self._paused: dict[str, str] = {}
+        self._paused_storage: dict[str, str] = {}  # kind → 触发暂停的存储名（多存储混用时恢复与探活对齐同一存储）
         self._cooldown_saved: float | None = None  # 已存进数据库的冷却结束时间；None 表示启动后还没检查过
         self._next_auth_check = 0.0
         self._dir_paths_revision: str | None = None  # 已记录目录路径的配置版本
@@ -255,31 +256,35 @@ class Worker:
             queued += 1
         return queued
 
-    def _storage(self):
-        """当前默认存储 Provider；未注册时（如精简单元测试）返回 None。"""
-        name = (self.pipeline.cfg.get("defaults") or {}).get("storage")
-        return self.pipeline.reg.providers.get("storage", {}).get(name) if name else None
+    def _storage(self, name: str | None = None):
+        """按存储名查找 Provider（为空时取默认存储）；未注册时（如精简单元测试）返回 None。"""
+        target = name or (self.pipeline.cfg.get("defaults") or {}).get("storage")
+        return self.pipeline.reg.providers.get("storage", {}).get(target) if target else None
 
-    def _storage_name(self) -> str:
+    def _storage_name(self, ctx=None) -> str:
+        if ctx is not None:
+            name = ctx.meta.get("storage", {}).get("provider") or ctx.source_rule.get("storage")
+            if name:
+                return str(name)
         return str((self.pipeline.cfg.get("defaults") or {}).get("storage") or "storage")
 
-    def _storage_label(self) -> str:
-        storage = self._storage()
+    def _storage_label(self, name: str | None = None) -> str:
+        storage = self._storage(name)
         if storage is not None and getattr(storage, "display_name", None):
             return str(storage.display_name)
-        return self._storage_name()
+        return name or self._storage_name()
 
-    def _relogin_hint(self) -> str:
+    def _relogin_hint(self, name: str | None = None) -> str:
         """凭证失效时去哪里重新登录：存储 Provider 的 ``relogin_hint``，没有时给通用说明。"""
-        storage = self._storage()
+        storage = self._storage(name)
         return str(getattr(storage, "relogin_hint", None) or "到管理台检查存储凭证并重新登录")
 
-    def _alert_key(self, kind: str) -> str:
-        storage = self._storage()
+    def _alert_key(self, kind: str, name: str | None = None) -> str:
+        storage = self._storage(name)
         attr = "auth_alert_key" if kind == "auth" else "cooldown_alert_key"
         if storage is not None and getattr(storage, attr, None):
             return str(getattr(storage, attr))
-        return f"{self._storage_name()}_{kind}"
+        return f"{name or self._storage_name()}_{kind}"
 
     def _cooldown_state_key(self) -> tuple[str, str]:
         storage = self._storage()
@@ -287,17 +292,18 @@ class Worker:
             return tuple(storage.cooldown_state_key)
         return ("kernel", f"{self._storage_name()}_cooldown")
 
-    def _is_auth_failure(self, error: str | None) -> bool:
-        storage = self._storage()
+    def _is_auth_failure(self, error: str | None, name: str | None = None) -> bool:
+        storage = self._storage(name)
         return bool(storage is not None and hasattr(storage, "is_auth_failure") and storage.is_auth_failure(error))
 
     async def check_auth(self) -> None:
         """探活存储凭证并据此暂停/恢复转存；暂停期间缩短探活间隔以便尽快恢复。"""
-        storage = self._storage()
+        target = self._paused_storage.get("auth")
+        storage = self._storage(target)
         if storage is not None and hasattr(storage, "probe_auth"):
             result = await storage.probe_auth()
             if result.get("pause_reason"):
-                self.pause_storage(result["pause_reason"])
+                self.pause_storage(result["pause_reason"], storage_name=target)
             elif result.get("resume"):
                 self.resume_storage()
             interval = 30 if self.storage_paused else AUTH_CHECK_SEC
@@ -310,19 +316,24 @@ class Worker:
             return
         self._next_auth_check = time.time() + AUTH_CHECK_SEC  # 这个存储没有凭证探活：只按间隔再检查
 
-    def pause_storage(self, reason: str, kind: str = "auth") -> None:
+    def pause_storage(self, reason: str, kind: str = "auth", *, storage_name: str | None = None) -> None:
         if kind not in self._paused:
             log.warning("暂停转存/整理：%s", reason)
         self._paused[kind] = reason
-        self.store.raise_alert(self._alert_key(kind), reason, self.pipeline.notify_targets())
+        if storage_name:
+            self._paused_storage[kind] = storage_name
+        else:
+            self._paused_storage.pop(kind, None)
+        self.store.raise_alert(self._alert_key(kind, storage_name), reason, self.pipeline.notify_targets())
 
     def resume_storage(self, kind: str = "auth") -> None:
-        label = self._storage_label()
+        name = self._paused_storage.pop(kind, None)
+        label = self._storage_label(name)
         if self._paused.pop(kind, None):
             log.info("%s，继续转存/整理", f"{label} 凭证已恢复" if kind == "auth" else f"{label} 风控冷却结束")
         text = (f"{label} 凭证已恢复，转存与整理继续执行"
                 if kind == "auth" else f"{label} 风控冷却结束，转存与整理继续执行")
-        self.store.clear_alert(self._alert_key(kind), text, self.pipeline.notify_targets())
+        self.store.clear_alert(self._alert_key(kind, name), text, self.pipeline.notify_targets())
 
     def check_cooldown(self) -> None:
         """存储风控冷却期间暂停转存与整理（请求本来也会被拒），结束后自动继续。
@@ -444,8 +455,11 @@ class Worker:
         except Exception as exc:
             log.warning("任务执行异常 %s: %s", task_id, exc)
             # 从异常发生的阶段重试：转存已核验落库后才出错的回到 stored（不重发转存），其余回到领取时的阶段。
+            # _organize 在通知或落库前已将 state 置为 DONE / NEED_MANUAL，所以同时检查 storage.phase。
             # 直接覆盖而不是 setdefault：早先某次失败留下的旧 retry_from 会让任务退回更早的阶段。
-            failed_at = TaskState.STORED if ctx.state in (TaskState.STORED, TaskState.ORGANIZING) else expected_state
+            stored = (ctx.state in (TaskState.STORED, TaskState.ORGANIZING)
+                      or ctx.meta.get("storage", {}).get("phase") == "stored")
+            failed_at = TaskState.STORED if stored else expected_state
             ctx.state = TaskState.FAILED
             ctx.ns("task")["retry_from"] = failed_at.value
             ctx.log(f"任务执行异常：{exc}")
@@ -464,10 +478,12 @@ class Worker:
         except ValueError:
             retry_from = expected_state
         error = self.store.get_task_record(task_id)["error"]
-        if retry_from in STORAGE_STATES and self._is_auth_failure(error):
+        storage_name = self._storage_name(fresh)
+        if retry_from in STORAGE_STATES and self._is_auth_failure(error, storage_name):
             # 鉴权失效不是任务本身的问题：回到原阶段等待恢复，不消耗重试次数。
-            self.pause_storage(f"{self._storage_label()} 返回鉴权失败（需要重新登录），转存与整理已暂停；"
-                               f"请{self._relogin_hint()}，恢复后自动继续")
+            self.pause_storage(f"{self._storage_label(storage_name)} 返回鉴权失败（需要重新登录），转存与整理已暂停；"
+                               f"请{self._relogin_hint(storage_name)}，恢复后自动继续",
+                               storage_name=storage_name)
             self._next_auth_check = 0.0
             self.store.set_state(task_id, retry_from, expected=TaskState.FAILED, error=error)
             return

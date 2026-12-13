@@ -33,7 +33,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from ..core import secret_store
+from ..core import secret_store, versions
 
 COOKIE = "reelay_session"
 SESSION_TTL = 7 * 24 * 3600
@@ -84,9 +84,11 @@ def _host(value: str) -> str:
 
 def _ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        return ipaddress.ip_address(value)
+        addr = ipaddress.ip_address(value)
     except ValueError:
         return None
+    # 双栈 IPv6 套接字（如 REELAY_WEB_HOST=::）收到的 IPv4 客户端是 ::ffff:127.0.0.1 形式，先解包成 IPv4
+    return getattr(addr, "ipv4_mapped", None) or addr
 
 
 def _nearby_client(request: Request) -> bool:
@@ -100,8 +102,10 @@ def _nearby_client(request: Request) -> bool:
 
 @cache
 def _default_gateways() -> frozenset[str]:
-    """本机默认路由的网关地址（仅 Linux）。容器里，宿主机本机经端口映射发来的请求来自这个地址；
-    读不到路由表（非 Linux 等）时为空，只认回环地址。"""
+    """容器里默认路由的网关地址（仅 Linux Docker）：宿主机本机经端口映射发来的请求来自这个地址。
+    非容器部署（宿主机默认网关是局域网路由器）或读不到路由表时为空，只认回环地址。"""
+    if not versions.in_docker():
+        return frozenset()
     try:
         lines = Path("/proc/net/route").read_text().splitlines()[1:]
     except OSError:
@@ -119,9 +123,8 @@ def _default_gateways() -> frozenset[str]:
 
 def _local_client(request: Request) -> bool:
     """客户端就是这台机器：回环地址，或容器的默认网关（宿主机经端口映射访问）。局域网里的其他设备不算。"""
-    host = request.client.host if request.client else ""
-    client = _ip(host)
-    return client is not None and (client.is_loopback or host in _default_gateways())
+    client = _ip(request.client.host if request.client else "")
+    return client is not None and (client.is_loopback or str(client) in _default_gateways())
 
 
 def local_access(request: Request) -> bool:

@@ -20,20 +20,22 @@ class DedupRepository:
                        content_keys: list[str] | None = None) -> bool:
         """分享和剧集一起占位，防止不同分享重复入库；崩溃后所有权保留。"""
         keys = sorted(set([key, *(content_keys or [])]))
-        with self._lock, self._conn:
-            self._conn.execute("BEGIN IMMEDIATE")
-            for resource_key in keys:
-                row = self._conn.execute(
-                    "SELECT task_id FROM resource_claims WHERE resource_key=?", (resource_key,)
-                ).fetchone()
-                if row and row["task_id"] != ctx.task_id:
-                    return False
-            self._conn.executemany(
-                "INSERT OR IGNORE INTO resource_claims VALUES (?,?,?)",
-                [(resource_key, ctx.task_id, time.time()) for resource_key in keys],
-            )
-            ctx.ns("storage")["resource_key"] = key
-            self._write_task(ctx)
+        with self._lock:
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                for resource_key in keys:
+                    row = self._conn.execute(
+                        "SELECT task_id FROM resource_claims WHERE resource_key=?", (resource_key,)
+                    ).fetchone()
+                    if row and row["task_id"] != ctx.task_id:
+                        return False
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO resource_claims VALUES (?,?,?)",
+                    [(resource_key, ctx.task_id, time.time()) for resource_key in keys],
+                )
+                ctx.ns("storage")["resource_key"] = key
+                staged = self._write_task(ctx)
+            self._mark_staged(staged)
         return True
 
     def release_resource(self, task_id: str) -> None:
@@ -48,19 +50,21 @@ class DedupRepository:
         prefix = _target_prefix(cid, provider)
         if not identity.get("share_code") or cid is None or (ctx.result or {}).get("storage_verified") is not True:
             raise ValueError("只有完整核验的转存回执可以提交去重记录")
-        with self._lock, self._conn:
-            self._write_task(ctx)
-            keys = [(DEDUP_SHARE, f"{prefix}:{identity['share_code']}")]
-            # 跨多季的合集按（季, 集）逐个记录；单季剧集的清单没有 pairs，按季与集数
-            pairs = identity.get("pairs") or [[identity["season"], ep] for ep in identity["episodes"]]
-            work = identity.get("work") or works.of(ctx.parsed, ctx.meta.get("tmdb"))
-            keys += [(DEDUP_EPISODE, f"{prefix}:{self.episode_key(work, season, ep)}")
-                     for season, ep in pairs if identity["title"]]
-            self._conn.executemany(
-                "INSERT OR IGNORE INTO dedup VALUES (?,?,?,?)",
-                [(kind, key, ctx.task_id, time.time()) for kind, key in keys],
-            )
-            self._conn.execute("DELETE FROM resource_claims WHERE task_id=?", (ctx.task_id,))
+        with self._lock:
+            with self._conn:
+                staged = self._write_task(ctx)
+                keys = [(DEDUP_SHARE, f"{prefix}:{identity['share_code']}")]
+                # 跨多季的合集按（季, 集）逐个记录；单季剧集的清单没有 pairs，按季与集数
+                pairs = identity.get("pairs") or [[identity["season"], ep] for ep in identity["episodes"]]
+                work = identity.get("work") or works.of(ctx.parsed, ctx.meta.get("tmdb"))
+                keys += [(DEDUP_EPISODE, f"{prefix}:{self.episode_key(work, season, ep)}")
+                         for season, ep in pairs if identity["title"]]
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO dedup VALUES (?,?,?,?)",
+                    [(kind, key, ctx.task_id, time.time()) for kind, key in keys],
+                )
+                self._conn.execute("DELETE FROM resource_claims WHERE task_id=?", (ctx.task_id,))
+            self._mark_staged(staged)
 
     def saved_share(self, share: str, cid: str, provider: str = "p115") -> bool:
         return self.seen(DEDUP_SHARE, f"{_target_prefix(cid, provider)}:{share}")

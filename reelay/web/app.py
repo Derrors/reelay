@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os
 import sys
@@ -80,12 +81,26 @@ def _frontend(app: FastAPI, frontend: Path) -> None:
 
 def mount_provider_routes(app: FastAPI, registry, service) -> None:
     """挂载存储 Provider 自带的管理台接口：Provider 声明 ``web_router(service) -> APIRouter | None`` 即可，
-    管理服务不必认识具体的网盘（115 的登录与扫码接口就是这样挂上的）。守卫中间件对它们同样生效。"""
-    for storage in registry.providers.get("storage", {}).values():
+    管理服务不必认识具体的网盘（115 的登录与扫码接口就是这样挂上的）。守卫中间件只拦截 /api/*，
+    因此所有自定义路由路径都必须以 /api/ 开头，防止意外绕过鉴权与同源校验。"""
+    for name, storage in registry.providers.get("storage", {}).items():
         factory = getattr(storage, "web_router", None)
         api = factory(service) if factory else None
-        if api is not None:
-            app.include_router(api)
+        if api is None:
+            continue
+        bad = [getattr(route, "path", "") for route in api.routes
+               if not getattr(route, "path", "").startswith("/api/")]
+        if bad:
+            raise ValueError(f"存储 {name} 的管理台路由必须以 /api/ 开头：{', '.join(bad)}")
+        app.include_router(api)
+
+
+def _uvicorn_log_config(base: dict) -> dict:
+    """让 uvicorn 与 uvicorn.error 向上传播到根日志器（统一写终端与 data/reelay.log，且不重复打印）；
+    uvicorn.access 仍只打到 stdout，不刷满运行日志文件。"""
+    config = copy.deepcopy(base)
+    config["loggers"]["uvicorn"] = {"handlers": [], "level": "INFO", "propagate": True}
+    return config
 
 
 def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path | None = None) -> FastAPI:
@@ -172,6 +187,7 @@ def main() -> None:
         proxy_headers=True,
         forwarded_allow_ips=os.getenv("REELAY_FORWARDED_ALLOW_IPS") or "127.0.0.1",
         reload=False,
+        log_config=_uvicorn_log_config(uvicorn.config.LOGGING_CONFIG),
         # 兜底：其他长连接（如 MCP 客户端的推送流）最多再等 5 秒，之后由 uvicorn 取消
         timeout_graceful_shutdown=5,
     ))

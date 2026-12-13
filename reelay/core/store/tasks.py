@@ -16,26 +16,33 @@ class TaskRepository:
 
     def save_task(self, ctx: PipelineContext, *, error: str | None = None) -> None:
         """插入或更新任务快照 —— 每次状态变更都调它，保证库里是最新状态。"""
-        with self._lock, self._conn:
-            self._write_task(ctx, error=error)
+        with self._lock:
+            with self._conn:
+                staged = self._write_task(ctx, error=error)
+            self._mark_staged(staged)
 
-    def _write_task(self, ctx: PipelineContext, *, error: str | None = None) -> None:
-        """事务内写入；调用方负责提交，不能在这里提前 commit。"""
+    def _write_task(self, ctx: PipelineContext, *, error: str | None = None) -> list[dict]:
+        """事务内写入；调用方负责提交，并在事务提交成功后再调用 ``_mark_staged`` 写回内存标记。"""
         # 只把还没写进 Outbox 的投递意图入库，并在快照里标记 staged：已投递的行过期被清理后，
         # 再保存同一任务（重试、改识别、重新整理）不会把旧通知和事件重新放进队列。
+        # 先在序列化副本里写入 staged，等外层事务真正 COMMIT 成功后再回写到原 ctx，
+        # 这样同事务后续 SQL 或 COMMIT 失败回滚时，不会误把未入库的投递标成已入库。
         fresh = {key: delivery for key, delivery in ctx.meta.get("deliveries", {}).items()
                  if not delivery.get("staged")}
-        for delivery in fresh.values():
-            delivery["staged"] = True
-        try:
-            self._write_task_row(ctx, fresh, error=error)
-        except BaseException:
-            for delivery in fresh.values():  # 没写成：保留意图，下一次保存再入库
-                delivery.pop("staged", None)
-            raise
+        data = _dump_ctx(ctx)
+        if fresh:
+            deliveries = {key: ({**delivery, "staged": True} if key in fresh else delivery)
+                          for key, delivery in ctx.meta.get("deliveries", {}).items()}
+            data = {**data, "meta": {**ctx.meta, "deliveries": deliveries}}
+        self._write_task_row(ctx, fresh, json.dumps(data, ensure_ascii=False), error=error)
+        return list(fresh.values())
 
-    def _write_task_row(self, ctx: PipelineContext, fresh: dict[str, dict], *, error: str | None) -> None:
-        snapshot = json.dumps(_dump_ctx(ctx), ensure_ascii=False)
+    @staticmethod
+    def _mark_staged(deliveries: list[dict]) -> None:
+        for delivery in deliveries:
+            delivery["staged"] = True
+
+    def _write_task_row(self, ctx: PipelineContext, fresh: dict[str, dict], snapshot: str, *, error: str | None) -> None:
         parsed = ctx.parsed
         now = time.time()
         self._conn.execute(
@@ -79,21 +86,25 @@ class TaskRepository:
 
     def defer_task(self, ctx: PipelineContext, *, until: float) -> None:
         """保存任务，并在 until 之前不让 Worker 领取（网盘暂时拒绝请求时用，不算失败）。"""
-        with self._lock, self._conn:
-            self._write_task(ctx)
-            self._conn.execute("UPDATE tasks SET not_before=? WHERE task_id=?", (until, ctx.task_id))
+        with self._lock:
+            with self._conn:
+                staged = self._write_task(ctx)
+                self._conn.execute("UPDATE tasks SET not_before=? WHERE task_id=?", (until, ctx.task_id))
+            self._mark_staged(staged)
 
     def accept_task(self, ctx: PipelineContext) -> bool:
         """消息唯一键和任务快照一起提交；任一失败都回滚。"""
         key = f"{ctx.raw.source}:{ctx.raw.msg_id}"
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "INSERT OR IGNORE INTO dedup VALUES (?,?,?,?)",
-                (DEDUP_MESSAGE, key, ctx.task_id, time.time()),
-            )
-            if not cur.rowcount:
-                return False
-            self._write_task(ctx)
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute(
+                    "INSERT OR IGNORE INTO dedup VALUES (?,?,?,?)",
+                    (DEDUP_MESSAGE, key, ctx.task_id, time.time()),
+                )
+                if not cur.rowcount:
+                    return False
+                staged = self._write_task(ctx)
+            self._mark_staged(staged)
         return True
 
     def set_state(self, task_id: str, state: TaskState, *, error: str | None = None,
@@ -248,14 +259,16 @@ class TaskRepository:
     def update_task_context(self, ctx: PipelineContext, *, error: str | None = None,
                             expected: TaskState | None = None, reset_retries: bool = False) -> None:
         """管理端修改解析结果/目标目录后持久化完整上下文。"""
-        with self._lock, self._conn:
-            self._conn.execute("BEGIN IMMEDIATE")
-            row = self._conn.execute("SELECT state FROM tasks WHERE task_id=?", (ctx.task_id,)).fetchone()
-            if expected is not None and (not row or row["state"] != expected.value):
-                raise ValueError("任务状态已变化，请刷新后重试")
-            self._write_task(ctx, error=error)
-            if reset_retries:
-                self._conn.execute("UPDATE tasks SET retries=0, not_before=0 WHERE task_id=?", (ctx.task_id,))
+        with self._lock:
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                row = self._conn.execute("SELECT state FROM tasks WHERE task_id=?", (ctx.task_id,)).fetchone()
+                if expected is not None and (not row or row["state"] != expected.value):
+                    raise ValueError("任务状态已变化，请刷新后重试")
+                staged = self._write_task(ctx, error=error)
+                if reset_retries:
+                    self._conn.execute("UPDATE tasks SET retries=0, not_before=0 WHERE task_id=?", (ctx.task_id,))
+            self._mark_staged(staged)
 
     def refresh_snapshot(self, ctx: PipelineContext, *, updated_at: float) -> bool:
         """只替换片名与快照，不改状态和更新时间（审批超时计时、入库统计照旧）。

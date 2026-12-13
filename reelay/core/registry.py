@@ -358,13 +358,18 @@ def builtin_settings() -> dict[str, Any]:
     """内置插件自己的设置模块 ``reelay/plugins/<名>/settings.py``（包名即插件名）。
 
     提供 ``DEFAULTS`` 与 ``normalize(section)``。读配置文件、管理台校验时还没有实例化注册表，
-    所以按包查找；没有设置模块的插件自己在代码里给默认值。
+    所以按包路径查找：只导入确实包含 settings 模块的插件，避免提前执行其他内置插件的 ``__init__.py``。
     """
     package = importlib.import_module(PLUGIN_PACKAGE)
     found: dict[str, Any] = {}
     for mod in pkgutil.iter_modules(package.__path__):
         if not mod.ispkg or mod.name.startswith("_"):
             continue
+        finder_path = getattr(mod.module_finder, "path", None)
+        if finder_path is not None:
+            sub_dir = Path(finder_path) / mod.name
+            if not any(sub.name == "settings" for sub in pkgutil.iter_modules([str(sub_dir)])):
+                continue
         module = f"{PLUGIN_PACKAGE}.{mod.name}.settings"
         try:
             found[mod.name] = importlib.import_module(module)

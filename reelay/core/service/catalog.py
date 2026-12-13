@@ -29,10 +29,13 @@ class CatalogMixin(ServiceBase):
         """
         if sort not in ("recent", "size"):
             raise ValueError("排序只能是 recent 或 size")
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError("limit 必须是非负整数")
         found = self._groups(query, media_type)  # 已按最近入库排好
         if sort == "size":
             found = sorted(found, key=lambda group: -group["bytes"])
-        page = found[max(0, offset):][:limit] if limit else found[max(0, offset):]
+        tail = found[max(0, offset):]
+        page = tail[:limit] if limit is not None else tail
         return {"groups": [{key: group[key] for key in _WEB_FIELDS} for group in page],
                 "total_groups": len(found), "total_done": sum(group["tasks"] for group in found),
                 "estimated_gb": round(sum(group["bytes"] for group in found) / 1024 ** 3, 2)}

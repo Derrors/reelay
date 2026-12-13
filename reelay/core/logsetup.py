@@ -20,22 +20,29 @@ def setup(*, to_file: bool, rotate: bool = True) -> None:
     轮转只能由一个进程做（RotatingFileHandler 不支持多进程）：主进程 rotate=True；Web 进程 rotate=False，
     只追加写，文件被主进程轮转后自动重新打开新文件。
     """
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
     level = "INFO"
+    if to_file:
+        try:
+            level = load_config()["runtime"]["log_level"]
+        except ValueError:
+            pass  # 配置无效时启动流程会报出具体原因
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
     if to_file:
         paths.LOG.parent.mkdir(parents=True, exist_ok=True)
         handlers.append(
             RotatingFileHandler(paths.LOG, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8")
             if rotate else WatchedFileHandler(paths.LOG, encoding="utf-8"))
-        try:
-            level = load_config()["runtime"]["log_level"]
-        except ValueError:
-            pass  # 配置无效时启动流程会报出具体原因
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s %(levelname)s %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-        handlers=handlers,
-    )
+    try:
+        logging.basicConfig(
+            level=level,
+            format="%(asctime)s %(levelname)s %(name)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+            handlers=handlers,
+            force=True,
+        )
+    except BaseException:
+        for handler in handlers:
+            handler.close()
+        raise
     for name in QUIET_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)

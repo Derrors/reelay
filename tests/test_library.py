@@ -92,6 +92,16 @@ class TestLibraryAndQuality(ServiceCase):
         self.assertEqual({(g["title"], g["media_type"]) for g in groups},
                          {("同名电影", "movie"), ("同名剧集", "tv")})
 
+    async def test_library_limit_zero_and_negative_values(self):
+        done_task(self.store, "m1", title="电影甲", media_type="movie", episodes=(), tmdbid=101)
+        done_task(self.store, "m2", title="电影乙", media_type="movie", episodes=(), tmdbid=102)
+        empty = self.service.library(limit=0)
+        self.assertEqual(empty["groups"], [])
+        self.assertEqual(empty["total_groups"], 2)
+        for bad in (-1, True):
+            with self.assertRaises(ValueError):
+                self.service.library(limit=bad)
+
 
 if __name__ == "__main__":
     unittest.main()
