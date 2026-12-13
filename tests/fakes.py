@@ -123,7 +123,7 @@ class _Isolated:
         env.start()
         self.addCleanup(env.stop)
         for patcher in (patch("reelay.core.ai.RETRY_DELAY", 0), patch.object(tmdb, "details", return_value={}),
-                        patch("reelay.core.updates.fetch_latest", side_effect=OSError("offline")),
+                        patch("reelay.plugins.update_check.releases.fetch_latest", side_effect=OSError("offline")),
                         patch("reelay.plugins.telegraph_links._get_json", side_effect=OSError("offline"))):
             patcher.start()
             self.addCleanup(patcher.stop)

@@ -60,13 +60,13 @@ plugins:
 | `llm_response_format` | `json_schema` | Use `json_object` for compatible APIs without structured-output support; strict local validation still applies |
 | `decision` | `subscription` | Decision strategy: `default` uses rules only; `subscription` adds automatic approval for new episodes of subscribed series; `llm` additionally uses the natural-language `preferences`, with recent approvals and ignores from the same source, to decide whether to save. All three decide only whether to proceed; destinations are determined by `save_to` and category rules. Reliably identified, TMDB-matched messages whose episodes are all in the library are skipped directly |
 | `storage` | `p115` | Storage Provider. 115 is the only built-in one; see [Plugin Development](plugins.md) for custom storage |
-| `preferences` | `""` | For example, “Only Chinese TV series and Japanese anime in 4K or 1080p; no variety shows.” To turn this into deterministic rules, use “用一句话生成规则” (Generate rules from one sentence) in the console |
-| `confidence_threshold` | `0.5` | Below this value, request manual review. Confidence is calculated from the presence of title, type, and year and whether TMDB matched, not from the LLM's self-reported score |
+| `preferences` | `""` | For example, “Only Chinese TV series and Japanese anime in 4K or 1080p; no variety shows.” To turn this into deterministic rules, use “用一句话生成规则” (Generate rules from one sentence) in the console (at most 10,000 characters) |
+| `confidence_threshold` | `0.5` | Below this value, request manual review. Confidence is calculated from the presence of title, type, and year and whether TMDB matched, not from the LLM's self-reported score(0–1) |
 | `episodes_from` | `share` | `share`: use filenames in the share and save all episodes not already in the library; `message`: save only episodes stated in the message |
 | `filters.must_have` | `[]` | The text or links must contain at least one listed term; otherwise skip without calling the LLM |
 | `filters.block_keywords` | `[]` | Skip if the text contains any listed term, without calling the LLM |
-| `filters.allow` | `[]` | List of conditions; at least one must match. Empty means unrestricted. Fields are `media_type` (movie/tv/anime), `genre_ids` (TMDB genre IDs), and `origin_country` (two-letter codes). Syntax matches category rules: fields within one condition are ANDed, comma-separated values are ORed |
-| `filters.deny` | `[]` | List of conditions; skip if any matches |
+| `filters.allow` | `[]` | List of conditions; at least one must match. Empty means unrestricted. Fields are `media_type` (movie/tv/anime), `genre_ids` (TMDB genre IDs), and `origin_country` (two-letter codes). Syntax matches category rules: fields within one condition are ANDed, comma-separated values are ORed (at most 50 conditions) |
+| `filters.deny` | `[]` | List of conditions; skip if any matches (at most 50 conditions) |
 | `filters.min_resolution` | Unrestricted | `480p` / `720p` / `1080p` / `2160p`; skip lower resolutions and request manual review if resolution is unknown |
 | `forward` | Inherit global | Per-source forwarding override; see below |
 
@@ -90,9 +90,9 @@ After passing ignored-title and filter checks, resources with low confidence, no
 | `ai.history` | `20` | For `decision: llm`, number of recent manual approvals and ignores from the same source to include, from 0–100; 0 disables this. Ignores apply only to the same title. Ignores due to expired shares or all stated episodes already being in the library are excluded. The AI's decision and reason appear in the task trace |
 | `ai.assist` | `true` | When rules cannot determine which share files to save—unrecognized episode or season numbers, multiple files for the same episode, multiple main-feature candidates, or a message with only episode numbers and a multi-season share—ask AI for a proposal first. Validate it with the same rules, and request manual intervention only if it fails |
 | `ai.advice` | `true` | Attach a suggested action—approve, ignore, or review—and reason to pending approvals. Rules choose the action; AI supplies only the wording |
-| `ai.suggest_auto.min_decisions` | `20` | Minimum manual decisions for a source before assessing whether to suggest “改为 AI 处理” (Switch to AI processing) |
-| `ai.suggest_auto.approve_rate` | `0.9` | Approval rate must be at least this value |
-| `ai.suggest_auto.max_correct_rate` | `0.1` | Fraction of identification results corrected must be no higher than this value |
+| `ai.suggest_auto.min_decisions` | `20` | Minimum manual decisions for a source before assessing whether to suggest “改为 AI 处理” (Switch to AI processing) (5–500) |
+| `ai.suggest_auto.approve_rate` | `0.9` | Approval rate must be at least this value (0.5–1) |
+| `ai.suggest_auto.max_correct_rate` | `0.1` | Fraction of identification results corrected must be no higher than this value (0–1) |
 
 Suggestions are advisory only. Changing the approval mode requires your confirmation in the console.
 
@@ -121,7 +121,7 @@ For recommendations, information missing from the message counts as not meeting 
 | `approval.timeout_hours` | `24` | Pending approvals older than this many hours are considered overdue |
 | `approval.on_timeout` | `remind` | `remind`: send reminders; `skip`: ignore overdue tasks directly |
 | `approval.reminder` | `digest` | `digest`: combine all overdue tasks into one summary; `card`: resend individual confirmation cards |
-| `approval.max_reminders` | `3` | Maximum reminders per task. Afterward, the task stays pending but receives no further reminders; `0` means unlimited |
+| `approval.max_reminders` | `3` | Maximum reminders per task. Afterward, the task stays pending but receives no further reminders; `0` means unlimited (0–100) |
 | `schedule.daily_hour` | `9` | Local hour for daily system events, such as reports and episode inspections. At startup, wait for parsing of downtime-backfilled messages first, for up to 15 minutes |
 
 ### AI Services and TMDB (`llm`, `tmdb`)
@@ -132,7 +132,7 @@ For recommendations, information missing from the message counts as not meeting 
 | `llm.model` | `gpt-4o-mini` | Model name. On opening the console, it fetches the API's model list using the saved key, and only listed models can be selected. Direct configuration-file edits are not restricted by this list |
 | `llm.reasoning_effort` | Empty | Reasoning effort, sent as `reasoning_effort` with every request: `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`. Empty omits the parameter and lets the model decide. Providers support different values; for example, DeepSeek accepts only `low` / `high` / `xhigh` / `max`. The console detects the current model's supported values and disables the others. If a request is rejected because of this parameter, retry automatically without it rather than failing identification |
 | `tmdb.base_url` | Empty | Empty uses `https://api.themoviedb.org/3`. DNS interference with this domain is common on networks in China; configure a [network proxy](#network-proxy-proxy), use the official alternative `https://api.tmdb.org/3`, or use your own reverse proxy |
-| `tmdb.language` / `tmdb.timeout` | `zh-CN` / `10` | TMDB matching language and timeout in seconds |
+| `tmdb.language` / `tmdb.timeout` | `zh-CN` / `10` | TMDB matching language and timeout in seconds (timeout: 1–60 seconds) |
 
 AI API keys and TMDB keys are [secrets](#secrets); changes take effect immediately. Under “设置 → AI 与 TMDB” (Settings → AI and TMDB), you can fetch models from the endpoint currently entered in the form using OpenAI-compatible `GET /models`, and test connectivity with a very short message using the current endpoint, model, and reasoning effort, without saving first.
 
@@ -143,16 +143,16 @@ Saved keys are sent only to saved endpoints. If the endpoint in the form differs
 | Field | Default | Description |
 | --- | --- | --- |
 | `telegram.owner_id` | Empty | Your numeric Telegram ID. The control Bot serves only this ID; leave empty to disable it. Requires a main-process restart |
-| `telegram.backfill_limit` / `backfill_max_days` | `200` / `7` | Maximum messages per source to backfill after startup or reconnection, and maximum message age in days; `0` disables backfilling. A newly monitored source does not import its history |
-| `telegram.alert_after_sec` | `120` | How long the message source must be disconnected before an alert, including when Telegram is not yet configured or logged in; measured from the moment of disconnection |
+| `telegram.backfill_limit` / `backfill_max_days` | `200` / `7` | Maximum messages per source to backfill after startup or reconnection, and maximum message age in days; `0` disables backfilling. A newly monitored source does not import its history (messages 0–5000, days 0–365) |
+| `telegram.alert_after_sec` | `120` | How long the message source must be disconnected before an alert, including when Telegram is not yet configured or logged in; measured from the moment of disconnection (10–86400) |
 
 ### 115 Request Limits (`p115`)
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `p115.open_qps` / `cookie_qps` / `share_qps` | `3` / `2` / `1` | Maximum requests per second for open-platform, web, and share/transfer APIs, respectively |
-| `p115.risk_cooldown_sec` | `3600` | Seconds to pause all APIs after 115 protection is triggered by access limits or excessive operations. Transfers and organization pause during the cooldown and resume automatically afterward, without failures or retry consumption. The cooldown survives main-process restarts. If 115 says a previous operation is still running, such as permitting only one deletion at a time, this is not treated as a protection cooldown; only that operation retries automatically after 30 seconds |
-| `p115.task_interval_sec` | `0` | Minimum seconds between the starts of two consecutive transfer or organization tasks; `0` means no limit. The interval is shared by all concurrent workers and takes effect as soon as it is saved. When a batch of tasks is stored together, their 115 requests bunch up and other programs on the same account, such as MoviePilot or strm tools, may be rate-limited; setting 5–30 seconds spreads the batch out. Tasks waiting for the interval stay queued in their current stage without occupying a concurrency slot or counting as failures, and tasks backed up by a protection cooldown or credential outage also start one interval apart once it ends. Parsing is not affected; automatic rechecks of pending transfers also wait for the interval |
+| `p115.open_qps` / `cookie_qps` / `share_qps` | `3` / `2` / `1` | Maximum requests per second for open-platform, web, and share/transfer APIs, respectively (0.1–20 each) |
+| `p115.risk_cooldown_sec` | `3600` | Seconds to pause all APIs after 115 protection is triggered by access limits or excessive operations. Transfers and organization pause during the cooldown and resume automatically afterward, without failures or retry consumption. The cooldown survives main-process restarts. If 115 says a previous operation is still running, such as permitting only one deletion at a time, this is not treated as a protection cooldown; only that operation retries automatically after 30 seconds (60–86400) |
+| `p115.task_interval_sec` | `0` | Minimum seconds between the starts of two consecutive transfer or organization tasks; `0` means no limit. The interval is shared by all concurrent workers and takes effect as soon as it is saved. When a batch of tasks is stored together, their 115 requests bunch up and other programs on the same account, such as MoviePilot or strm tools, may be rate-limited; setting 5–30 seconds spreads the batch out. Tasks waiting for the interval stay queued in their current stage without occupying a concurrency slot or counting as failures, and tasks backed up by a protection cooldown or credential outage also start one interval apart once it ends. Parsing is not affected; automatic rechecks of pending transfers also wait for the interval (0–3600) |
 
 Obtain a 115 login by scanning the QR code under “设置 → 115 网盘” (Settings → 115 Drive). Credentials are stored in `data/115_credentials.json`.
 
@@ -176,9 +176,9 @@ TMDB, AI, and GitHub changes take effect immediately after saving. Telegram requ
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `runtime.concurrency` | `3` | Number of tasks processed concurrently; requires a main-process restart |
+| `runtime.concurrency` | `3` | Number of tasks processed concurrently; requires a main-process restart (1–20) |
 | `runtime.log_level` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR`; requires a main-process restart |
-| `runtime.task_retention_days` | `0` | Days to keep skipped and rejected tasks: `0` keeps them forever, otherwise 30–3650. They are deleted during the daily check; their trails and source statistics are gone afterwards. Stored tasks and dedup records are not affected |
+| `runtime.task_retention_days` | `180` | Days to keep skipped and rejected tasks: `0` keeps them forever, otherwise 30–3650. They are deleted during the daily check; their trails and source statistics are gone afterwards. Stored, failed and needs-attention tasks and dedup records are not affected. A value already written in your config file before upgrading (including `0`) is kept |
 
 ## Plugin Configuration (`plugins`)
 
@@ -192,7 +192,7 @@ Before transfer, the directory layout determines the destination. After transfer
 | --- | --- | --- |
 | `plugins.organizer.layout` | `category` | Directory layout: `category` uses two-level category rules, described below; `media_type` groups by media type using `type_dirs`; `none` skips classification and stores directly in the source's destination directory |
 | `plugins.organizer.type_dirs` | `{movie: 电影, tv: 剧集, anime: 动漫}` | Single-level folder names for media-type layout. Titles identified as anime or with the Animation genre (16) go into `anime`. If `anime` is empty, do not separate them; place them under movie or TV instead. The defaults mean Movies, TV series, and Anime |
-| `plugins.organizer.naming.movie` / `tv` | See example | Restricted Jinja2 path templates, with variables matching MoviePilot's renaming format: `title` `original_title` `name` `en_name` `year` `tmdbid` `season` `episode` `season_episode` `part` `videoFormat` `videoCodec` `audioCodec` `resourceType` `effect` `edition` `releaseGroup` `fileExt` (including the dot) `original_name` (original filename). Season and episode fields are empty for movies. `en_title` `season_year` `imdbid` `doubanid` `episode_title` `episode_date` `customization` are currently empty. Filters: `default` `lower` `upper` `replace` `trim` `join` `length` `pad2` |
+| `plugins.organizer.naming.movie` / `tv` | See example | Restricted Jinja2 path templates (at most 4000 characters), with variables matching MoviePilot's renaming format: `title` `original_title` `name` `en_name` `year` `tmdbid` `season` `episode` `season_episode` `part` `videoFormat` `videoCodec` `audioCodec` `resourceType` `effect` `edition` `releaseGroup` `fileExt` (including the dot) `original_name` (original filename). Season and episode fields are empty for movies. `en_title` `season_year` `imdbid` `doubanid` `episode_title` `episode_date` `customization` are currently empty. Filters: `default` `lower` `upper` `replace` `trim` `join` `length` `pad2` |
 | `plugins.organizer.conflict` | `manual` | When a file for the same episode or movie already exists: `manual` requests intervention so you can delete this transfer's files or overwrite and save in the console; `skip` keeps the old files and sends the new ones to the recycle bin; `suffix` keeps both by appending “ (2)” to the new name; `upgrade` compares using `release` preferences, replacing old files with better new versions and moving old files to the recycle bin, or behaving like `skip` otherwise |
 
 Two-level category rules ship with the plugin in [`reelay/plugins/organizer/category.yaml`](../../reelay/plugins/organizer/category.yaml), not in the configuration file; the console displays them read-only. Matching follows MoviePilot: use `movie` for TMDB movies and `tv` for series, including anime, documentaries, and variety shows. Take the first category, from top to bottom, whose conditions all match. Condition fields are `genre_ids` (TMDB genre IDs), `origin_country` (two-letter country/region codes), and `release_year` (a year or range such as `2000-2010`). Comma-separated values mean OR. A category without conditions always matches and serves as a fallback when placed last. A category does not match if the work lacks data required by its conditions. If no category matches, store directly in the save directory.

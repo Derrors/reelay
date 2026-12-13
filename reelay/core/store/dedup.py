@@ -108,6 +108,9 @@ class DedupRepository:
 
         name 是入库任务的片名（展示用）；查某部作品某一季已入库哪些集用 works.episodes。
         """
+        return self._cached("stored_series", self._load_stored_series)  # 每条消息的决策都要用：库没变就复用，只读
+
+    def _load_stored_series(self) -> list[dict]:
         series: dict[tuple[str, int], dict] = {}
         for row in self._conn.execute("SELECT d.key, t.title FROM dedup d LEFT JOIN tasks t ON t.task_id=d.task_id "
                                       "WHERE d.kind=?", (DEDUP_EPISODE,)):

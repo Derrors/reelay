@@ -29,12 +29,25 @@ export interface ITitleGroup {
 }
 
 export interface ILibraryResp {
+  /** 本次返回的作品（分页时只是一部分）。 */
   groups: ITitleGroup[];
+  /** 全部匹配的作品数，不随分页变化。 */
+  total_groups: number;
   total_done: number;
   estimated_gb: number;
 }
 
+export interface ILibraryParams {
+  q?: string;
+  mediaType?: string;
+  /** recent（最近入库，默认）或 size（体积从大到小）；按片名排序要读全部后在浏览器里做（中文拼音排序）。 */
+  sort?: 'recent' | 'size';
+  /** 不传则返回全部匹配的作品。 */
+  limit?: number;
+  offset?: number;
+}
+
 export const libraryApi = {
-  /** 按全部已入库任务汇总，不限条数；排序在前端做。 */
-  list: (q?: string, mediaType?: string) => get<ILibraryResp>(`library${query({ q, media_type: mediaType })}`),
+  list: ({ q, mediaType, sort, limit, offset }: ILibraryParams = {}) =>
+    get<ILibraryResp>(`library${query({ q, media_type: mediaType, sort, limit, offset })}`),
 };

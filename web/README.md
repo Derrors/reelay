@@ -37,8 +37,8 @@ src/
 ├── hooks/        # useAsync（取数与新旧结果）、useDashboard（共用运行状态）、useDirListing（浏览 115 目录）等
 ├── lib/          # 类型、取值与状态的中文映射（status.ts）、SSE 实时通道、格式化等
 ├── pages/        # 各页面，按路由拆分；ConfigPage/ 下是「设置」与「插件」两页及共用的配置草稿
-├── plugins/      # 内置插件的专用界面（设置编辑器、运行概览里的说明），每个插件一个目录，与后端 reelay/plugins/<名>/ 对应；index.ts 按 config_type 登记
+├── plugins/      # 内置插件的专用界面（设置编辑器、运行概览里的说明），每个插件一个目录，与后端 reelay/plugins/<名>/ 对应；index.ts 按后端声明的 ui_config_type 登记
 └── __tests__/    # vitest 单元测试
 ```
 
-总览、待审批、任务、媒体库直接打包；统计、设置、插件、追剧订阅、115 目录、运行日志与版本更新按需加载。
+所有页面都按路由懒加载，首屏只载入布局与当前页面。

@@ -12,14 +12,9 @@ from typing import Any
 from .. import messages, subscriptions, works
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..validation import MEDIA_SCHEMA, validate_resource
-from .base import ConflictError, NotFoundError, ServiceBase
+from .base import _BUSY, ConflictError, NotFoundError, ServiceBase
 
 log = logging.getLogger("reelay.service")
-
-# 排队中、执行中或已完成的任务：不能重新识别或修改
-_BUSY = (TaskState.RECEIVED, TaskState.PARSED, TaskState.QUEUED, TaskState.SAVING, TaskState.STORED,
-         TaskState.ORGANIZING, TaskState.DONE)
-
 
 class TaskOpsMixin(ServiceBase):
     """任务的人工操作；只改任务状态，115 操作由 Worker 执行。"""

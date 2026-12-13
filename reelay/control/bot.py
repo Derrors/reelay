@@ -149,7 +149,7 @@ class ControlBot:
 
         @c.on(events.CallbackQuery())
         async def _cb(e):
-            if str(e.sender_id) != str(self._owner):
+            if not self._is_owner(e):
                 return
             data = (e.data or b"").decode()
             action, args = parse_callback(data)
@@ -492,7 +492,9 @@ class ControlBot:
         return messages.approval_result(card, "rejected" if action == "no" else "approved", target=target)
 
     def _is_owner(self, event) -> bool:
-        return str(getattr(event, "sender_id", "")) == str(self._owner)
+        """只认配置里的 owner：没配 owner 或事件没有发送者（如频道消息）时一律不是，不能靠 None == None 放行。"""
+        sender = getattr(event, "sender_id", None)
+        return bool(self._owner) and sender is not None and str(sender) == str(self._owner)
 
     async def chat(self, text: str, *, chat: str = "owner") -> tuple[str, list[tuple[str, str]] | None]:
         """对话：返回 (回复文字, 按钮)；有待确认的写操作时附「执行 / 取消」按钮。"""
@@ -592,22 +594,27 @@ class ControlBot:
         if not self._client:
             return
         sync = asyncio.create_task(self._sync_loop())
+        backoff = telegram.Backoff()
         try:
             while True:
+                delay = telegram.RECONNECT_SEC
                 if self._client.is_connected():
+                    backoff.connected()
+                    error = None
                     try:
                         await self._client.run_until_disconnected()
                         reason = "连接已断开"
                     except Exception as exc:  # noqa: BLE001
-                        reason = f"{type(exc).__name__}：{telegram.describe(exc)}"
-                    log.info("控制 bot 与 Telegram 断开（%s），%s 秒后重新连接", reason, telegram.RECONNECT_SEC)
-                await self._reconnect()
+                        error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
+                    delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
+                    log.info("控制 bot 与 Telegram 断开（%s），%.0f 秒后重新连接", reason, delay)
+                await self._reconnect(delay)
         finally:
             sync.cancel()
 
-    async def _reconnect(self) -> None:
-        """用新的客户端重新连接，连不上时每 RETRY_SECONDS 秒再试；Bot Token 失效等不是网络的问题照常抛出。"""
-        delay = telegram.RECONNECT_SEC
+    async def _reconnect(self, delay: float) -> None:
+        """用新的客户端重新连接，连不上时每 RETRY_SECONDS 秒再试（被限流时等够它要求的时间）；
+        Bot Token 失效等不是网络的问题照常抛出。"""
         while True:
             await asyncio.sleep(delay)
             await telegram.disconnect(self._client)
@@ -618,7 +625,7 @@ class ControlBot:
                     raise
                 if telegram.describe(exc) != self._problem:
                     log.warning("控制 bot 连不上 Telegram：%s，每 %s 秒重试一次", telegram.describe(exc), RETRY_SECONDS)
-                self._problem, delay = telegram.describe(exc), RETRY_SECONDS
+                self._problem, delay = telegram.describe(exc), telegram.retry_delay(exc, RETRY_SECONDS)
             else:
                 log.info("控制 bot 已重新连上")
                 return

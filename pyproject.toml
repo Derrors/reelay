@@ -51,6 +51,7 @@ agent = ["mcp>=2,<3"]
 all = ["reelay[full,web,agent]"]
 # 开发与 CI：pip install -e ".[all,dev]"
 dev = [
+    "coverage>=7,<8",
     "ruff>=0.15,<1",
     "pre-commit>=4,<5",
     "httpx2>=2,<3",  # starlette TestClient
@@ -73,6 +74,14 @@ include = ["reelay*"]
 [tool.setuptools.package-data]
 # 插件随包发布的数据文件，如媒体库整理的二级分类规则
 "reelay.plugins" = ["*/*.yaml"]
+
+[tool.coverage.run]
+source = ["reelay"]
+
+[tool.coverage.report]
+# CI 的覆盖率下限：当前约 90%，留出余量；新功能带测试，降到下限以下时 CI 失败
+fail_under = 85
+skip_empty = true
 
 [tool.ruff]
 line-length = 120

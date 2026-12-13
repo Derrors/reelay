@@ -274,14 +274,6 @@ class FollowMixin(ServiceBase):
         genres[str(item["tmdbid"])] = details.get("genre_ids") or []
         self.store.state_set(*GENRES, genres)
 
-    def _tv_category(self, item: dict, titles: list[str]) -> str:
-        """按入库任务记下的 TMDB 题材判断，没有任务时用订阅时记下的题材，都没有时算电视剧。"""
-        found = self.store.work_genres(item["tmdbid"], titles)
-        if not found and item["tmdbid"]:
-            remembered = (self.store.state_get(*GENRES, {}) or {}).get(str(item["tmdbid"]))
-            found = (remembered, "tv") if remembered is not None else None
-        return tv_category(*(found or ([], None)))
-
     # ------------------------------------------------------------------ #
     # 不再接收的作品
     # ------------------------------------------------------------------ #

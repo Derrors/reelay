@@ -9,8 +9,8 @@ from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
-from .. import runtime
-from ..contracts import StorageBusy
+from ....core import runtime
+from ....core.contracts import StorageBusy
 from .errors import MIN_QPS, QPS_DEFAULTS, RISK_CODES, RISK_COOLDOWN_SEC, RISK_MARKERS
 
 log = logging.getLogger("reelay.115auth")

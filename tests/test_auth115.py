@@ -1,4 +1,4 @@
-"""tests for core.auth115 credential store hybrid auth (no network)."""
+"""tests for providers.storage.auth115 credential store hybrid auth (no network)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reelay.core import auth115, runtime
+from reelay.core import runtime
+from reelay.providers.storage import auth115
 from reelay.core.contracts import StorageBusy
 
 

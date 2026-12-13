@@ -14,6 +14,10 @@ from ..store import Store
 
 log = logging.getLogger("reelay.service")
 
+# 排队中、执行中或已完成的任务：不能重新识别或修改
+_BUSY = (TaskState.RECEIVED, TaskState.PARSED, TaskState.QUEUED, TaskState.SAVING, TaskState.STORED,
+         TaskState.ORGANIZING, TaskState.DONE)
+
 
 class ConflictError(RuntimeError):
     """当前状态不允许这个操作（如任务不是待审批），对应 HTTP 409。"""
@@ -91,7 +95,6 @@ class ServiceBase:
 
     @staticmethod
     def _require_editable(ctx: PipelineContext) -> None:
-        from .tasks import _BUSY
         if ctx.state in _BUSY:
             raise ConflictError("排队中、执行中或已完成任务不能修改")
 

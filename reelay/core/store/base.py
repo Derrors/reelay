@@ -25,7 +25,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..contracts import Decision, ParsedResource, PipelineContext, RawMessage, TaskState
 
@@ -220,6 +220,7 @@ def _episode_work_keys(conn: sqlite3.Connection) -> None:
 
 MIGRATIONS = (lambda conn: None, _episode_work_keys)
 SCHEMA_VERSION = len(MIGRATIONS)
+READ_CACHE_SIZE = 16  # 只读汇总的缓存条数（按查询条件区分），见 Database._cached
 
 
 def _locked(method):
@@ -250,12 +251,31 @@ class Database:
         self._worker_owned = False
         self._heartbeats: dict[str, tuple[str, float]] = {}  # 组件 → (上次写入的内容, 时间)，见 heartbeat
         self._config_cache: OrderedDict[str, dict] = OrderedDict()  # 配置快照缓存，见 config_snapshot
+        self._read_cache: OrderedDict[Any, tuple[tuple[int, int], Any]] = OrderedDict()  # 见 _cached
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_pragmas()
         self._conn.executescript(_SCHEMA)
         self._migrate()
         self._conn.commit()
+
+    def _cached(self, key: Any, build: Callable[[], Any]) -> Any:
+        """全表扫描型只读汇总（媒体库、已入库的集）的结果缓存：库没有变化就直接复用。须持锁调用。
+
+        变化由两个计数判断：本连接的写入使 ``total_changes`` 增加，其他进程（Web 与 Worker 各开一个连接）的提交
+        使 ``PRAGMA data_version`` 改变；任何一个变了都重新计算。结果被多处共享，调用方只能读、不能改。
+        """
+        version = (self._conn.total_changes, self._conn.execute("PRAGMA data_version").fetchone()[0])
+        hit = self._read_cache.get(key)
+        if hit and hit[0] == version:
+            self._read_cache.move_to_end(key)
+            return hit[1]
+        value = build()  # 版本在计算之前读取：计算期间若有提交，下一次只会多算一次，不会用到过期结果
+        self._read_cache[key] = (version, value)
+        self._read_cache.move_to_end(key)
+        while len(self._read_cache) > READ_CACHE_SIZE:
+            self._read_cache.popitem(last=False)
+        return value
 
     def _migrate(self) -> None:
         """按 PRAGMA user_version 顺序执行迁移；新表由 _SCHEMA 的 IF NOT EXISTS 创建。"""

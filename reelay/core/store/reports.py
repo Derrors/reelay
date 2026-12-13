@@ -14,7 +14,14 @@ class ReportRepository:
 
     @_locked
     def done_snapshots(self, query: str | None = None, media_type: str | None = None) -> list[dict[str, Any]]:
-        """已入库任务的快照与入库时间（媒体库用），最近入库在前；不限条数，按作品汇总后才是展示的单位。"""
+        """已入库任务的快照与入库时间（媒体库用），最近入库在前；不限条数，按作品汇总后才是展示的单位。
+
+        只含 ``library.group_library`` 用到的字段（轨迹、原文等大字段不读）；库没有变化时复用上一次的结果，
+        结果是共享的，只能读。
+        """
+        return self._cached(("done_snapshots", query, media_type), lambda: self._load_done_snapshots(query, media_type))
+
+    def _load_done_snapshots(self, query: str | None, media_type: str | None) -> list[dict[str, Any]]:
         where, args = "state=?", [TaskState.DONE.value]
         if query:
             where += " AND title LIKE ?"
@@ -22,12 +29,20 @@ class ReportRepository:
         if media_type:
             where += " AND json_extract(snapshot,'$.parsed.media_type')=?"
             args.append(media_type)
+        # 在 SQLite 里取出需要的子树，不把整份快照读进 Python 解析
+        rows = self._conn.execute(
+            "SELECT updated_at, json_extract(snapshot,'$.save_dir_alias') alias, "
+            "json_extract(snapshot,'$.parsed') parsed, json_extract(snapshot,'$.meta.storage.landed') landed, "
+            "json_extract(snapshot,'$.meta.storage.manifest.pairs') pairs, "
+            f"json_extract(snapshot,'$.meta.organize.plan') plan FROM tasks WHERE {where} ORDER BY updated_at DESC", args)
+        def load(text: str | None) -> Any:
+            return json.loads(text) if text else None
+
         out = []
-        for r in self._conn.execute(f"SELECT snapshot, updated_at FROM tasks WHERE {where} ORDER BY updated_at DESC",
-                                    args):
-            snap = json.loads(r["snapshot"])
-            snap["updated_at"] = r["updated_at"]
-            out.append(snap)
+        for r in rows:
+            out.append({"updated_at": r["updated_at"], "save_dir_alias": r["alias"], "parsed": load(r["parsed"]),
+                        "meta": {"storage": {"landed": load(r["landed"]), "manifest": {"pairs": load(r["pairs"])}},
+                                 "organize": {"plan": load(r["plan"])}}})
         return out
 
     @_locked
@@ -65,13 +80,13 @@ class ReportRepository:
             "AND state NOT IN ('rejected','skipped') GROUP BY title ORDER BY count DESC", (since,))]
 
     @_locked
-    def replaced_file_ids(self) -> set[str]:
+    def replaced_file_ids(self) -> frozenset[str]:
         """已入库后又被覆盖保存或洗版替换掉（进了回收站）的文件 ID，取自替换方任务记下的整理冲突。"""
-        return {str(r[0]) for r in self._conn.execute(
+        return self._cached("replaced_file_ids", lambda: frozenset(str(r[0]) for r in self._conn.execute(
             "SELECT json_extract(c.value,'$.existing_id') FROM tasks, "
             "json_each(tasks.snapshot,'$.meta.organize.conflicts') c "
             "WHERE tasks.state=? AND json_extract(c.value,'$.action') IN ('replace','upgrade')",
-            (TaskState.DONE.value,)) if r[0] is not None}
+            (TaskState.DONE.value,)) if r[0] is not None))
 
     @_locked
     def title_media_types(self) -> dict[str, str]:
@@ -102,12 +117,6 @@ class ReportRepository:
             f"FROM tasks WHERE {where} ORDER BY updated_at DESC LIMIT 1", args).fetchone()
         return (json.loads(row["g"] or "[]"), row["m"]) if row else None
 
-    @_locked
-    def titles_for_tmdbid(self, tmdbid: int) -> list[str]:
-        """同一 TMDB 条目入库时用过的片名（规范名可能随语言设置变化）。"""
-        return [r["title"] for r in self._conn.execute(
-            "SELECT DISTINCT title FROM tasks WHERE title IS NOT NULL "
-            "AND json_extract(snapshot,'$.parsed.raw_fields.tmdbid')=?", (int(tmdbid),))]
 
     @_locked
     def latest_backdrop(self) -> str | None:
@@ -118,17 +127,6 @@ class ReportRepository:
             "ORDER BY updated_at DESC LIMIT 1", (TaskState.DONE.value,)).fetchone()
         return row["b"] if row else None
 
-    @_locked
-    def artwork_for_tmdbid(self, tmdbid: int) -> dict[str, str | None]:
-        """同一 TMDB 条目最近识别时补全的海报与剧照（订阅卡片用）；没有时两项都是 None。"""
-        row = self._conn.execute(
-            "SELECT json_extract(snapshot,'$.parsed.raw_fields.poster_path') AS poster_path, "
-            "json_extract(snapshot,'$.parsed.raw_fields.backdrop_path') AS backdrop_path FROM tasks "
-            "WHERE json_extract(snapshot,'$.parsed.raw_fields.tmdbid')=? "
-            "AND json_extract(snapshot,'$.parsed.raw_fields.poster_path') IS NOT NULL "
-            "ORDER BY updated_at DESC LIMIT 1", (int(tmdbid),)).fetchone()
-        return {"poster_path": row["poster_path"], "backdrop_path": row["backdrop_path"]} if row else \
-            {"poster_path": None, "backdrop_path": None}
 
     @_locked
     def recent_counts(self, since: float) -> dict[str, int]:

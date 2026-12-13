@@ -1,6 +1,7 @@
 import { FolderTree, LayoutGrid, LibraryBig, List, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { libraryApi, type ITitleGroup } from '@/api/library';
+import { toast } from 'sonner';
+import { libraryApi, type ILibraryResp, type ITitleGroup } from '@/api/library';
 import { EmptyState } from '@/components/app/EmptyState';
 import { ErrorState } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -9,13 +10,15 @@ import { PosterCard } from '@/components/app/PosterCard';
 import { Segmented } from '@/components/app/Segmented';
 import { Select } from '@/components/app/Select';
 import { Sheet } from '@/components/app/Sheet';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { useDebounced } from '@/hooks/useDebounced';
 import { compactEpisodes, fullTime, mediaTypeLabel, relativeTime, seasonsLabel } from '@/lib/format';
+import { LIBRARY_PAGE_SIZE, mergeUnique } from '@/lib/libraryPaging';
 import { MEDIA_TYPE_LABELS } from '@/lib/status';
-import { cn } from '@/lib/utils';
+import { cn, errorMessage } from '@/lib/utils';
 
 type Sort = 'recent' | 'title' | 'size';
 type View = 'grid' | 'list';
@@ -142,16 +145,43 @@ export default function LibraryPage() {
   const [view, setView] = useState<View>(() => (localStorage.getItem('reelay-library-view') as View) || 'grid');
   const [open, setOpen] = useState<ITitleGroup | null>(null);
 
-  const library = useAsync(() => libraryApi.list(submitted || undefined, type || undefined), [submitted, type], '读取媒体库失败');
+  // 按片名排序要用浏览器的中文拼音排序，必须读全部；其余排序由后端排好、分页读取
+  const paged = sort !== 'title';
+  const params = { q: submitted || undefined, mediaType: type || undefined, sort: paged ? sort : undefined };
+  const library = useAsync(
+    () => libraryApi.list({ ...params, limit: paged ? LIBRARY_PAGE_SIZE : undefined }),
+    [submitted, type, sort],
+    '读取媒体库失败',
+  );
   const result = library.stale ? undefined : library.data;
 
+  // 「加载更多」读到的后续页；换了第一页的结果（筛选、排序、刷新）就作废
+  const [more, setMore] = useState<{ base: ILibraryResp | undefined; groups: ITitleGroup[] }>({ base: undefined, groups: [] });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loaded = useMemo(
+    () => mergeUnique(result?.groups ?? [], more.base === result ? more.groups : [], groupKey),
+    [result, more],
+  );
+  const total = result?.total_groups ?? 0;
+  const loadMore = async () => {
+    setLoadingMore(true);
+    try {
+      const next = await libraryApi.list({ ...params, limit: LIBRARY_PAGE_SIZE, offset: loaded.length });
+      setMore({ base: result, groups: [...(more.base === result ? more.groups : []), ...next.groups] });
+    } catch (e) {
+      toast.error(errorMessage(e, '读取更多作品失败'));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   const groups = useMemo(() => {
-    const list = [...(result?.groups ?? [])];
+    const list = [...loaded];
     if (sort === 'title') list.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
     else if (sort === 'size') list.sort((a, b) => b.bytes - a.bytes);
     else list.sort((a, b) => b.updated_at - a.updated_at);
     return list;
-  }, [result, sort]);
+  }, [loaded, sort]);
 
   const switchView = (next: View) => { setView(next); localStorage.setItem('reelay-library-view', next); };
 
@@ -161,7 +191,7 @@ export default function LibraryPage() {
       description="已入库的影视作品，按片名汇总。"
       actions={result ? (
         <span className="text-sm text-muted-foreground">
-          <b className="font-semibold tabular-nums text-foreground">{result.groups.length}</b> 部 ·
+          <b className="font-semibold tabular-nums text-foreground">{total}</b> 部 ·
           约 <b className="font-semibold tabular-nums text-foreground">{result.estimated_gb}</b> GB
         </span>
       ) : null}
@@ -224,6 +254,13 @@ export default function LibraryPage() {
           ))}
         </div>
       )}
+
+      {result && loaded.length < total ? (
+        <div className="mt-6 flex flex-col items-center gap-2">
+          <span className="text-xs text-muted-foreground">已显示 {loaded.length} / {total} 部</span>
+          <Button variant="outline" onClick={loadMore} disabled={loadingMore}>{loadingMore ? '读取中…' : '加载更多'}</Button>
+        </div>
+      ) : null}
 
       <GroupSheet group={open} onClose={() => setOpen(null)} />
     </Page>

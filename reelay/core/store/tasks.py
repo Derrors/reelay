@@ -21,6 +21,20 @@ class TaskRepository:
 
     def _write_task(self, ctx: PipelineContext, *, error: str | None = None) -> None:
         """事务内写入；调用方负责提交，不能在这里提前 commit。"""
+        # 只把还没写进 Outbox 的投递意图入库，并在快照里标记 staged：已投递的行过期被清理后，
+        # 再保存同一任务（重试、改识别、重新整理）不会把旧通知和事件重新放进队列。
+        fresh = {key: delivery for key, delivery in ctx.meta.get("deliveries", {}).items()
+                 if not delivery.get("staged")}
+        for delivery in fresh.values():
+            delivery["staged"] = True
+        try:
+            self._write_task_row(ctx, fresh, error=error)
+        except BaseException:
+            for delivery in fresh.values():  # 没写成：保留意图，下一次保存再入库
+                delivery.pop("staged", None)
+            raise
+
+    def _write_task_row(self, ctx: PipelineContext, fresh: dict[str, dict], *, error: str | None) -> None:
         snapshot = json.dumps(_dump_ctx(ctx), ensure_ascii=False)
         parsed = ctx.parsed
         now = time.time()
@@ -50,7 +64,7 @@ class TaskRepository:
             ),
         )
         # 投递意图与权威任务状态同一事务提交，崩溃不会丢旁路事件。
-        for key, delivery in ctx.meta.get("deliveries", {}).items():
+        for key, delivery in fresh.items():
             self._conn.execute(
                 """INSERT OR IGNORE INTO outbox
                 (delivery_key, task_id, kind, event, target, snapshot, created_at, updated_at)
@@ -256,12 +270,20 @@ class TaskRepository:
             return cur.rowcount == 1
 
     def prune_tasks(self, before: float) -> int:
-        """删除这之前结束的已忽略、已拒绝任务（runtime.task_retention_days）。去重记录在 dedup 表，不受影响。"""
+        """删除这之前结束的已忽略、已拒绝任务（runtime.task_retention_days）。去重记录在 dedup 表，不受影响。
+        已入库（媒体库由它们汇总）、失败与待人工处理的任务不删。"""
         with self._lock, self._conn:
             return self._conn.execute(
                 "DELETE FROM tasks WHERE state IN (?,?) AND updated_at<? "
                 "AND task_id NOT IN (SELECT task_id FROM resource_claims)",
                 (TaskState.SKIPPED.value, TaskState.REJECTED.value, before)).rowcount
+
+    def prune_orphans(self) -> int:
+        """清掉已经没有用的附属记录：已过期的登录会话、任务已被清理的 Bot 审批卡片。返回删除的行数。"""
+        with self._lock, self._conn:
+            sessions = self._conn.execute("DELETE FROM web_sessions WHERE expires_at<?", (time.time(),)).rowcount
+            cards = self._conn.execute("DELETE FROM bot_cards WHERE task_id NOT IN (SELECT task_id FROM tasks)").rowcount
+        return sessions + cards
 
     @_locked
     def counts_by_state(self) -> dict[str, int]:

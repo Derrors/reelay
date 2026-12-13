@@ -5,7 +5,7 @@ import re
 import time
 from typing import Any
 
-from ..contracts import StorageBusy
+from ....core.contracts import StorageBusy
 
 DEFAULT_APP_ID = 100195125  # p115client 文档示例开放应用，已实测可用
 # 115 鉴权失效错误码（cookie 模式）。

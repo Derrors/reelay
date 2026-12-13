@@ -20,11 +20,22 @@ class CatalogMixin(ServiceBase):
         return library.group_library(self.store.done_snapshots(query or None, media_type or None),
                                      self.store.replaced_file_ids())
 
-    def library(self, *, query: str | None = None, media_type: str | None = None) -> dict[str, Any]:
-        """管理台媒体库：每部作品的季集、体积、海报与整理后的文件。"""
-        groups = [{key: group[key] for key in _WEB_FIELDS} for group in self._groups(query, media_type)]
-        return {"groups": groups, "total_done": sum(group["tasks"] for group in groups),
-                "estimated_gb": round(sum(group["bytes"] for group in groups) / 1024 ** 3, 2)}
+    def library(self, *, query: str | None = None, media_type: str | None = None, sort: str = "recent",
+                limit: int | None = None, offset: int = 0) -> dict[str, Any]:
+        """管理台媒体库：每部作品的季集、体积、海报与整理后的文件。
+
+        limit 为空时返回全部（兼容旧调用）；管理台分页读取，``sort`` 为 recent（最近入库）或 size（体积从大到小）。
+        total_groups、total_done 与 estimated_gb 始终按全部匹配的作品统计，不随分页变化。
+        """
+        if sort not in ("recent", "size"):
+            raise ValueError("排序只能是 recent 或 size")
+        found = self._groups(query, media_type)  # 已按最近入库排好
+        if sort == "size":
+            found = sorted(found, key=lambda group: -group["bytes"])
+        page = found[max(0, offset):][:limit] if limit else found[max(0, offset):]
+        return {"groups": [{key: group[key] for key in _WEB_FIELDS} for group in page],
+                "total_groups": len(found), "total_done": sum(group["tasks"] for group in found),
+                "estimated_gb": round(sum(group["bytes"] for group in found) / 1024 ** 3, 2)}
 
     def library_query(self, *, query: str | None = None, media_type: str | None = None,
                       min_resolution: str | None = None, origin_country: str | None = None,

@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import copy
-import functools
 import hashlib
 import json
 import math
@@ -57,7 +56,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     # Telegram：控制 Bot 只服务 owner_id；重连后按来源补拉停机期间的消息；断开多久告警
     "telegram": {"owner_id": "", "backfill_limit": 200, "backfill_max_days": 7, "alert_after_sec": 120},
     # 主进程：并发转存数（重启生效）、日志级别、已忽略与已拒绝任务保留多少天（0 表示一直保留）
-    "runtime": {"concurrency": 3, "log_level": "INFO", "task_retention_days": 0},
+    "runtime": {"concurrency": 3, "log_level": "INFO", "task_retention_days": 180},
     # 115 请求治理：各类接口的每秒请求数，触发风控后全部接口冷却的秒数，
     # 相邻两个任务开始转存/整理至少间隔的秒数（0 不限制）
     "p115": {"open_qps": 3, "cookie_qps": 2, "share_qps": 1, "risk_cooldown_sec": 3600, "task_interval_sec": 0},
@@ -215,21 +214,7 @@ def normalize_config(data: Any) -> dict[str, Any]:
         normalized_dirs[alias] = cid
     if not isinstance(cfg["sources"], list):
         raise ValueError("sources 必须是数组")
-    # 校验存储对应的目录 ID 格式：被 p115 使用的目录仍严格要求十进制非负整数，其他存储允许字符串 ID
-    default_storage = cfg["defaults"].get("storage", "p115")
-    sources_raw = cfg["sources"]
-    non_p115_aliases = {
-        s.get("save_to") for s in sources_raw
-        if isinstance(s, dict) and s.get("storage") and s.get("storage") != "p115" and isinstance(s.get("save_to"), str)
-    }
-    p115_aliases = set(normalized_dirs) - non_p115_aliases if default_storage == "p115" else set()
-    for s in sources_raw:
-        if isinstance(s, dict) and (s.get("storage") or default_storage) == "p115":
-            target = s.get("save_to") or cfg["defaults"].get("save_to")
-            if isinstance(target, str) and target in normalized_dirs:
-                p115_aliases.add(target)
-    if any(not re.fullmatch(r"[0-9]+", normalized_dirs[alias]) for alias in p115_aliases):
-        raise ValueError("save_dirs CID 必须是十进制非负整数字符串")
+    # 目录 ID 的格式因存储而异，由存储 Provider 在 Registry.validate_config 里校验（见 validate_dir_id）
     cfg["save_dirs"] = normalized_dirs
     dirs = normalized_dirs
     _normalize_plugins(cfg["plugins"])
@@ -297,23 +282,10 @@ def _normalize_plugins(plugins: dict) -> None:
             raise ValueError(f"plugins.{name} 必须是对象")
         if "enabled" in section and type(section["enabled"]) is not bool:
             raise ValueError(f"plugins.{name}.enabled 必须是布尔值")
+    from .registry import builtin_settings  # 内置插件的设置模块由注册表按包查找
     for name, settings in builtin_settings().items():
         plugins[name] = merge_config(settings.DEFAULTS, plugins.get(name, {}))
         settings.normalize(plugins[name])
-
-
-@functools.cache
-def builtin_settings() -> dict[str, Any]:
-    """内置插件自己的设置模块 ``reelay/plugins/<名>/settings.py``（目录名即插件名）。
-
-    提供 ``DEFAULTS`` 与 ``normalize(section)``。
-    读文件、管理台校验时还没有注册表，所以按目录查找；没有设置模块的插件自己在代码里给默认值。
-    """
-    import importlib
-    root = Path(__file__).resolve().parent.parent / "plugins"
-    pkg = f"{__package__.rsplit('.', 1)[0]}.plugins"
-    return {d.name: importlib.import_module(f"{pkg}.{d.name}.settings")
-            for d in sorted(root.iterdir()) if d.is_dir() and (d / "settings.py").is_file()}
 
 
 def _number(section: dict, key: str, label: str, low: float, high: float, *, integer: bool = False) -> None:

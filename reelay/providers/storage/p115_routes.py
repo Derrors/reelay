@@ -1,4 +1,8 @@
-"""115 网盘：登录状态、cookie 录入与扫码、开放平台授权、探活，以及管理台选目录用的目录浏览。"""
+"""115 网盘的管理台接口：登录状态、cookie 录入与扫码、开放平台授权、探活（/api/auth115/*）。
+
+由 ``P115Storage.web_router`` 在管理服务启动时挂载，所以才在这里导入 fastapi：Worker 进程不会加载本模块，
+没装 web 依赖也能运行。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -7,26 +11,12 @@ import io
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
-from ..core import auth115
-from ..core.auth115 import AuthState
+from ...core import cooldown
+from . import auth115
+from .auth115 import AuthState
+from .p115 import P115Storage
 
-_COOLDOWN_KEY = ("kernel", "p115_cooldown")
-
-
-def _sync_cooldown_from_db(db, credentials) -> None:
-    """把 Worker 持久化的 115 风控冷却同步到当前 Web 进程，避免冷却期继续发请求打 115。"""
-    if hasattr(credentials, "sync_cooldown"):
-        credentials.sync_cooldown(db.state_get(*_COOLDOWN_KEY))
-
-
-def _sync_cooldown_to_db(db, credentials) -> None:
-    """如果 Web 进程新触发了风控冷却，写回数据库让 Worker 也立即暂停转存。"""
-    cooling = credentials.cooldown() if hasattr(credentials, "cooldown") else None
-    if not cooling:
-        return
-    saved = db.state_get(*_COOLDOWN_KEY) or {}
-    if cooling[0] > float(saved.get("until") or 0):
-        db.state_set(*_COOLDOWN_KEY, {"until": cooling[0], "reason": cooling[1]})
+_COOLDOWN_KEY = P115Storage.cooldown_state_key
 
 
 def _record_observations(db, credentials) -> None:
@@ -83,11 +73,11 @@ def router(service) -> APIRouter:
     @api.post("/api/auth115/ping")
     async def ping():
         store = auth115.get_store()
-        _sync_cooldown_from_db(service.store, store)
+        cooldown.sync_from_db(service.store, store, _COOLDOWN_KEY)
         cookie_state, oauth_state = await asyncio.gather(asyncio.to_thread(store.ping_cookie, True),
                                                          asyncio.to_thread(store.ping_oauth, True))
         _record_observations(service.store, store)
-        _sync_cooldown_to_db(service.store, store)
+        cooldown.sync_to_db(service.store, store, _COOLDOWN_KEY)
         return {"cookie": cookie_state, "oauth": oauth_state,
                 "status": store.status(health=service.store.health_status(),
                                        cooldown=service.store.state_get(*_COOLDOWN_KEY))}
@@ -101,11 +91,11 @@ def router(service) -> APIRouter:
         if "UID" not in cookies.upper() or "CID" not in cookies.upper():
             raise HTTPException(status_code=422, detail="不像有效的 115 cookie（需包含 UID/CID）")
         store = auth115.get_store()
-        _sync_cooldown_from_db(service.store, store)
+        cooldown.sync_from_db(service.store, store, _COOLDOWN_KEY)
         try:
             state, error = await asyncio.to_thread(store.probe_cookies, cookies)
         finally:
-            _sync_cooldown_to_db(service.store, store)
+            cooldown.sync_to_db(service.store, store, _COOLDOWN_KEY)
         if state == AuthState.EXPIRED:
             raise HTTPException(status_code=409, detail="这组 cookie 已失效，没有保存，请重新获取")
         if state != AuthState.ACTIVE:
@@ -113,7 +103,7 @@ def router(service) -> APIRouter:
         await asyncio.to_thread(store.set_cookies, cookies)
         final_state = await asyncio.to_thread(store.ping_cookie, True)
         _record_observations(service.store, store)
-        _sync_cooldown_to_db(service.store, store)
+        cooldown.sync_to_db(service.store, store, _COOLDOWN_KEY)
         return {"ok": True, "state": final_state}
 
     @api.post("/api/auth115/cookie/qr")

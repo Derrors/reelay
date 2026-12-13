@@ -311,7 +311,10 @@ class StorageProvider(Protocol):
     # - ``browse(cid, offset, limit)``：列出子目录（管理台选目录用）；
     # - ``cooldown() -> (until, reason) | None`` / ``restore_cooldown(until, reason)`` / ``sync_cooldown(saved)``：风控冷却；
     # - ``probe_auth()`` / ``is_auth_failure(error) -> bool``：凭证探活与鉴权失效判定（供 Worker 暂停/恢复）；
-    # - ``connection_info(health) -> dict``：向总览页回报连接/凭证状态。
+    # - ``connection_info(health) -> dict``：向总览页回报连接/凭证状态；
+    # - ``relogin_hint``：凭证失效时告诉用户去哪里重新登录（如「在管理台「设置 → 115 网盘」重新扫码登录」）；
+    # - ``web_router(service) -> APIRouter | None``：这个存储自己的管理台接口（登录、扫码等），管理服务启动时挂载；
+    #   Worker 不会调用它，所以 fastapi 在方法内部再导入。
 
 
 @runtime_checkable

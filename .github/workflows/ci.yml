@@ -16,23 +16,29 @@ concurrency:
 
 jobs:
   backend:
-    name: 后端
+    name: 后端（Python ${{ matrix.python }}）
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
       - name: 安装 Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: constraints.txt
       - name: 安装依赖
         run: pip install -c constraints.txt -e ".[all,dev]"
       - name: 代码检查（ruff）
         run: ruff check .
-      - name: 单元测试
-        run: python -m unittest discover -s tests -v
+      - name: 单元测试（含覆盖率）
+        run: coverage run -m unittest discover -s tests -v
+      - name: 覆盖率下限（见 pyproject.toml 的 fail_under）
+        run: coverage report
       - name: 模拟运行冒烟测试
         run: python -m reelay.main --dry-run
 

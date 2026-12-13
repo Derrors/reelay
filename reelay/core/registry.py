@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib
 import importlib.util
@@ -129,6 +130,7 @@ class Registry:
                     self.get_provider(kind, rule.get(kind, cfg["defaults"][kind]))
         except KeyError as exc:
             raise ValueError(str(exc)) from exc
+        self._validate_save_dirs(cfg)
         from .config_fields import validate_declared_field
         objects = self.instances()
         for obj in objects:
@@ -149,6 +151,35 @@ class Registry:
                 if missing:
                     raise ValueError(f"{getattr(obj, 'ui_label', self.extension_name(obj))}需要存储提供 {missing}，"
                                      f"{name} 没有；请关闭这个插件或换一种转存方式")
+
+    def _validate_save_dirs(self, cfg: dict) -> None:
+        """目录 ID 的格式因存储而异（115 是十进制 CID，别的网盘可以是字符串 ID）：由存储 Provider 的
+        ``validate_dir_id`` 校验。没有被来源专用于其他存储的目录，按默认存储检查；来源用到的目录按它自己的存储检查。"""
+        dirs, defaults = cfg["save_dirs"], cfg["defaults"]
+        default = defaults["storage"]
+        checks: dict[str, set[str]] = {}
+        reserved: set[str] = set()
+        for rule in cfg["sources"]:
+            if not isinstance(rule, dict):
+                continue
+            alias = rule.get("save_to") or defaults.get("save_to")
+            storage = rule.get("storage") or default
+            if isinstance(alias, str) and alias in dirs:
+                checks.setdefault(alias, set()).add(storage)
+                if storage != default and rule.get("save_to"):
+                    reserved.add(alias)
+        for alias in dirs:
+            if alias not in reserved:
+                checks.setdefault(alias, set()).add(default)
+        for alias, storages in checks.items():
+            for name in sorted(storages):
+                validate = getattr(self.get_provider("storage", name), "validate_dir_id", None)
+                if validate is None:
+                    continue
+                try:
+                    validate(dirs[alias])
+                except ValueError as exc:
+                    raise ValueError(f"save_dirs「{alias}」的目录 ID 无效：{exc}") from None
 
     @staticmethod
     def missing_storage(extension: Any, storage: Any) -> str | None:
@@ -319,7 +350,31 @@ def _load_external(errors: list[dict[str, str]], plugin_dirs: list[str | Path] |
     return active
 
 
-def discover(packages: tuple[str, ...] = ("reelay.providers", "reelay.plugins"),
+PLUGIN_PACKAGE = "reelay.plugins"
+
+
+@functools.cache
+def builtin_settings() -> dict[str, Any]:
+    """内置插件自己的设置模块 ``reelay/plugins/<名>/settings.py``（包名即插件名）。
+
+    提供 ``DEFAULTS`` 与 ``normalize(section)``。读配置文件、管理台校验时还没有实例化注册表，
+    所以按包查找；没有设置模块的插件自己在代码里给默认值。
+    """
+    package = importlib.import_module(PLUGIN_PACKAGE)
+    found: dict[str, Any] = {}
+    for mod in pkgutil.iter_modules(package.__path__):
+        if not mod.ispkg or mod.name.startswith("_"):
+            continue
+        module = f"{PLUGIN_PACKAGE}.{mod.name}.settings"
+        try:
+            found[mod.name] = importlib.import_module(module)
+        except ModuleNotFoundError as exc:
+            if exc.name != module:  # 没有设置模块是正常的；模块里自己缺依赖则要报出来
+                raise
+    return found
+
+
+def discover(packages: tuple[str, ...] = ("reelay.providers", PLUGIN_PACKAGE),
              plugin_dirs: list[str | Path] | None = None) -> Registry:
     """导入内置包与外部扩展，触发 ``@register``，再统一实例化。plugin_dirs 默认只有 data/plugins。"""
     for pkg_name in packages:

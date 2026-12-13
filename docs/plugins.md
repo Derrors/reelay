@@ -153,6 +153,8 @@ class MyListener:
 | `cooldown()` / `restore_cooldown(until, reason)` / `sync_cooldown(saved)` | 读写并跨进程同步风控冷却窗口（Worker 据此暂停并跨重启/跨进程同步） |
 | `probe_auth()` / `is_auth_failure(error)` | 定期探活凭证与识别鉴权失效错误（供 Worker 暂停与恢复转存） |
 | `connection_info(health)` | 向管理台总览回报该存储的配置与连接状态摘要 |
+| `relogin_hint` | 凭证失效时告诉用户去哪里重新登录（如「在管理台「设置 → 115 网盘」重新扫码登录」），Worker 的暂停提示与失败解释共用；`display_name` 是提示里的网盘名 |
+| `web_router(service)` | 返回这个存储自己的管理台接口（`APIRouter`，如登录与扫码），管理服务启动时挂载，不用改 Web 层；Worker 不会调用它，`fastapi` 要在方法内部再导入 |
 
 `save` 的结果用异常区分：`TransferRejected` 表示网盘明确拒绝、确定没有转存，可以重发；`TransferUncertain` 表示请求可能已经执行，之后只能核验（拿得到网盘对这次请求的回应时放进它的 `response`，内核写进任务轨迹供排查）；`StorageBusy(reason, until)` 表示网盘暂时拒绝一切请求或推迟了这次请求、这次请求没有执行，任务到 `until` 再继续，不算失败。`prepare`、`reconcile` 与可选方法遇到同样的情况也抛 `StorageBusy`。
 
@@ -288,6 +290,7 @@ runtime.observe("my_api", "failed", "TimeoutError")    # 记录一次外部调�
 | `task_explanation` | 失败解释 | `(task_id) -> dict \| None`：这条任务最近一次的原因与建议操作，任务详情显示 |
 | `episode_report` | 追更提醒 | `() -> dict`：最近一次缺集巡检结果，日报、媒体库与订阅页使用 |
 | `bot_action:<动作>` | 追更提醒 | `(action, digest, original) -> (正文, 按钮, 提示)`：控制 Bot 上这个插件自己的按钮 |
+| `update_status` / `update_cached` | 版本更新检查 | `(force=False) -> dict` 联网检查（到期或 force 时）/ `() -> dict` 只读上次的结果：管理台「版本更新」页与一键升级使用；插件关闭时取不到，管理台按「已关闭」显示 |
 
 ```python
 class MyReport:

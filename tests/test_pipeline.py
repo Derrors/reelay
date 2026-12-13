@@ -624,6 +624,18 @@ class TestParserCostControls(PipelineCase):
         system = LLMParser.messages(message(), [])[0]["content"]
         self.assertIn("影视资源帖附带频道、投稿机器人、注册邀请码等推广链接或文字时，is_media 为 true、is_ad 为 false", system)
 
+    def test_share_links_and_access_codes_never_reach_the_model(self):
+        ctx = message(text="剧 (2026) 第3集 1080p 链接：https://115.com/s/sw1secret?password=ab12 访问码：cd34 "
+                           "频道 t.me/promo 备用 115cdn.com/s/sw2secret",
+                      urls=("https://115.com/s/sw1secret?password=ab12", "https://t.me/promo"))
+        payload = json.loads(LLMParser.messages(ctx, [])[-1]["content"])
+        sent = json.dumps(payload, ensure_ascii=False)
+        for secret in ("sw1secret", "sw2secret", "ab12", "cd34"):
+            self.assertNotIn(secret, sent)
+        self.assertIn("<链接:115.com>", payload["text"])  # 链接类型仍可区分，推广与分享不会混在一起
+        self.assertEqual(payload["urls"], ["115.com", "t.me"])
+        self.assertIn("剧 (2026) 第3集 1080p", payload["text"])
+
     def parser(self, *responses):
         parser = LLMParser()
         parser._client = FakeAI(*responses)
@@ -990,12 +1002,18 @@ class TestConfigReload(PipelineCase):
         self.assertIsNone(self.peer.config_error)
 
     async def test_daily_event_prunes_tasks_only_when_retention_is_set(self):
+        forever = self.pipeline({**self.cfg, "runtime": {"task_retention_days": 0}})
         with patch.object(self.store, "prune_tasks") as prune:
-            self.assertTrue(await self.peer.emit_daily(time.mktime((2026, 1, 1, 12, 0, 0, 0, 0, -1))))
-            prune.assert_not_called()
+            self.assertTrue(await forever.emit_daily(time.mktime((2026, 1, 1, 12, 0, 0, 0, 0, -1))))
+            prune.assert_not_called()  # 0：一直保留
         kept = self.pipeline({**self.cfg, "runtime": {"task_retention_days": 30}})
         with patch.object(self.store, "prune_tasks") as prune:
             self.assertTrue(await kept.emit_daily(time.mktime((2026, 1, 2, 12, 0, 0, 0, 0, -1))))
+            prune.assert_called_once()
+
+    async def test_daily_event_also_prunes_orphans(self):
+        with patch.object(self.store, "prune_orphans") as prune:
+            self.assertTrue(await self.peer.emit_daily(time.mktime((2026, 1, 3, 12, 0, 0, 0, 0, -1))))
             prune.assert_called_once()
 
 

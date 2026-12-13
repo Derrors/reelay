@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import unittest
 import json
+from unittest.mock import patch
 
 from reelay.core.contracts import TaskState
 
@@ -125,3 +126,19 @@ class TestFailureExplainer(ServiceCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    async def test_relogin_advice_names_the_storage_and_where_to_log_in(self):
+        # 重新登录去哪里点、网盘叫什么由存储 Provider 提供，不写死在插件里
+        storage = self.registry.providers["storage"][self.pl.cfg["defaults"]["storage"]]
+        ctx = tv_ctx()
+        ctx.state = TaskState.NEED_MANUAL
+        ctx.ns("task")["no_auto_retry"] = True
+        self.store.save_task(ctx)
+        self.store.set_state(ctx.task_id, TaskState.NEED_MANUAL, error="{'state': False, 'error': '请重新登录', 'errno': 99}")
+        with patch.multiple(storage, create=True, display_name="CloudX", relogin_hint="在 CloudX 控制台重新授权"):
+            record = await self.run_on(self.store.get_task(ctx.task_id))
+        self.assertEqual(record["action"], "relogin")
+        self.assertEqual(record["label"], "在 CloudX 控制台重新授权")
+        self.assertIn("CloudX 登录已失效", record["text"])
+        self.assertNotIn("115", record["text"] + record["label"])
+        self.assertIn("在 CloudX 控制台重新授权", self.notices()[0])

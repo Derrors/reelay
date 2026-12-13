@@ -84,7 +84,8 @@ class Services:
 
     def stored_series(self) -> list[dict[str, Any]]:
         """按（作品, 季）汇总的已入库集：[{work, name, season, episodes}]；某部作品某一季用 works.episodes 查。"""
-        return self.store.stored_series()
+        # Store 对这份汇总做了缓存并共享给内部调用方；给插件的是副本，插件改动不会影响其他人
+        return [{**entry, "episodes": set(entry["episodes"])} for entry in self.store.stored_series()]
 
     def save_task(self, ctx) -> None:
         """持久化任务快照（供有中途检查点需求的 Hook 使用，避免直接访问内部 store）。"""

@@ -3,7 +3,8 @@
 守卫（``Guard``，ASGI 中间件）对每个 /api/* 请求（含接口文档与实时推送）依次检查：
 
 1. 还没设置登录密码时，除首次设置与登录相关接口外只接受本机地址（Host 为 localhost / 127.0.0.1 / ::1，
-   且客户端在本机或局域网），挡住经局域网访问、DNS 重绑定与公网请求伪造 Host；
+   且客户端是回环地址或容器的默认网关：Docker 端口映射下宿主机本机的请求从网关进来），挡住经局域网访问、
+   局域网设备伪造 Host、DNS 重绑定与公网请求；
 2. 写请求（非 GET/HEAD/OPTIONS）必须来自管理台自己的页面（``Sec-Fetch-Site`` 为 same-origin，或 Origin 与
    Host 一致），挡住同一台 NAS 上其他端口、同一域名下其他子站点发起的跨站请求；
 3. 设置了密码时，除登录、登录状态、首次设置与健康检查外都要求登录。
@@ -21,7 +22,11 @@ import asyncio
 import hashlib
 import ipaddress
 import secrets
+import socket
+import struct
 import time
+from functools import cache
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
@@ -93,9 +98,36 @@ def _nearby_client(request: Request) -> bool:
     return client is not None and (client.is_private or client.is_loopback or client.is_link_local)
 
 
+@cache
+def _default_gateways() -> frozenset[str]:
+    """本机默认路由的网关地址（仅 Linux）。容器里，宿主机本机经端口映射发来的请求来自这个地址；
+    读不到路由表（非 Linux 等）时为空，只认回环地址。"""
+    try:
+        lines = Path("/proc/net/route").read_text().splitlines()[1:]
+    except OSError:
+        return frozenset()
+    gateways = set()
+    for line in lines:
+        fields = line.split()
+        try:
+            if fields[1] == "00000000" and int(fields[3], 16) & 2:  # 目的地 0.0.0.0 且带 RTF_GATEWAY 标志
+                gateways.add(socket.inet_ntoa(struct.pack("<L", int(fields[2], 16))))
+        except (IndexError, ValueError):
+            continue
+    return frozenset(gateways)
+
+
+def _local_client(request: Request) -> bool:
+    """客户端就是这台机器：回环地址，或容器的默认网关（宿主机经端口映射访问）。局域网里的其他设备不算。"""
+    host = request.client.host if request.client else ""
+    client = _ip(host)
+    return client is not None and (client.is_loopback or host in _default_gateways())
+
+
 def local_access(request: Request) -> bool:
-    """还没有设置密码时可以使用管理台的请求：地址栏是本机地址，客户端在本机或局域网。"""
-    return _host(request.headers.get("host", "")) in LOCAL_HOSTS and _nearby_client(request)
+    """还没有设置密码时可以使用管理台的请求：地址栏是本机地址，客户端也确实是本机。
+    Host 头谁都能伪造，所以局域网设备带着 Host: localhost 也不行；它们只能做首次设置（见 setup_problem）。"""
+    return _host(request.headers.get("host", "")) in LOCAL_HOSTS and _local_client(request)
 
 
 def setup_problem(request: Request) -> str | None:

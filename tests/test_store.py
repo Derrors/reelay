@@ -329,6 +329,88 @@ class TestHousekeeping(unittest.TestCase):
 
 
 
+class TestReadCache(unittest.TestCase):
+    """媒体库与已入库汇总是全表扫描：库没有变化时复用上一次的结果，任何写入（含其他进程）都使缓存失效。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "reelay.db"
+        self.store = Store(self.path)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(self.store.close)
+
+    def done(self, store, msg_id, title, episodes=(1,)):
+        from tests.fakes import done_task
+        return done_task(store, msg_id, title=title, episodes=episodes, tmdbid=100 + len(title))
+
+    def counting(self, name):
+        original = getattr(Store, name)
+        return patch.object(Store, name, autospec=True, side_effect=original)
+
+    def test_unchanged_library_is_computed_once(self):
+        self.done(self.store, "m1", "剧甲")
+        with self.counting("_load_done_snapshots") as load:
+            first = self.store.done_snapshots()
+            self.assertIs(self.store.done_snapshots(), first)
+            self.assertEqual(load.call_count, 1)
+            self.store.done_snapshots(query="剧")  # 不同的查询各自缓存
+            self.assertEqual(load.call_count, 2)
+
+    def test_own_writes_invalidate_the_cache(self):
+        self.done(self.store, "m1", "剧甲")
+        self.assertEqual([s["parsed"]["title"] for s in self.store.done_snapshots()], ["剧甲"])
+        series = self.store.stored_series()
+        self.done(self.store, "m2", "剧乙", episodes=(1, 2))
+        self.assertEqual({s["parsed"]["title"] for s in self.store.done_snapshots()}, {"剧甲", "剧乙"})
+        self.assertEqual(len(self.store.stored_series()), len(series) + 1)
+
+    def test_commits_from_another_process_invalidate_the_cache(self):
+        """Web 与 Worker 是两个进程各开一个连接：Worker 入库后 Web 的缓存必须失效。"""
+        worker_store = Store(self.path)
+        self.addCleanup(worker_store.close)
+        self.assertEqual(self.store.done_snapshots(), [])
+        self.assertEqual(self.store.stored_series(), [])
+        self.done(worker_store, "m1", "剧甲")
+        self.assertEqual([s["parsed"]["title"] for s in self.store.done_snapshots()], ["剧甲"])
+        self.assertEqual([e["name"] for e in self.store.stored_series()], ["剧甲"])
+
+    def test_plugins_get_a_copy_of_the_stored_series(self):
+        from reelay.core.runtime import Services
+        self.done(self.store, "m1", "剧甲", episodes=(1, 2))
+        services = Services.__new__(Services)
+        services.store = self.store
+        mine = services.stored_series()
+        mine[0]["episodes"].add(99)  # 插件改了自己拿到的汇总
+        mine.clear()
+        self.assertEqual(self.store.stored_series()[0]["episodes"], {1, 2})
+
+    def test_replaced_file_ids_follow_new_conflicts(self):
+        self.assertEqual(self.store.replaced_file_ids(), frozenset())
+        ctx = self.done(self.store, "m1", "剧甲")
+        ctx.ns("organize")["conflicts"] = [{"action": "replace", "existing_id": "7"}]
+        self.store.save_task(ctx)
+        self.assertEqual(self.store.replaced_file_ids(), {"7"})
+
+    def test_projected_snapshots_group_exactly_like_full_snapshots(self):
+        """只读汇总用到的字段（省掉轨迹、原文等大字段）；结果必须与读完整快照时完全一致。"""
+        from reelay.core import library
+        for i, (title, eps) in enumerate((("剧甲", (1, 2)), ("剧乙", (3,)))):
+            ctx = self.done(self.store, f"m{i}", title, episodes=eps)
+            ctx.ns("storage").update(landed=[{"id": f"f{i}", "name": "a.mkv", "size": 1024 ** 3}],
+                                     manifest={"pairs": [[1, e] for e in eps]})
+            ctx.ns("organize")["plan"] = [{"src_id": f"f{i}", "target_dir": title, "target_name": "a.mkv"}]
+            ctx.log("很长的轨迹" * 50)
+            self.store.save_task(ctx)
+        full = []
+        for row in self.store._conn.execute("SELECT snapshot, updated_at FROM tasks WHERE state='done'"):
+            snap = json.loads(row["snapshot"])
+            snap["updated_at"] = row["updated_at"]
+            full.append(snap)
+        full.sort(key=lambda snap: -snap["updated_at"])
+        self.assertEqual(library.group_library(self.store.done_snapshots()), library.group_library(full))
+        self.assertTrue(all("trail" not in snap for snap in self.store.done_snapshots()))  # 确实没有读大字段
+
+
 class TestAlertsWaitForTelegram(PipelineCase):
     """断线告警在 Telegram 断开时发不出：不按次数放弃，恢复后补发并写明发生时间，恢复通知排在它后面。"""
 
@@ -457,6 +539,18 @@ class TestRetention(unittest.TestCase):
         # 消息级去重不受影响：同一条消息不会重新进入
         self.assertFalse(self.store.accept_task(message(msg_id="1")))
 
+    def test_orphans_are_pruned_but_live_records_stay(self):
+        live, gone = message(msg_id="live"), message(msg_id="gone")
+        self.store.save_task(live)
+        self.store.web_session_add("fresh", time.time() + 3600)
+        with self.store._conn:
+            self.store._conn.execute("INSERT INTO web_sessions VALUES ('old', ?)", (time.time() - 10,))
+            self.store._conn.execute("INSERT INTO bot_cards VALUES ('1', 1, ?, ?)", (live.task_id, time.time()))
+            self.store._conn.execute("INSERT INTO bot_cards VALUES ('1', 2, ?, ?)", (gone.task_id, time.time()))  # 任务已不在
+        self.assertEqual(self.store.prune_orphans(), 2)
+        self.assertEqual([r[0] for r in self.store._conn.execute("SELECT token_hash FROM web_sessions")], ["fresh"])
+        self.assertEqual([r[0] for r in self.store._conn.execute("SELECT message_id FROM bot_cards")], [1])
+
     def test_finished_delivery_drops_its_snapshot(self):
         rows = {}
         for key, outcome in (("done", {}), ("skipped", {"skipped": True}), ("failed", {"error": "ConnectionError"})):
@@ -467,6 +561,40 @@ class TestRetention(unittest.TestCase):
         left = {row["id"]: row["snapshot"] for row in self.store._conn.execute("SELECT id, snapshot FROM outbox")}
         self.assertEqual((left[rows["done"]], left[rows["skipped"]]), ("", ""))
         self.assertEqual(json.loads(left[rows["failed"]])["key"], "failed")  # 还要重试，快照留着
+
+    def test_pruned_deliveries_are_not_staged_again_when_the_task_is_saved_later(self):
+        """已投递的记录被清理后，再保存同一任务（重试、改识别、重新整理）不能把旧通知重新放进 Outbox。"""
+        ctx = message()
+        ctx.ns("deliveries")["0:notify:saved:console:0"] = {"kind": "notify", "event": "saved", "target": "console"}
+        self.store.save_task(ctx)
+        row = self.store.claim_deliveries()[0]
+        self.store.finish_delivery(row["id"])
+        self.assertEqual(self.store.prune_deliveries(done_before=time.time() + 1, failed_before=time.time() + 1), 1)
+
+        self.store.save_task(ctx)  # 同一个内存对象再保存
+        reloaded = self.store.get_task(ctx.task_id)
+        self.store.save_task(reloaded)  # 从库里读回来再保存
+        self.assertEqual(self.store.delivery_counts(), {})
+
+    def test_new_delivery_is_still_staged_after_earlier_ones_were_pruned(self):
+        ctx = message()
+        ctx.ns("deliveries")["0:notify:saved:console:0"] = {"kind": "notify", "event": "saved", "target": "console"}
+        self.store.save_task(ctx)
+        self.store.finish_delivery(self.store.claim_deliveries()[0]["id"])
+        self.store.prune_deliveries(done_before=time.time() + 1, failed_before=time.time() + 1)
+        ctx.ns("deliveries")["0:notify:failed:console:0"] = {"kind": "notify", "event": "failed", "target": "console"}
+        self.store.save_task(ctx)
+        self.assertEqual([r["event"] for r in self.store.claim_deliveries()], ["failed"])
+
+    def test_failed_save_does_not_mark_deliveries_as_staged(self):
+        """保存失败时意图仍要保留，下一次保存才能把它写进 Outbox。"""
+        ctx = message()
+        ctx.ns("deliveries")["0:notify:saved:console:0"] = {"kind": "notify", "event": "saved", "target": "console"}
+        with patch("reelay.core.store.tasks.json.dumps", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.store.save_task(ctx)
+        self.store.save_task(ctx)
+        self.assertEqual(self.store.delivery_counts(), {"pending": 1})
 
     def test_saving_a_task_serializes_the_snapshot_once(self):
         ctx = message()

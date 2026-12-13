@@ -20,48 +20,19 @@ import os
 import sys
 import time
 
-from .core import messages, paths, upgrade
+from .core import logsetup, messages, upgrade
 from .core.bootstrap import open_service
-from .core.config import load_config, normalize_config, source_bots
+from .core.config import normalize_config, source_bots
 from .core.contracts import PipelineContext, RawMessage, TaskState
 from .core.pipeline import Pipeline
 from .core.registry import discover
 from .core.store import Store
+from .core.supervise import Tolerance
 from .core.worker import Worker
 
 
 # 审批超时扫描间隔（秒）
 SWEEP_INTERVAL_SEC = 3600
-
-
-# 运行日志按大小轮转：单个文件最多 10 MB，保留 5 个旧文件（reelay.log.1 … .5）
-LOG_MAX_BYTES = 10 * 1024 * 1024
-LOG_BACKUPS = 5
-# 第三方库的 INFO 日志（Telegram 每次拉取更新、每个 HTTP 请求）量大且没有排查价值，只记警告以上
-QUIET_LOGGERS = ("telethon", "httpx", "httpx2", "httpcore", "openai")
-
-
-def _setup_log(*, to_file: bool) -> None:
-    """日志级别取系统配置 runtime.log_level（重启生效）；正常运行时同时写入 data/reelay.log 供管理台查看。"""
-    from logging.handlers import RotatingFileHandler
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
-    level = "INFO"
-    if to_file:
-        paths.LOG.parent.mkdir(parents=True, exist_ok=True)
-        handlers.append(RotatingFileHandler(paths.LOG, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS,
-                                            encoding="utf-8"))
-        try:
-            level = load_config()["runtime"]["log_level"]
-        except ValueError:
-            pass  # 配置无效时启动流程会报出具体原因
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s %(levelname)s %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-        handlers=handlers,
-    )
-    for name in QUIET_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 async def _run_dry() -> int:
@@ -246,14 +217,24 @@ async def _run_live() -> int:
         pipeline.hold_daily(900)  # 日报等启动补拉的消息解析完再发，最多等 15 分钟
 
         async def sweep_loop() -> None:
+            sweep, beat = Tolerance("审批超时扫描"), Tolerance("控制 Bot 心跳")
             interval = SWEEP_INTERVAL_SEC
             while True:
-                await pipeline.sweep_approval_timeouts()
-                store.heartbeat("control_bot", **bot.health())
+                try:
+                    await pipeline.sweep_approval_timeouts()
+                except Exception as exc:  # noqa: BLE001 - 下一个周期再扫；连续失败才让进程退出
+                    sweep.failed(exc)
+                else:
+                    sweep.ok()
                 # 每秒记录连接观察，审批扫描仍按配置间隔进行。
-                for _ in range(interval):
+                for _ in range(interval + 1):
+                    try:
+                        store.heartbeat("control_bot", **bot.health())
+                    except Exception as exc:  # noqa: BLE001
+                        beat.failed(exc)
+                    else:
+                        beat.ok()
                     await asyncio.sleep(1)
-                    store.heartbeat("control_bot", **bot.health())
 
         watch = asyncio.create_task(_restart_watch(store, started))
         tasks = [watch, *(asyncio.create_task(coro) for coro in (
@@ -282,7 +263,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="reelay")
     ap.add_argument("--dry-run", action="store_true", help="无依赖端到端冒烟")
     args = ap.parse_args()
-    _setup_log(to_file=not args.dry_run)
+    logsetup.setup(to_file=not args.dry_run)
     async def run_with_signals():
         import signal
         loop = asyncio.get_running_loop()

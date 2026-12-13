@@ -8,7 +8,8 @@ Docker 部署不在这里升级（换镜像才是升级），管理台只提示�
 - 管理服务由 ``python -m reelay.web`` / ``reelay-web`` 启动（退出后才能原地重启，见 web/app.py 的 main）；
 - 项目目录是 git 克隆，已跟踪的文件没有本地改动。
 
-步骤在后台线程里执行，进度存在 ``plugin_state`` 的 ``update_check/upgrade``，命令输出写 ``data/upgrade.log``：
+步骤在后台线程里执行，进度存在 ``plugin_state`` 的 ``kernel/upgrade``（旧版本存在 ``update_check`` 下，读取时兼容），
+命令输出写 ``data/upgrade.log``：
 1. ``git fetch --tags origin``（GitHub 走代理时 git 也走同一个代理），要求当前提交是 ``v<版本>`` 的祖先（只快进）；
 2. 快进到这个标签；
 3. ``pyproject.toml`` / ``constraints.txt`` 有变化时 ``pip install -c constraints.txt -e ".[all]"``；
@@ -31,10 +32,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import __version__
-from . import paths, proxy, updates
+from . import paths, proxy, versions
 
 log = logging.getLogger("reelay.upgrade")
 
+NAMESPACE = "kernel"
+LEGACY_NAMESPACE = "update_check"  # 旧版本把升级记录存在检查更新插件的命名空间下
 STATE = "upgrade"
 RESTART = "restart"
 LOG_NAME = "upgrade.log"
@@ -62,7 +65,7 @@ def _git(root: Path, *args: str, timeout: float = 30) -> str:
 def blocker(root: Path | None = None) -> str | None:
     """不能一键升级的原因；可以时为 None。"""
     root = root or paths.PROJECT_ROOT
-    if updates.in_docker():
+    if versions.in_docker():
         return "Docker 部署请拉取新镜像升级"
     if os.name != "posix":
         return "只支持在 Linux / macOS 上一键升级"
@@ -81,10 +84,15 @@ def blocker(root: Path | None = None) -> str | None:
     return None
 
 
+def _get(store, key: str) -> Any:
+    found = store.state_get(NAMESPACE, key)
+    return found if found is not None else store.state_get(LEGACY_NAMESPACE, key)
+
+
 def status(store, data_dir: Path, root: Path | None = None) -> dict[str, Any]:
     """能否一键升级，以及最近一次升级的进度；失败时带上升级日志的末尾。"""
     reason = blocker(root)
-    record = store.state_get(updates.NAME, STATE)
+    record = _get(store, STATE)
     if record and record.get("status") == "failed":
         record = {**record, "log": _tail(data_dir / LOG_NAME)}
     return {"supported": reason is None, "reason": reason, "state": record}
@@ -104,12 +112,12 @@ def start(store, target: str, *, data_dir: Path, root: Path | None = None) -> di
         reason = blocker(root)
         if reason:
             raise UpgradeError(reason)
-        current = store.state_get(updates.NAME, STATE) or {}
+        current = _get(store, STATE) or {}
         if current.get("status") in ("running", "restarting"):
             raise UpgradeError("正在升级，请稍候")
         record = {"status": "running", "target": target, "from": __version__, "step": "fetch",
                   "started_at": time.time(), "finished_at": None, "error": None}
-        store.state_set(updates.NAME, STATE, record)
+        store.state_set(NAMESPACE, STATE, record)
     via = proxy.url_for("github")  # 配置在调用方的作用域里，后台线程里读不到
     threading.Thread(target=_run, args=(store, record, root, data_dir / LOG_NAME, via),
                      name="reelay-upgrade", daemon=True).start()
@@ -119,7 +127,7 @@ def start(store, target: str, *, data_dir: Path, root: Path | None = None) -> di
 def _run(store, record: dict, root: Path, log_path: Path, via: str | None) -> None:
     def save(**change: Any) -> None:
         record.update(change)
-        store.state_set(updates.NAME, STATE, record)
+        store.state_set(NAMESPACE, STATE, record)
 
     old, branch, deps_updated = None, False, False
     with log_path.open("w", encoding="utf-8") as out:
@@ -224,27 +232,27 @@ def swap_dist(web: Path) -> None:
 
 def request_restart(store) -> None:
     """请主进程（下次轮询时）与管理服务原地重启。"""
-    store.state_set(updates.NAME, RESTART, {"requested_at": time.time()})
+    store.state_set(NAMESPACE, RESTART, {"requested_at": time.time()})
     if restart_hook is not None:
         restart_hook()
 
 
 def restart_requested(store, since: float) -> bool:
     """主进程用：since（本进程启动时间）之后有没有请求重启。"""
-    request = store.state_get(updates.NAME, RESTART) or {}
+    request = _get(store, RESTART) or {}
     return float(request.get("requested_at") or 0) > since
 
 
 def settle(store) -> None:
     """管理服务启动时核对上一次升级：重启后版本对得上记为完成；升级中途服务退出了记为失败。"""
-    record = store.state_get(updates.NAME, STATE)
+    record = _get(store, STATE)
     if not record or record.get("status") not in ("running", "restarting"):
         return
     if record["status"] == "running":
         record.update(status="failed", error="升级过程中管理服务退出了，请查看升级日志后重试")
-    elif updates.parse_version(__version__) == updates.parse_version(record.get("target")):
+    elif versions.parse_version(__version__) == versions.parse_version(record.get("target")):
         record.update(status="done", error=None)
     else:
         record.update(status="failed", error=f"重启后仍是 v{__version__}，请查看升级日志")
     record["finished_at"] = time.time()
-    store.state_set(updates.NAME, STATE, record)
+    store.state_set(NAMESPACE, STATE, record)

@@ -10,6 +10,7 @@ cachedict==0.0.7
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
 cfgv==3.5.0
 click==8.5.0
+coverage==7.18.0
 colorama==0.4.6 ; sys_platform == 'win32'
 cryptography==50.0.2
 distlib==0.4.4

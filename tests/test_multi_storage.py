@@ -149,24 +149,35 @@ class FakeCloudDriveStorage(ShareStorage):
 
 
 class TestMultiStorageDecoupling(PipelineCase):
-    def test_config_allows_string_dir_ids_for_non_p115_while_strict_for_p115(self):
-        # 非 p115 默认存储允许字符串目录 ID
+    def test_dir_ids_are_checked_by_the_storage_that_uses_them(self):
+        reg = discover()
+        reg.add_provider("storage", FakeCloudDriveStorage())
+
+        def check(config):
+            reg.validate_config(normalize_config(config))
+
+        # 非 p115 默认存储允许字符串目录 ID（格式由它自己的 validate_dir_id 决定）
         cfg = normalize_config({
             "save_dirs": {"剧集": "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs", "默认": "root_folder"},
             "defaults": {"storage": "cloudx", "save_to": "默认"},
         })
         self.assertEqual(cfg["save_dirs"]["剧集"], "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs")
+        reg.validate_config(cfg)
         # 混用时：p115 来源指向的别名必须数字 CID，非 p115 来源指向的别名可用字符串 ID
-        mixed = normalize_config({
+        mixed = {
             "save_dirs": {"默认": "0", "云盘剧集": "folder_tv_abc"},
             "defaults": {"storage": "p115", "save_to": "默认"},
             "sources": [{"bot": "@cloudx_bot", "storage": "cloudx", "save_to": "云盘剧集"}],
-        })
-        self.assertEqual(mixed["save_dirs"]["云盘剧集"], "folder_tv_abc")
-        # p115 使用非数字 CID 仍严格报错
+        }
+        check(mixed)
+        # p115 使用非数字 CID 仍严格报错；来源指向别的存储的别名则按那个存储的规则
         with self.assertRaisesRegex(ValueError, "CID"):
-            normalize_config({"save_dirs": {"默认": "folder_not_numeric"}, "defaults": {"storage": "p115", "save_to": "默认"}})
-        # 含冒号的目录 ID 一律拒绝（防止污染去重前缀分隔符）
+            check({"save_dirs": {"默认": "folder_not_numeric"}, "defaults": {"storage": "p115", "save_to": "默认"}})
+        with self.assertRaisesRegex(ValueError, "云盘剧集.*CloudX"):
+            check({**mixed, "save_dirs": {"默认": "0", "云盘剧集": "bad id!"}})
+        with self.assertRaisesRegex(ValueError, "默认.*CID"):  # 又有 p115 来源指向它：也要数字
+            check({**mixed, "save_dirs": {"默认": "folder_x", "云盘剧集": "folder_tv_abc"}})
+        # 含冒号的目录 ID 一律拒绝（防止污染去重前缀分隔符）；这是通用规则，读配置时就拒绝
         with self.assertRaisesRegex(ValueError, "冒号"):
             normalize_config({"save_dirs": {"默认": "bad:id"}, "defaults": {"storage": "cloudx", "save_to": "默认"}})
 
@@ -266,3 +277,39 @@ class TestMultiStorageWebBrowse(WebCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestProviderRoutes(unittest.TestCase):
+    """存储 Provider 自带管理台接口：声明 web_router 即被挂载，管理服务不认识具体的网盘。"""
+
+    def test_routes_declared_by_a_storage_are_mounted(self):
+        from fastapi import APIRouter, FastAPI
+        from starlette.testclient import TestClient
+
+        from reelay.core.registry import Registry
+        from reelay.web.app import mount_provider_routes
+
+        class WithRoutes(FakeCloudDriveStorage):
+            @staticmethod
+            def web_router(service):
+                api = APIRouter()
+
+                @api.get("/api/cloudx/ping")
+                async def ping():
+                    return {"service": service}
+
+                return api
+
+        registry = Registry()
+        registry.add_provider("storage", WithRoutes())
+        registry.add_provider("storage", type("Plain", (), {"name": "plain"})())  # 没有 web_router 的存储
+        app = FastAPI()
+        mount_provider_routes(app, registry, "svc")
+        self.assertEqual(TestClient(app).get("/api/cloudx/ping").json(), {"service": "svc"})
+
+    def test_the_115_routes_come_from_its_provider(self):
+        from reelay.providers.storage import P115Storage
+        api = P115Storage.web_router(object())
+        paths = {route.path for route in api.routes}
+        self.assertIn("/api/auth115/status", paths)
+        self.assertIn("/api/auth115/cookie/qr", paths)

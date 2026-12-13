@@ -8,15 +8,19 @@ import time
 from unittest.mock import patch
 
 from reelay.core.config import normalize_config
-from reelay.core.contracts import ParsedResource, StorageBusy, TaskState
+from reelay.providers.storage.auth115 import is_auth_failure
+from reelay.core.contracts import MAX_AUTO_RETRIES, ParsedResource, StorageBusy, TaskState
 from reelay.core.registry import Registry
-from reelay.core.worker import COOLDOWN_ALERT, Worker
+from reelay.core.supervise import Tolerance
+from reelay.core.worker import Worker
+from reelay.providers.storage.p115 import P115Storage
 
 from tests.fakes import PipelineCase, message
 
 
 class FailingStorage:
     name = "p115"
+    is_auth_failure = staticmethod(is_auth_failure)  # 鉴权失效的判定由存储提供，Worker 不认识具体的网盘
 
     def __init__(self, error):
         self.error = error
@@ -49,6 +53,17 @@ class TestWorkerBackoffAndAuthPause(PipelineCase):
         self.assertGreater(row["not_before"], time.time())
         self.assertEqual(self.store.list_by_state(TaskState.QUEUED, due_only=True), [])
 
+    async def test_auth_pause_message_comes_from_the_storage_provider(self):
+        registry = Registry()
+        storage = FailingStorage("{'state': False, 'error': '请重新登录', 'errno': 99}")
+        storage.display_name, storage.relogin_hint = "CloudX", "在 CloudX 控制台重新授权"
+        registry.add_provider("storage", storage)
+        worker = Worker(self.pipeline(registry=registry), self.store)
+        ctx = self.queued()
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        self.assertEqual(worker.storage_paused, "CloudX 返回鉴权失败（需要重新登录），转存与整理已暂停；"
+                                                "请在 CloudX 控制台重新授权，恢复后自动继续")
+
     async def test_auth_failure_pauses_storage_without_consuming_retries(self):
         worker = self.worker("{'state': False, 'error': '请重新登录', 'errno': 99}")
         ctx = self.queued()
@@ -64,6 +79,51 @@ class TestWorkerBackoffAndAuthPause(PipelineCase):
         self.assertIsNone(worker.storage_paused)
         self.assertEqual(self.store.active_alerts(), [])
 
+    async def test_auto_retry_backoff_lasts_minutes_not_seconds(self):
+        """115 或网络抖动常持续几十秒到几分钟：退避要覆盖这个量级，不能十几秒内就用完重试次数。"""
+        from reelay.core.worker import RETRY_BACKOFF_SEC, retry_delay
+        self.assertEqual(len(RETRY_BACKOFF_SEC), MAX_AUTO_RETRIES)
+        total = 0
+        for count in range(1, MAX_AUTO_RETRIES + 1):
+            delays = {retry_delay(count) for _ in range(50)}
+            base = RETRY_BACKOFF_SEC[count - 1]
+            self.assertTrue(all(0.8 * base <= d <= 1.2 * base for d in delays))
+            self.assertGreater(len(delays), 1)  # 带抖动：同时失败的任务不会在同一秒一起重试
+            total += base
+        self.assertGreaterEqual(total, 600)
+        self.assertEqual(sorted(RETRY_BACKOFF_SEC), list(RETRY_BACKOFF_SEC))  # 逐次拉长
+
+    async def test_failed_task_waits_the_backoff_before_the_next_attempt(self):
+        worker = self.worker("网络抖动")
+        ctx = self.queued()
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        not_before = self.store._conn.execute("SELECT not_before FROM tasks").fetchone()[0]
+        self.assertGreaterEqual(not_before - time.time(), 0.8 * 30 - 1)  # 第一次失败至少等半分钟左右
+
+    async def test_uncaught_error_retries_from_the_stage_that_failed_not_a_stale_one(self):
+        """解析失败留下的 retry_from 不能让后来在转存阶段抛出的异常退回到解析阶段（重复调用 AI、重新决策）。"""
+        worker = self.worker("x")
+        ctx = self.queued()
+        ctx.ns("task")["retry_from"] = "received"  # 早先解析失败留下的旧值
+        self.store.save_task(ctx)
+        with patch.object(worker.pipeline, "execute_save", side_effect=RuntimeError("钩子失败")):
+            await worker._handle(ctx.task_id, TaskState.QUEUED)
+        row = self.store._conn.execute("SELECT state, retries FROM tasks").fetchone()
+        self.assertEqual((row["state"], row["retries"]), ("queued", 1))
+        self.assertEqual(self.store.get_task(ctx.task_id).ns("task")["retry_from"], "queued")
+
+    async def test_error_after_the_transfer_finished_retries_from_stored(self):
+        worker = self.worker("x")
+        ctx = self.queued()
+
+        async def finish_then_fail(task):
+            task.state = TaskState.ORGANIZING  # 转存已核验落库，整理阶段抛出了未捕获的异常
+            raise RuntimeError("整理异常")
+
+        with patch.object(worker.pipeline, "execute_save", side_effect=finish_then_fail):
+            await worker._handle(ctx.task_id, TaskState.QUEUED)
+        self.assertEqual(self.store._conn.execute("SELECT state FROM tasks").fetchone()[0], "stored")
+
     async def test_deterministic_failures_are_not_auto_retried(self):
         worker = self.worker("x")
         ctx = self.queued()
@@ -73,6 +133,90 @@ class TestWorkerBackoffAndAuthPause(PipelineCase):
         worker._schedule_retry(ctx.task_id, TaskState.QUEUED)
         self.assertEqual(self.store.get_task(ctx.task_id).state, TaskState.FAILED)
 
+
+
+class TestSupervision(PipelineCase):
+    """监控循环：偶发错误不让主进程退出；连续失败才抛出；心跳不被慢速的 115 调用拖住。"""
+
+    def test_tolerance_raises_only_after_consecutive_failures(self):
+        tolerance = Tolerance("测试循环", limit=3)
+        error = RuntimeError("boom")
+        for _ in range(2):
+            tolerance.failed(error)
+        tolerance.ok()  # 成功一次，计数清零
+        for _ in range(2):
+            tolerance.failed(error)
+        with self.assertRaises(RuntimeError):
+            tolerance.failed(error)
+
+    async def test_monitor_survives_occasional_errors(self):
+        worker = Worker(self.pipeline(), self.store)
+        calls = []
+
+        async def check_auth():
+            calls.append(1)
+            if len(calls) <= 2:
+                raise RuntimeError("构造 115 客户端失败")
+            worker._stop.set()
+
+        worker._next_auth_check = 0.0
+        with patch.object(worker, "check_auth", check_auth), patch("reelay.core.worker.MONITOR_INTERVAL", 0.01):
+            await asyncio.wait_for(worker._monitor(), timeout=3)
+        self.assertEqual(len(calls), 3)  # 前两次出错后继续，没有把整个进程带走
+
+    async def test_monitor_gives_up_after_too_many_consecutive_failures(self):
+        worker = Worker(self.pipeline(), self.store)
+
+        async def check_auth():
+            raise RuntimeError("一直失败")
+
+        with patch.object(worker, "check_auth", check_auth), patch("reelay.core.worker.MONITOR_INTERVAL", 0.001):
+            with self.assertRaisesRegex(RuntimeError, "一直失败"):
+                await asyncio.wait_for(worker._monitor(), timeout=3)
+
+    async def test_heartbeat_keeps_beating_while_a_115_call_is_slow(self):
+        """115 请求卡住时监控循环停在那里，心跳不能跟着停（compose 健康检查 30 秒没有心跳就判为不健康）。"""
+        worker = Worker(self.pipeline(), self.store)
+        release = asyncio.Event()
+
+        async def slow_check_auth():
+            await release.wait()
+
+        worker._next_auth_check = 0.0
+        with patch.object(worker, "check_auth", slow_check_auth), patch("reelay.core.worker.MONITOR_INTERVAL", 0.01), \
+                patch("reelay.core.worker.PULSE_INTERVAL", 0.01), \
+                patch.object(worker.store, "heartbeat", wraps=worker.store.heartbeat) as heartbeat:
+            tasks = [asyncio.create_task(worker._monitor()), asyncio.create_task(worker._pulse())]
+            try:
+                await asyncio.sleep(0.15)
+                self.assertFalse(tasks[0].done())  # 监控还卡在 check_auth 里
+                self.assertGreater(heartbeat.call_count, 3)  # 心跳在独立的循环里继续记录
+                self.assertEqual(self.store.health_status()["worker"]["status"], "running")
+            finally:
+                release.set()
+                worker._stop.set()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def test_config_reload_is_not_delayed_by_slow_monitor_calls(self):
+        worker = Worker(self.pipeline(), self.store)
+        reloads = []
+        worker.pipeline.reload_config = lambda: reloads.append(1)
+        release = asyncio.Event()
+
+        async def slow_check_auth():
+            await release.wait()
+
+        worker._next_auth_check = 0.0
+        with patch.object(worker, "check_auth", slow_check_auth), patch("reelay.core.worker.MONITOR_INTERVAL", 0.01), \
+                patch("reelay.core.worker.PULSE_INTERVAL", 0.01):
+            tasks = [asyncio.create_task(worker._monitor()), asyncio.create_task(worker._pulse())]
+            try:
+                await asyncio.sleep(0.1)
+                self.assertGreater(len(reloads), 3)
+            finally:
+                release.set()
+                worker._stop.set()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class BusyStorage:
@@ -86,6 +230,14 @@ class BusyStorage:
 
 
 class TestStorageBusy(PipelineCase):
+    def worker_for(self, credentials):
+        """Worker 的风控冷却由存储 Provider 提供：注册真实的 P115Storage，换成测试用的凭证中心。"""
+        storage = P115Storage()
+        storage._auth = credentials
+        registry = Registry()
+        registry.add_provider("storage", storage)
+        return Worker(self.pipeline(registry=registry), self.store)
+
     async def test_busy_storage_defers_the_task_without_failing_or_retrying(self):
         until = time.time() + 600
         registry = Registry()
@@ -105,45 +257,41 @@ class TestStorageBusy(PipelineCase):
         self.assertEqual(self.store.delivery_counts(), {})
 
     async def test_risk_cooldown_pauses_storage_until_it_ends(self):
-        from reelay.core import auth115
+        from reelay.providers.storage import auth115
         credentials = auth115.CredentialStore()
-        worker = Worker(self.pipeline(), self.store)
-        with patch.object(auth115, "get_store", lambda: credentials):
-            credentials._enter_cooldown("操作太频繁")
-            worker.check_cooldown()
-            self.assertIn("风控", worker.storage_paused)
-            self.assertEqual(self.store.active_alerts()[0]["key"], COOLDOWN_ALERT)
-            credentials._cooldown_until = 0
-            worker.check_cooldown()
+        worker = self.worker_for(credentials)
+        credentials._enter_cooldown("操作太频繁")
+        worker.check_cooldown()
+        self.assertIn("风控", worker.storage_paused)
+        self.assertEqual(self.store.active_alerts()[0]["key"], P115Storage.cooldown_alert_key)
+        credentials._cooldown_until = 0
+        worker.check_cooldown()
         self.assertIsNone(worker.storage_paused)
         self.assertEqual(self.store.active_alerts(), [])
 
 
     async def test_cooldown_survives_a_restart(self):
-        from reelay.core import auth115
+        from reelay.providers.storage import auth115
         before = auth115.CredentialStore()
-        with patch.object(auth115, "get_store", lambda: before):
-            before._enter_cooldown("操作太频繁")
-            Worker(self.pipeline(), self.store).check_cooldown()
+        before._enter_cooldown("操作太频繁")
+        self.worker_for(before).check_cooldown()
         until = before.cooldown()[0]
         after = auth115.CredentialStore()  # 主进程重启：冷却只在内存里，新进程的凭证中心没有冷却
-        restarted = Worker(self.pipeline(), self.store)
-        with patch.object(auth115, "get_store", lambda: after):
-            restarted.check_cooldown()
-            self.assertIn("风控", restarted.storage_paused)  # 接着冷却
-            self.assertAlmostEqual(after.cooldown()[0], until, places=3)
-            self.assertEqual(self.store.active_alerts()[0]["key"], COOLDOWN_ALERT)
-            after._cooldown_until = 0
-            restarted.check_cooldown()
+        restarted = self.worker_for(after)
+        restarted.check_cooldown()
+        self.assertIn("风控", restarted.storage_paused)  # 接着冷却
+        self.assertAlmostEqual(after.cooldown()[0], until, places=3)
+        self.assertEqual(self.store.active_alerts()[0]["key"], P115Storage.cooldown_alert_key)
+        after._cooldown_until = 0
+        restarted.check_cooldown()
         self.assertIsNone(restarted.storage_paused)
         self.assertEqual(self.store.active_alerts(), [])
 
     async def test_stale_cooldown_alert_is_cleared_on_start(self):
         # 上次冷却期间重启、冷却没有存下来：告警一直显示生效中，下次真的触发风控也不会再提醒
-        self.store.raise_alert(COOLDOWN_ALERT, "115 触发风控，转存与整理暂停到 20:19", ["console"])
-        from reelay.core import auth115
-        with patch.object(auth115, "get_store", lambda: auth115.CredentialStore()):
-            Worker(self.pipeline(), self.store).check_cooldown()
+        self.store.raise_alert(P115Storage.cooldown_alert_key, "115 触发风控，转存与整理暂停到 20:19", ["console"])
+        from reelay.providers.storage import auth115
+        self.worker_for(auth115.CredentialStore()).check_cooldown()
         self.assertEqual(self.store.active_alerts(), [])
         recovered = [json.loads(r[0])["text"] for r in self.store._conn.execute(
             "SELECT snapshot FROM outbox WHERE event='recovered'")]

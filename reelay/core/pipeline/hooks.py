@@ -63,7 +63,8 @@ class _DeliveryMixin:
                     else task.get("failures", 0) if kind == "event" and event == "on_failed" else 0)
         generation = task.get("generation", 0)
         key = f"{generation}:{kind}:{event}:{target}:{sequence}"
-        ctx.ns("deliveries")[key] = {"kind": kind, "event": event, "target": target}
+        # setdefault：同一个键再次登记时保留已入库的 staged 标记，不会因为重复登记而重新投递
+        ctx.ns("deliveries").setdefault(key, {"kind": kind, "event": event, "target": target})
 
     async def emit(self, event: str, ctx: PipelineContext, *, persist: bool = True) -> None:
         if event == "on_failed":

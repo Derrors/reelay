@@ -7,29 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from ..core.contracts import StorageBrowseError
-
-
-def _cooldown_key(storage) -> tuple[str, str]:
-    custom = getattr(storage, "cooldown_state_key", None)
-    if custom:
-        return tuple(custom)
-    name = getattr(storage, "name", "p115")
-    return ("kernel", "p115_cooldown" if name == "p115" else f"{name}_cooldown")
-
-
-def _sync_from_db(db, storage) -> None:
-    if hasattr(storage, "sync_cooldown"):
-        storage.sync_cooldown(db.state_get(*_cooldown_key(storage)))
-
-
-def _sync_to_db(db, storage) -> None:
-    cooling = storage.cooldown() if hasattr(storage, "cooldown") else None
-    if not cooling:
-        return
-    key = _cooldown_key(storage)
-    saved = db.state_get(*key) or {}
-    if cooling[0] > float(saved.get("until") or 0):
-        db.state_set(*key, {"until": cooling[0], "reason": cooling[1]})
+from ..core import cooldown
 
 
 def router(service) -> APIRouter:
@@ -51,12 +29,12 @@ def router(service) -> APIRouter:
                 target = storage.validate_dir_id(target)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _sync_from_db(service.store, storage)
+        cooldown.sync_from_db(service.store, storage, cooldown.storage_key(storage))
         try:
             return await asyncio.to_thread(storage.browse, target, offset, limit)
         except StorageBrowseError as exc:
             return JSONResponse(status_code=exc.status, content={"detail": str(exc), "code": exc.code})
         finally:
-            _sync_to_db(service.store, storage)
+            cooldown.sync_to_db(service.store, storage, cooldown.storage_key(storage))
 
     return api

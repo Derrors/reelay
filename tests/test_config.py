@@ -78,7 +78,7 @@ class TestFileStructure(unittest.TestCase):
 class TestPluginSettings(unittest.TestCase):
     def test_builtin_plugin_settings_live_in_the_plugin_directory(self):
         # 内置插件的默认设置与校验在 reelay/plugins/<名>/settings.py，core 按目录找到它们
-        from reelay.core.config import builtin_settings
+        from reelay.core.registry import builtin_settings
         from reelay.plugins.organizer import settings
         self.assertIs(builtin_settings()["organizer"], settings)
         organizer = normalize_config({})["plugins"]["organizer"]
@@ -183,7 +183,7 @@ class TestSharedSourceCards(unittest.TestCase):
 
 class TestTaskRetention(unittest.TestCase):
     def test_zero_or_at_least_thirty_days(self):
-        self.assertEqual(normalize_config({})["runtime"]["task_retention_days"], 0)
+        self.assertEqual(normalize_config({})["runtime"]["task_retention_days"], 180)  # 默认保留半年，0 才是一直保留
         for days in (0, 30, 3650):
             self.assertEqual(normalize_config({"runtime": {"task_retention_days": days}})["runtime"]["task_retention_days"], days)
         for days in (1, 29, 3651, -1, "30", 30.5, True):

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from ..contracts import StorageBusy
+from ....core.contracts import StorageBusy
 from .errors import (
     AUTH_ERRNOS,
     AuthState,

@@ -6,7 +6,7 @@ import time
 from typing import Any
 from urllib.error import HTTPError
 
-from ...core.auth115 import AUTH_ERRNOS, OPEN_AUTH_CODES, is_auth_error
+from .auth115 import AUTH_ERRNOS, OPEN_AUTH_CODES, is_auth_error
 from ...core.contracts import StorageBrowseError, StorageBusy
 from .selection import drive_entry
 

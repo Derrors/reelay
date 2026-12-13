@@ -16,78 +16,81 @@ from pathlib import Path
 from unittest.mock import patch
 
 from reelay import __version__
-from reelay.core import updates, upgrade
+from reelay.core import runtime, upgrade, versions
 from reelay.core.contracts import PipelineContext, RawMessage
-from reelay.plugins.update_check import render
+from reelay.plugins.update_check import NAME, releases, render
 
 from tests.fakes import PipelineCase, ServiceCase, WebCase
 
-RELEASE = {"tag_name": "v99.0.0", "html_url": f"{updates.RELEASES}/tag/v99.0.0", "published_at": "2026-11-06T00:00:00Z",
+RELEASE = {"tag_name": "v99.0.0", "html_url": f"{releases.RELEASES}/tag/v99.0.0", "published_at": "2026-11-06T00:00:00Z",
            "body": "### 修复\n\n- 修复 <广告> 误判。\n- 偏好判断更稳。"}
 LATEST = {"version": "99.0.0", "url": RELEASE["html_url"], "notes": RELEASE["body"], "published_at": RELEASE["published_at"]}
 
 
 class TestVersions(unittest.TestCase):
     def test_only_release_versions_are_compared(self):
-        self.assertEqual(updates.parse_version("v1.5.2"), (1, 5, 2))
+        self.assertEqual(versions.parse_version("v1.5.2"), (1, 5, 2))
         for text in ("1.6.0-rc.1", "1.6", "latest", None):
-            self.assertIsNone(updates.parse_version(text), text)
-        self.assertTrue(updates.newer("1.10.0", "1.9.9"))
-        self.assertFalse(updates.newer("1.5.2", "1.5.2"))
-        self.assertFalse(updates.newer("1.5.1", "1.5.2"))  # 本地版本更新（开发中）不提示
-        self.assertFalse(updates.newer(None, "1.5.2"))
+            self.assertIsNone(versions.parse_version(text), text)
+        self.assertTrue(versions.newer("1.10.0", "1.9.9"))
+        self.assertFalse(versions.newer("1.5.2", "1.5.2"))
+        self.assertFalse(versions.newer("1.5.1", "1.5.2"))  # 本地版本更新（开发中）不提示
+        self.assertFalse(versions.newer(None, "1.5.2"))
 
     def test_pinned_version_comes_from_the_deployment(self):
         for value, expected in (("1.5.2", "1.5.2"), ("latest", None), ("", None)):
             with patch.dict(os.environ, {"REELAY_VERSION": value}):
-                self.assertEqual(updates.pinned_version(), expected, value)
+                self.assertEqual(versions.pinned_version(), expected, value)
 
     def test_release_is_read_from_github(self):
         def reply(body):
             return patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(body).encode()))
         with reply(RELEASE):
-            self.assertEqual(updates.fetch_latest(), LATEST)
+            self.assertEqual(releases.fetch_latest(), LATEST)
         with reply({**RELEASE, "html_url": "https://evil.example/x"}):  # 链接只认这个仓库的发布页
-            self.assertEqual(updates.fetch_latest()["url"], updates.RELEASES)
+            self.assertEqual(releases.fetch_latest()["url"], releases.RELEASES)
         with reply({**RELEASE, "tag_name": "nightly"}), self.assertRaises(ValueError):
-            updates.fetch_latest()
+            releases.fetch_latest()
 
     def test_errors_never_carry_the_raw_exception(self):
-        limited = urllib.error.HTTPError(updates.LATEST_API, 403, "rate limited", None, None)
-        self.assertIn("限制了查询频率", updates.describe(limited))
-        self.assertNotIn("secret", updates.describe(OSError("http://me:secret@proxy")))
+        limited = urllib.error.HTTPError(releases.LATEST_API, 403, "rate limited", None, None)
+        self.assertIn("限制了查询频率", releases.describe(limited))
+        self.assertNotIn("secret", releases.describe(OSError("http://me:secret@proxy")))
 
 
 class TestCheck(PipelineCase):
+    def state(self):
+        return runtime.PluginState(self.store, NAME)
+
     def test_result_is_cached_and_failures_keep_the_last_release(self):
         t = 1_800_000_000
-        with patch.object(updates, "fetch_latest", return_value=LATEST) as fetch:
-            result = updates.check(self.store, now=t)
+        with patch.object(releases, "fetch_latest", return_value=LATEST) as fetch:
+            result = releases.check(self.state(), now=t)
             self.assertEqual((result["latest"], result["available"], result["current"]), ("99.0.0", True, __version__))
-            updates.check(self.store, now=t + updates.CHECK_INTERVAL - 1)
+            releases.check(self.state(), now=t + releases.CHECK_INTERVAL - 1)
             self.assertEqual(fetch.call_count, 1)
-            updates.check(self.store, now=t + 1, force=True)  # 管理台「检查更新」
+            releases.check(self.state(), now=t + 1, force=True)  # 管理台「检查更新」
             self.assertEqual(fetch.call_count, 2)
-        with patch.object(updates, "fetch_latest", side_effect=TimeoutError()) as fetch:
-            result = updates.check(self.store, force=True, now=t + 2)
+        with patch.object(releases, "fetch_latest", side_effect=TimeoutError()) as fetch:
+            result = releases.check(self.state(), force=True, now=t + 2)
             self.assertEqual((result["latest"], result["available"]), ("99.0.0", True))
             self.assertIn("超时", result["error"])
-            updates.check(self.store, now=t + 2 + updates.RETRY_INTERVAL - 1)
+            releases.check(self.state(), now=t + 2 + releases.RETRY_INTERVAL - 1)
             self.assertEqual(fetch.call_count, 1)
-            updates.check(self.store, now=t + 2 + updates.RETRY_INTERVAL)  # 失败后一小时再试，不等六小时
+            releases.check(self.state(), now=t + 2 + releases.RETRY_INTERVAL)  # 失败后一小时再试，不等六小时
             self.assertEqual(fetch.call_count, 2)
 
     def test_each_new_version_is_announced_once(self):
-        result = updates.status({"release": LATEST})
-        self.assertTrue(updates.take_notice(self.store, result))
-        self.assertFalse(updates.take_notice(self.store, result))
-        self.assertTrue(updates.take_notice(self.store, updates.status({"release": {**LATEST, "version": "99.1.0"}})))
-        self.assertFalse(updates.take_notice(self.store, updates.status({"release": {**LATEST, "version": "0.0.1"}})))
+        result = releases.status({"release": LATEST})
+        self.assertTrue(releases.take_notice(self.state(), result))
+        self.assertFalse(releases.take_notice(self.state(), result))
+        self.assertTrue(releases.take_notice(self.state(), releases.status({"release": {**LATEST, "version": "99.1.0"}})))
+        self.assertFalse(releases.take_notice(self.state(), releases.status({"release": {**LATEST, "version": "0.0.1"}})))
 
 
 class TestNotice(unittest.TestCase):
     def result(self, **change):
-        return {**updates.status({"release": LATEST}), "docker": True, "pinned": None, **change}
+        return {**releases.status({"release": LATEST}), "docker": True, "pinned": None, **change}
 
     def test_notice_lists_the_changes_and_how_to_upgrade(self):
         text = render(self.result())
@@ -102,36 +105,42 @@ class TestNotice(unittest.TestCase):
 class TestUpdatePlugin(ServiceCase):
     def setUp(self):
         super().setUp()
-        self.plugin = next(x for x in self.registry.listeners["on_daily"] if x.name == updates.NAME)
+        self.plugin = next(x for x in self.registry.listeners["on_daily"] if x.name == NAME)
 
     async def daily(self) -> list[str]:
         ctx = PipelineContext(raw=RawMessage(source="system", msg_id="daily", text=""), task_id="daily-x")
-        with patch.object(updates, "fetch_latest", return_value=LATEST), self.pl.scope(self.pl.cfg):
+        with patch.object(releases, "fetch_latest", return_value=LATEST), self.pl.scope(self.pl.cfg):
             await self.plugin.handle(ctx)
         return [json.loads(row[0])["text"] for row in self.store._conn.execute(
             "SELECT snapshot FROM outbox WHERE kind='notice' ORDER BY id")]
 
     async def test_bot_announces_a_new_version_once(self):
         self.assertEqual(len(await self.daily()), 1)
-        self.store.state_set(updates.NAME, "latest", {})  # 第二天重新查询，仍是同一个版本
+        self.store.state_set(NAME, "latest", {})  # 第二天重新查询，仍是同一个版本
         self.assertEqual(len(await self.daily()), 1)
 
     async def test_bot_notice_can_be_turned_off(self):
-        self.configure({**self.CFG, "plugins": {updates.NAME: {"notify": False}}})
+        self.configure({**self.CFG, "plugins": {NAME: {"notify": False}}})
         self.assertEqual(await self.daily(), [])
-        self.assertEqual(self.store.state_get(updates.NAME, "latest")["release"]["version"], "99.0.0")  # 仍会检查
+        self.assertEqual(self.store.state_get(NAME, "latest")["release"]["version"], "99.0.0")  # 仍会检查
 
     async def test_turning_the_plugin_off_stops_checking(self):
-        self.configure({**self.CFG, "plugins": {updates.NAME: {"enabled": False}}})
-        with patch.object(updates, "fetch_latest") as fetch:
+        self.configure({**self.CFG, "plugins": {NAME: {"enabled": False}}})
+        with patch.object(releases, "fetch_latest") as fetch:
             result = await self.service.update_status(force=True)
         fetch.assert_not_called()
         self.assertEqual((result["enabled"], result["available"], result["current"]), (False, False, __version__))
 
+    async def test_upgrade_needs_the_plugin_that_provides_the_check(self):
+        from reelay.core.service import ConflictError
+        self.configure({**self.CFG, "plugins": {NAME: {"enabled": False}}})
+        with self.assertRaisesRegex(ConflictError, "已关闭"):
+            await self.service.start_upgrade()
+
 
 class TestUpdateApi(WebCase):
     def test_console_reads_and_rechecks_the_latest_release(self):
-        with patch.object(updates, "fetch_latest", return_value=LATEST) as fetch:
+        with patch.object(releases, "fetch_latest", return_value=LATEST) as fetch:
             data = self.client.get("/api/update").json()
             self.assertEqual((data["enabled"], data["latest"], data["available"]), (True, "99.0.0", True))
             self.client.get("/api/update")
@@ -153,7 +162,7 @@ class TestSourceUpgrade(PipelineCase):
         self.addCleanup(env.stop)
         self.restarts = []
         for patcher in (patch.object(upgrade, "restart_hook", lambda: self.restarts.append(1)),
-                        patch.object(updates, "in_docker", return_value=False)):
+                        patch.object(versions, "in_docker", return_value=False)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.remote = self.root / "remote"
@@ -192,7 +201,7 @@ class TestSourceUpgrade(PipelineCase):
         for thread in threading.enumerate():
             if thread.name == "reelay-upgrade":
                 thread.join(30)
-        return self.store.state_get(updates.NAME, upgrade.STATE)
+        return self.store.state_get(upgrade.NAMESPACE, upgrade.STATE)
 
     def head(self):
         return self.git(self.code, "rev-parse", "HEAD")
@@ -256,20 +265,29 @@ class TestSourceUpgrade(PipelineCase):
         self.assertIn("不是 git 克隆", upgrade.blocker(self.remote / "web"))
         with patch.object(upgrade, "restart_hook", None):
             self.assertIn("python -m reelay.web", upgrade.blocker(self.code))
-        with patch.object(updates, "in_docker", return_value=True):
+        with patch.object(versions, "in_docker", return_value=True):
             self.assertIn("拉取新镜像", upgrade.blocker(self.code))
 
     def test_restart_settles_the_result(self):
         record = {"status": "restarting", "target": __version__, "from": "1.0.0"}
-        self.store.state_set(updates.NAME, upgrade.STATE, record)
+        self.store.state_set(upgrade.NAMESPACE, upgrade.STATE, record)
         upgrade.settle(self.store)
-        self.assertEqual(self.store.state_get(updates.NAME, upgrade.STATE)["status"], "done")
-        self.store.state_set(updates.NAME, upgrade.STATE, {**record, "target": "99.0.0"})
+        self.assertEqual(self.store.state_get(upgrade.NAMESPACE, upgrade.STATE)["status"], "done")
+        self.store.state_set(upgrade.NAMESPACE, upgrade.STATE, {**record, "target": "99.0.0"})
         upgrade.settle(self.store)
-        self.assertIn(f"重启后仍是 v{__version__}", self.store.state_get(updates.NAME, upgrade.STATE)["error"])
-        self.store.state_set(updates.NAME, upgrade.STATE, {**record, "status": "running"})
+        self.assertIn(f"重启后仍是 v{__version__}", self.store.state_get(upgrade.NAMESPACE, upgrade.STATE)["error"])
+        self.store.state_set(upgrade.NAMESPACE, upgrade.STATE, {**record, "status": "running"})
         upgrade.settle(self.store)
-        self.assertIn("管理服务退出", self.store.state_get(updates.NAME, upgrade.STATE)["error"])
+        self.assertIn("管理服务退出", self.store.state_get(upgrade.NAMESPACE, upgrade.STATE)["error"])
+
+    def test_record_left_by_an_older_version_under_the_plugin_name_is_still_settled(self):
+        # 旧版本把升级记录写在 update_check 命名空间下，升级重启后的新版本要认得它
+        self.store.state_set(upgrade.LEGACY_NAMESPACE, upgrade.STATE,
+                             {"status": "restarting", "target": __version__, "from": "1.0.0"})
+        self.assertEqual(upgrade.status(self.store, self.root)["state"]["status"], "restarting")
+        upgrade.settle(self.store)
+        self.assertEqual(self.store.state_get(upgrade.NAMESPACE, upgrade.STATE)["status"], "done")
+        self.assertEqual(upgrade.status(self.store, self.root)["state"]["status"], "done")
 
 
 class TestBuildHelpers(unittest.TestCase):
@@ -303,8 +321,8 @@ class TestWorkerRestart(PipelineCase):
 
 class TestUpgradeApi(WebCase):
     def test_docker_deployments_only_check(self):
-        with patch.object(updates, "fetch_latest", return_value=LATEST), \
-                patch.object(updates, "in_docker", return_value=True), \
+        with patch.object(releases, "fetch_latest", return_value=LATEST), \
+                patch.object(versions, "in_docker", return_value=True), \
                 patch.object(upgrade, "restart_hook", lambda: None):
             data = self.client.get("/api/update").json()
             self.assertEqual((data["upgrade"]["supported"], data["upgrade"]["reason"]),

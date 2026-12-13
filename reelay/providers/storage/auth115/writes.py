@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from ..contracts import StorageBusy
+from ....core.contracts import StorageBusy
 from .errors import OPEN_AUTH_CODES, _not_sent, _rejected, _still_busy, is_auth_error
 
 log = logging.getLogger("reelay.115auth")

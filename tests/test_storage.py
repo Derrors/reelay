@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from reelay.core import works
-from reelay.core.auth115 import CredentialStore
+from reelay.providers.storage.auth115 import CredentialStore
 from reelay.core.config import normalize_config
 from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, StorageBusy, TaskState
 from reelay.core.pipeline import Pipeline

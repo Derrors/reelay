@@ -13,7 +13,8 @@ from unittest.mock import patch
 from reelay import agent_tools
 from reelay.agent_tools import AgentTools
 from reelay.control import assistant
-from reelay.core import auth115, secret_store
+from reelay.core import secret_store
+from reelay.providers.storage import auth115
 from reelay.core.config import normalize_config
 from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from reelay.core.pipeline import Pipeline
