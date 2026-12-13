@@ -26,7 +26,7 @@ export function ErrorState({ title, error, onRetry, retrying, className }: {
 /** 已有数据时刷新失败：数据照常显示，上方一行提示。 */
 export function RefreshError({ error, onRetry, className }: { error: string; onRetry?: () => void; className?: string }) {
   return (
-    <div role="alert" className={cn('mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-sm text-destructive', className)}>
+    <div role="alert" className={cn('mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-sm text-destructive-ink', className)}>
       <span className="flex min-w-0 items-center gap-2"><CircleAlert className="size-4 shrink-0" />{error}</span>
       {onRetry ? <Button variant="outline" size="sm" className="shrink-0 bg-card" onClick={onRetry}>重试</Button> : null}
     </div>

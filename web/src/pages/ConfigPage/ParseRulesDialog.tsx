@@ -144,13 +144,13 @@ export function ParseRulesDialog({ open, onOpenChange, bots, parser, rules: save
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="text-[13px] font-medium">试跑结果</span>
                 <span className="text-xs text-muted-foreground">
-                  <span className="font-medium text-primary">蓝色</span>来自这个来源的规则，其余来自通用规则
+                  <span className="font-medium text-primary-ink">高亮</span>来自这个来源的规则，其余来自通用规则
                 </span>
               </div>
-              {stale ? <p className="text-xs text-warning">规则改过了，点「试跑」看新的结果。</p> : null}
+              {stale ? <p className="text-xs text-warning-ink">规则改过了，点「试跑」看新的结果。</p> : null}
               <ul className={cn('space-y-1.5', stale && 'opacity-60')}>
                 {result.results.map((r, i) => {
-                  const mark = (field: ParseRuleField) => (r.from_rules.includes(field) ? 'font-medium text-primary' : '');
+                  const mark = (field: ParseRuleField) => (r.from_rules.includes(field) ? 'font-medium text-primary-ink' : '');
                   const items: Array<[ParseRuleField, string | null]> = [
                     ['title', r.title], ['year', r.year ? String(r.year) : null],
                     ['season', r.season !== null ? `S${String(r.season).padStart(2, '0')}` : null],

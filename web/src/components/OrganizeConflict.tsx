@@ -38,7 +38,7 @@ export function ConflictButtons({ conflict, busy, onChoose, size = 'sm' }: {
   return (
     <div className="flex flex-wrap gap-2">
       <Button type="button" size={size} variant="outline" disabled={busy} onClick={() => void choose('skip')}
-        title="保留库里的文件，删除本次转存的这份" className="text-destructive">
+        title="保留库里的文件，删除本次转存的这份" className="text-destructive-ink">
         <Trash2 />删除转存文件
       </Button>
       <Button type="button" size={size} disabled={busy} onClick={() => void choose('replace')}
@@ -82,7 +82,7 @@ export function ConflictDialog({ conflict, open, onOpenChange, onChoose, canRepl
             <Button variant="ghost" onClick={() => pick(undefined)}><FolderTree />按当前设置重新规划</Button>
           ) : <span />}
           <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <Button variant="outline" className="text-destructive" onClick={() => pick('skip')}><Trash2 />删除转存文件</Button>
+            <Button variant="outline" className="text-destructive-ink" onClick={() => pick('skip')}><Trash2 />删除转存文件</Button>
             <Button variant="destructive" onClick={() => pick('replace')}><Replace />覆盖保存</Button>
           </div>
         </DialogFooter>

@@ -13,7 +13,7 @@ if (!root) throw new Error('页面缺少 #root 节点');
 
 createRoot(root).render(
   <StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange storageKey="reelay-theme">
+    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange storageKey="reelay-theme">
       <ThemeColor />
       <App />
     </ThemeProvider>

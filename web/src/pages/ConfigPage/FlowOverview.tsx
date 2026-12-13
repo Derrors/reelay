@@ -30,8 +30,8 @@ function jumpTo(name: string) {
 function CoreNode({ caption, label, tone = 'primary' }: { caption: string; label: string; tone?: 'primary' | 'success' }) {
   return (
     <div className={cn(
-      'rounded-lg border px-3 py-2.5',
-      tone === 'success' ? 'border-success/30 bg-success/8' : 'border-primary/30 bg-primary/8',
+      'rounded-md border-l-[3px] px-3 py-2.5',
+      tone === 'success' ? 'border-success bg-success/10' : 'border-primary bg-primary/10',
     )}>
       <p className={cn('flex items-center gap-1 text-[11px] font-medium', tone === 'success' ? 'text-success-ink' : 'text-primary-ink')}>
         {tone === 'success' ? <CheckCircle2 className="size-3" /> : null}{caption}
@@ -195,7 +195,7 @@ export function FlowOverview({ catalog, hooks, events, config }: FlowOverviewPro
           ) : null}
 
           <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-[3px] border border-primary/30 bg-primary/8" />核心能力</span>
+            <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-[2px] border-l-2 border-primary bg-primary/15" />核心能力</span>
             <span className="inline-flex items-center gap-1.5"><span className="size-1.5 rounded-full bg-success" />插件已开启</span>
             <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-4 rounded-[3px] border border-dashed border-muted-foreground/50" />插件已关闭</span>
           </div>

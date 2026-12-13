@@ -1,23 +1,24 @@
 /*
- * 设计令牌：灰阶中性色 + 蓝色主操作色（参照 beautifului.dev 的取值）。亮色/暗色两套，暗色由 <html class="dark">
- * 切换（next-themes，默认跟随系统）。组件只引用语义变量，不直接写颜色。
+ * 胶片检片台（Screening Desk）设计令牌：
+ * - 深色（默认）：黑曜胶片暗房（#0e0f11）+ 暖象牙文字（#f3efe6）+ 放映机灯丝琥珀主色（#e5a93c）+ 品牌胶片青（#49c9b6）。
+ * - 浅色（冲印室）：暖白纸面（#f5f2eb）+ 深炭墨字（#191714）+ 锻金琥珀主色（#d99520）+ 品牌深松石青（#167a6e）。
+ * 暗色由 <html class="dark"> 切换（next-themes，默认深色）。组件只引用语义变量，不写死色值。
  *
- * 层次靠「细线 + 多层极淡阴影」而不是粗边框：卡片 shadow-card，按钮 shadow-btn，浮层 shadow-raised / shadow-overlay。
- * 圆角四档：标签 6px（rounded-sm）、控件 8px（rounded-md）、卡片 10px（rounded-lg）、面板与弹层 14px（rounded-xl）。
+ * 圆角收紧为 35mm 胶片帧切角比例：标签 2px（rounded-sm）、控件 4px（rounded-md）、卡片 6px（rounded-lg）、面板与弹层 8px（rounded-xl）。
  */
 :root {
-  --page: #fafafb;
-  --canvas: #f1f2f3;
-  --surface: #ffffff;
-  --hover: #f4f5f6;
-  --hover-2: #e7e9eb;
-  --ink: #1f2124;
-  --ink-2: #575b62;
-  --ink-3: #6b6f78;
-  --line: #ecedef;
-  --line-strong: #e0e2e5;
-  --field: #f2f2f3;
-  --blue: #0185ff;
+  --page: #f5f2eb;
+  --canvas: #ebe6dc;
+  --surface: #fcfbf8;
+  --hover: #f0ece3;
+  --hover-2: #e4dfd4;
+  --ink: #191714;
+  --ink-2: #4f4a42;
+  --ink-3: #645e54;
+  --line: rgba(25, 23, 20, 0.11);
+  --line-strong: rgba(25, 23, 20, 0.20);
+  --field: #f0ece3;
+  --amber: #d99520;
 
   --background: var(--page);
   --foreground: var(--ink);
@@ -25,9 +26,9 @@
   --card-foreground: var(--ink);
   --popover: var(--surface);
   --popover-foreground: var(--ink);
-  --primary: var(--blue);
-  --primary-foreground: #ffffff;
-  --primary-ink: #005ec2;
+  --primary: var(--amber);
+  --primary-foreground: #171207;
+  --primary-ink: #8a5605;
   --secondary: var(--canvas);
   --secondary-foreground: var(--ink);
   --muted: var(--canvas);
@@ -35,47 +36,50 @@
   --faint: var(--ink-3);
   --accent: var(--hover);
   --accent-foreground: var(--ink);
-  --info: #0090bd;
-  --info-ink: #006d91;
-  --destructive: #e3474c;
+  --info: #256c9e;
+  --info-ink: #1b547d;
+  --destructive: #c43d35;
   --destructive-foreground: #ffffff;
-  --destructive-ink: #c2282e;
-  --success: #199a4d;
-  --success-ink: #11753a;
-  --warning: #ef720d;
-  --warning-foreground: #ffffff;
-  --warning-ink: #a14600;
+  --destructive-ink: #a32922;
+  --success: #167a6e;
+  --success-ink: #105e55;
+  --warning: #c87a12;
+  --warning-foreground: #171207;
+  --warning-ink: #8a5205;
   --border: var(--line);
   --input: var(--line-strong);
-  --ring: var(--blue);
-  --sidebar: var(--page);
+  --ring: var(--amber);
+  --sidebar: #efeae0;
   --sidebar-foreground: var(--ink-2);
-  --sidebar-accent: #eff0f1;
+  --sidebar-accent: #e5dfd2;
   --sidebar-border: var(--line);
 
   --font-sans:
-    'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif,
+    'Inter', 'Cantarell', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'WenQuanYi Zen Hei', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif,
     'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji';
-  --font-serif: ui-serif, Georgia, Cambria, 'Times New Roman', Times, serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Source Code Pro', ui-monospace, Menlo, Consolas, monospace;
-  --radius: 0.625rem;
-  --shadow-2xs: 0 0 4px 0 #0000000a;
-  --shadow-xs: 0 0 4px 0 #0000000a;
-  --shadow-sm: 0 18px 47px 0 #00000008, 0 7.5px 19px 0 #00000005, 0 4px 10.5px 0 #00000005, 0 2.3px 5.8px 0 #00000003, 0 1.2px 3.1px 0 #00000003, 0 0.5px 1.3px 0 #00000003;
+  --font-serif:
+    'P052', 'C059', 'Songti SC', 'Noto Serif SC', Georgia, Cambria, 'Times New Roman', Times, serif;
+  --font-mono:
+    'JetBrains Mono', 'Hack', 'SF Mono', 'Source Code Pro', ui-monospace, Menlo, Consolas, monospace;
+  --radius: 0.375rem;
+
+  --shadow-2xs: 0 1px 2px rgba(25, 23, 20, 0.05);
+  --shadow-xs: 0 1px 2px rgba(25, 23, 20, 0.06);
+  --shadow-sm: 0 2px 8px rgba(25, 23, 20, 0.05), 0 1px 2px rgba(25, 23, 20, 0.04);
   --shadow: var(--shadow-sm);
-  --shadow-md: 0 17.54px 23.39px 0 #0000000a, 0 9.4px 12.5px 0 #00000008, 0 5.25px 7px 0 #00000005, 0 2.79px 3.72px -2px #00000003, 0 1.16px 1.5px 0 #00000003;
-  --shadow-lg: 0 25px 50px 0 #0000000d, 0 12px 24px 0 #0000000a, 0 6px 12px 0 #00000008, 0 3px 6px 0 #00000005, 0 1.5px 3px 0 #00000005;
+  --shadow-md: 0 8px 20px rgba(25, 23, 20, 0.08), 0 2px 6px rgba(25, 23, 20, 0.04);
+  --shadow-lg: 0 16px 36px rgba(25, 23, 20, 0.12), 0 4px 10px rgba(25, 23, 20, 0.05);
   --shadow-xl: var(--shadow-lg);
-  --shadow-2xl: 0 32px 64px 0 #00000014, 0 16px 32px 0 #0000000d, 0 6px 12px 0 #00000008;
+  --shadow-2xl: 0 24px 48px rgba(25, 23, 20, 0.16);
   --shadow-hairline: 0 0 0 1px var(--line);
   --shadow-btn: 0 0 0 1px var(--line-strong), var(--shadow-xs);
   --shadow-card-base: 0 0 0 1px var(--line), var(--shadow-sm);
-  --shadow-raised-base: 0 0 0 1px var(--line), var(--shadow-md);
+  --shadow-raised-base: 0 0 0 1px var(--line-strong), var(--shadow-md);
   --shadow-card: var(--shadow-card-base);
   --shadow-raised: var(--shadow-raised-base);
-  --shadow-overlay: 0 0 0 1px var(--line), var(--shadow-lg);
-  --shadow-inset-field: inset 0 1px 2px #0000000f;
+  --shadow-overlay: 0 0 0 1px var(--line-strong), var(--shadow-lg);
+  --shadow-inset-field: inset 0 1px 2px rgba(25, 23, 20, 0.07);
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
   --tracking-normal: 0em;
@@ -84,82 +88,84 @@
 
 .dark {
   color-scheme: dark;
-  --page: #17181a;
-  --canvas: #1c1d1f;
-  --surface: #232427;
-  --hover: #2a2b2e;
-  --hover-2: #313236;
-  --ink: #f2f3f4;
-  --ink-2: #aeb1b7;
-  --ink-3: #8c9098;
-  --line: #2e3033;
-  --line-strong: #3a3c40;
-  --field: #2b2c2f;
-  --blue: #3d9aff;
+  --page: #0e0f11;
+  --canvas: #15171b;
+  --surface: #1a1d22;
+  --hover: #22262d;
+  --hover-2: #2b303a;
+  --ink: #f3efe6;
+  --ink-2: #c4bfb5;
+  --ink-3: #9e998f;
+  --line: rgba(243, 239, 230, 0.11);
+  --line-strong: rgba(243, 239, 230, 0.19);
+  --field: #15171b;
+  --amber: #e5a93c;
 
-  --primary-foreground: #0c121a;
-  --primary-ink: #66b0ff;
-  --info: #39b4dd;
-  --info-ink: #57c9ef;
-  --destructive: #f4666b;
-  --destructive-foreground: #1a0708;
-  --destructive-ink: #ff8084;
-  --success: #3cbb72;
-  --success-ink: #52d489;
-  --warning: #f68f3c;
-  --warning-foreground: #1f1000;
-  --warning-ink: #ffa559;
-  --sidebar: var(--page);
+  --primary: var(--amber);
+  --primary-foreground: #171207;
+  --primary-ink: #efc063;
+  --info: #5ba8dc;
+  --info-ink: #84c5f0;
+  --destructive: #e05a52;
+  --destructive-foreground: #ffffff;
+  --destructive-ink: #f58a83;
+  --success: #49c9b6;
+  --success-ink: #72dfd0;
+  --warning: #e5a93c;
+  --warning-foreground: #171207;
+  --warning-ink: #f2c36b;
+  --sidebar: #111317;
+  --sidebar-foreground: var(--ink-2);
   --sidebar-accent: var(--hover);
-  --shadow-2xs: 0 1px 2px #0000004c;
-  --shadow-xs: 0 1px 2px #0000004c;
-  --shadow-sm: 0 1px 2px #00000033, 0 2px 6px #00000033;
-  --shadow-md: 0 2px 10px #00000038;
-  --shadow-lg: 0 8px 28px #00000057;
-  --shadow-2xl: 0 16px 48px #00000073;
-  --shadow-btn: 0 0 0 1px #ffffff1a, 0 1px 2px #0000004c;
-  --shadow-card-base: 0 0 0 1px #ffffff14, 0 1px 2px #00000033, 0 2px 6px #00000033;
-  --shadow-raised-base: 0 0 0 1px #ffffff21, 0 2px 10px #00000038;
-  --shadow-overlay: 0 0 0 1px #ffffff26, 0 8px 28px #00000057;
-  --shadow-inset-field: inset 0 1px 2px #00000066;
+  --sidebar-border: var(--line);
+
+  --shadow-2xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.58);
+  --shadow-2xl: 0 24px 56px rgba(0, 0, 0, 0.7);
+  --shadow-btn: 0 0 0 1px rgba(243, 239, 230, 0.13), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-card-base: 0 0 0 1px rgba(243, 239, 230, 0.10), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-raised-base: 0 0 0 1px rgba(243, 239, 230, 0.16), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-overlay: 0 0 0 1px rgba(243, 239, 230, 0.18), 0 16px 40px rgba(0, 0, 0, 0.6);
+  --shadow-inset-field: inset 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
 /*
- * 毛玻璃：背景铺最近入库作品的剧照（AppBackdrop，模糊后压一层 --backdrop-veil），侧栏、顶栏、底部导航、弹层与提醒
- * 用半透明底色加背景模糊；卡片与表格保持实色，保证文字可读。
- * 关闭开关（html[data-glass="off"]）、系统要求减少透明度或浏览器不支持 backdrop-filter 时全部退回实色、不铺剧照。
+ * 暗房微透层次：顶栏、移动端浮动 Dock 与弹层可透出极克制的背景剧照氛围；
+ * 关闭开关（html[data-glass="off"]）、减少透明度或不支持 backdrop-filter 时全部回退为实色。
  */
 :root {
-  --glass-page: color-mix(in srgb, var(--background) 82%, transparent);
-  --glass-card: color-mix(in srgb, var(--card) 82%, transparent);
-  --glass-strong: color-mix(in srgb, var(--background) 88%, transparent);
-  --glass-overlay: color-mix(in srgb, var(--card) 92%, transparent);
-  --glass-panel: color-mix(in srgb, var(--card) 78%, transparent);
-  --glass-blur: blur(28px) saturate(170%);
-  --backdrop-veil: color-mix(in srgb, var(--background) 74%, transparent);
+  --glass-page: color-mix(in srgb, var(--sidebar) 90%, transparent);
+  --glass-card: color-mix(in srgb, var(--card) 92%, transparent);
+  --glass-strong: color-mix(in srgb, var(--background) 94%, transparent);
+  --glass-overlay: color-mix(in srgb, var(--card) 96%, transparent);
+  --glass-panel: color-mix(in srgb, var(--card) 92%, transparent);
+  --glass-blur: blur(20px) saturate(135%);
+  --backdrop-veil: color-mix(in srgb, var(--background) 86%, transparent);
 }
 .dark {
-  --glass-page: color-mix(in srgb, var(--background) 74%, transparent);
-  --glass-card: color-mix(in srgb, var(--card) 78%, transparent);
-  --glass-strong: color-mix(in srgb, var(--background) 86%, transparent);
-  --glass-overlay: color-mix(in srgb, var(--card) 90%, transparent);
-  --glass-panel: color-mix(in srgb, var(--card) 74%, transparent);
-  --backdrop-veil: color-mix(in srgb, var(--background) 64%, transparent);
+  --glass-page: color-mix(in srgb, var(--sidebar) 88%, transparent);
+  --glass-card: color-mix(in srgb, var(--card) 92%, transparent);
+  --glass-strong: color-mix(in srgb, var(--background) 92%, transparent);
+  --glass-overlay: color-mix(in srgb, var(--card) 95%, transparent);
+  --glass-panel: color-mix(in srgb, var(--card) 90%, transparent);
+  --backdrop-veil: color-mix(in srgb, var(--background) 84%, transparent);
 }
 html[data-glass="off"] {
-  --glass-page: var(--background);
+  --glass-page: var(--sidebar);
   --glass-card: var(--card);
   --glass-strong: var(--background);
   --glass-overlay: var(--card);
   --glass-panel: var(--card);
   --glass-blur: none;
 }
-/* 毛玻璃开着时卡片顶边多一道浅高光（并进阴影变量，悬停浮起的阴影照常生效） */
 html[data-glass="on"] {
-  --glass-edge: inset 0 1px 0 color-mix(in srgb, white 55%, transparent);
+  --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 html[data-glass="on"].dark {
-  --glass-edge: inset 0 1px 0 color-mix(in srgb, white 7%, transparent);
+  --glass-edge: inset 0 1px 0 rgba(243, 239, 230, 0.06);
 }
 html[data-glass="on"] .glass-panel {
   --shadow-card: var(--glass-edge), var(--shadow-card-base);
@@ -170,7 +176,7 @@ html[data-glass="off"] .app-backdrop {
 }
 @media (prefers-reduced-transparency: reduce) {
   :root, .dark {
-    --glass-page: var(--background);
+    --glass-page: var(--sidebar);
     --glass-card: var(--card);
     --glass-strong: var(--background);
     --glass-overlay: var(--card);
@@ -183,7 +189,7 @@ html[data-glass="off"] .app-backdrop {
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root, .dark {
-    --glass-page: var(--background);
+    --glass-page: var(--sidebar);
     --glass-card: var(--card);
     --glass-strong: var(--background);
     --glass-overlay: var(--card);
@@ -236,10 +242,10 @@ html[data-glass="off"] .app-backdrop {
   --font-mono: var(--font-mono);
   --font-serif: var(--font-serif);
 
-  --radius-sm: calc(var(--radius) - 4px);
+  --radius-sm: calc(var(--radius) - 3px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 2px);
 
   --shadow-2xs: var(--shadow-2xs);
   --shadow-xs: var(--shadow-xs);
@@ -259,7 +265,12 @@ html[data-glass="off"] .app-backdrop {
   --ease-in-out-strong: var(--ease-in-out-strong);
   --animate-shimmer: shimmer 1.6s var(--ease-in-out-strong) infinite;
   /* backwards：结束后不再作用，否则页面会一直是 fixed 子元素的定位容器（批量操作条等会跟着页面滚走） */
-  --animate-rise: rise 0.32s var(--ease-out-strong) backwards;
+  --animate-rise: rise 0.28s var(--ease-out-strong) backwards;
+  --animate-frame-next: frame-next 0.22s var(--ease-out-strong) backwards;
+  --animate-frame-prev: frame-prev 0.22s var(--ease-out-strong) backwards;
+  --animate-frame-approve: frame-approve 0.26s var(--ease-out-strong) backwards;
+  --animate-reel-dock: reel-dock 0.9s var(--ease-out-strong) backwards;
+  --animate-popover-in: popover-in 0.19s var(--ease-out-strong) backwards;
 
   @keyframes shimmer {
     from { background-position: 150% 0; }
@@ -269,25 +280,42 @@ html[data-glass="off"] .app-backdrop {
     from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: none; }
   }
+  /* 35mm 检片台过片：按切换方向短程利落到位，不拖泥带水 */
+  @keyframes frame-next {
+    from { opacity: 0.35; transform: translateY(10px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes frame-prev {
+    from { opacity: 0.35; transform: translateY(-10px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes frame-approve {
+    from { opacity: 0.25; transform: translateX(14px); }
+    to { opacity: 1; transform: none; }
+  }
+  /* 批准转存后任务入轨：从上方滑入接力轨并轻闪一道青蓝脉冲后回落 */
+  @keyframes reel-dock {
+    0% { opacity: 0; transform: translateY(-8px); background-color: color-mix(in srgb, var(--info) 22%, transparent); }
+    35% { opacity: 1; transform: none; background-color: color-mix(in srgb, var(--info) 16%, transparent); }
+    100% { opacity: 1; transform: none; background-color: transparent; }
+  }
+  @keyframes popover-in {
+    from { opacity: 0; transform: translateY(-5px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
 }
 
-/**
- * Tailwind v4 的 preflight 把元素默认 border-color 从 v3 的 gray-200 改成了
- * currentColor，不显式声明的 `border` / `border-r` 会继承文字色，边框看起来又黑又重。
- * shadcn 官方 v4 迁移指南要求项目自带这段 base 层补回来。
- */
 @layer base {
   * {
     border-color: var(--border);
     outline-color: var(--ring);
     @supports (color: color-mix(in lab, red, red)) {
-      outline-color: color-mix(in oklab, var(--ring) 50%, transparent);
+      outline-color: color-mix(in oklab, var(--ring) 55%, transparent);
     }
   }
 
   html {
     -webkit-text-size-adjust: 100%;
-    /* 滑到顶或底时不回弹：回弹会把固定的侧栏一起拉开，露出后面的背景 */
     overscroll-behavior-y: none;
   }
 
@@ -301,26 +329,25 @@ html[data-glass="off"] .app-backdrop {
     text-rendering: optimizeLegibility;
   }
   ::selection {
-    background: color-mix(in oklab, var(--primary) 22%, transparent);
+    background: color-mix(in oklab, var(--primary) 28%, transparent);
   }
 
-  /* 统一、克制的细滚动条 */
   * {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 45%, transparent) transparent;
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 38%, transparent) transparent;
   }
   *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
   }
   *::-webkit-scrollbar-thumb {
-    background: color-mix(in oklab, var(--muted-foreground) 40%, transparent);
-    border-radius: 8px;
+    background: color-mix(in oklab, var(--muted-foreground) 35%, transparent);
+    border-radius: 6px;
     border: 2px solid transparent;
     background-clip: content-box;
   }
   *::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in oklab, var(--muted-foreground) 65%, transparent);
+    background: color-mix(in oklab, var(--muted-foreground) 58%, transparent);
     background-clip: content-box;
   }
   *::-webkit-scrollbar-track {
@@ -329,19 +356,16 @@ html[data-glass="off"] .app-backdrop {
 }
 
 @layer utilities {
-  /* Hide ugly search cancel button in Chrome until we can style it properly */
   input[type="search"]::-webkit-search-cancel-button {
     @apply hidden;
   }
 
-  /* Placeholder styling for contentEditable div */
   [contenteditable][data-placeholder]:empty::before {
     content: attr(data-placeholder);
     color: var(--muted-foreground);
     pointer-events: none;
   }
 
-  /* 毛玻璃：底色三档（页面级浮层、卡片级浮层、需要更实一点的抽屉），配合 glass-blur 使用 */
   .glass-page {
     background-color: var(--glass-page);
   }
@@ -351,12 +375,9 @@ html[data-glass="off"] .app-backdrop {
   .glass-strong {
     background-color: var(--glass-strong);
   }
-  /* 页面里的卡片与面板：只降低底色不透明度，不加 backdrop-filter——背景剧照本身已大幅模糊，
-   * 一屏几十张卡片各自再模糊会拖慢滚动。顶边一道浅高光，像玻璃的边。 */
   .glass-panel {
     background-color: var(--glass-panel);
   }
-  /* 文字多的弹层（命令搜索、对话框）：更实一些 */
   .glass-overlay {
     background-color: var(--glass-overlay);
   }
@@ -365,17 +386,22 @@ html[data-glass="off"] .app-backdrop {
     backdrop-filter: var(--glass-blur);
   }
 
-  /* 按下时轻微收缩：按钮、可点的卡片与标签共用 */
+  /* 暗房检片台柔和氛围光晕：由品牌胶片青与放映灯丝琥珀组成 */
+  .screening-glow {
+    background-image:
+      radial-gradient(640px 360px at 78% 10%, color-mix(in srgb, var(--success) 13%, transparent), transparent 65%),
+      radial-gradient(460px 320px at 18% 8%, color-mix(in srgb, var(--primary) 8%, transparent), transparent 60%);
+  }
+
   .press {
-    transition-property: color, background-color, box-shadow, transform, opacity;
-    transition-duration: 160ms;
+    transition-property: color, background-color, box-shadow, transform, opacity, border-color;
+    transition-duration: 150ms;
     transition-timing-function: var(--ease-out-strong);
   }
   .press:active:not(:disabled) {
-    transform: scale(0.97);
+    transform: scale(0.975);
   }
 
-  /* 加载占位的扫光 */
   .shimmer {
     background: linear-gradient(90deg, var(--muted) 0%, var(--hover-2) 50%, var(--muted) 100%);
     background-size: 200% 100%;

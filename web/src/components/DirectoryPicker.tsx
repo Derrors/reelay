@@ -46,7 +46,7 @@ export default function DirectoryPicker({ open, initialCid = '0', initialName = 
 
       <div className="min-h-56 flex-1 overflow-y-auto">
         {error ? (
-          <div role="alert" className="m-4 flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-3 text-sm text-destructive">
+          <div role="alert" className="m-4 flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-3 text-sm text-destructive-ink">
             <CircleAlert className="size-4 shrink-0" />
             <span className="min-w-0 flex-1">{error}</span>
             <Button size="sm" variant="outline" className="bg-card" onClick={dir.reload}>重试</Button>

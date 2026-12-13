@@ -216,8 +216,8 @@ export default function LibraryPage() {
     >
       <div className="mb-5 flex flex-col gap-3 md:flex-row md:items-center">
         <Segmented label="类型" size="md" value={type} onChange={setType} options={TYPES} className="shrink-0 self-start" />
-        <div className="flex flex-1 gap-2">
-          <div className="relative flex-1">
+        <div className="flex flex-1 gap-2 md:justify-end">
+          <div className="relative flex-1 md:max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索片名" className="pl-9" />
           </div>

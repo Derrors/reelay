@@ -8,13 +8,13 @@ export interface Group { key: GroupKey; label: string; states: TaskState[]; swat
 
 /**
  * 12 个状态按主流程聚合成 5 组，颜色严格与 lib/status.ts 语义一致：
- * 已入库（绿）→ 待处理（琥珀）→ 处理中（蓝）→ 失败（红）→ 已过滤（灰），
- * 同时自然用琥珀隔开绿与蓝，保证堆叠柱相邻色块具备清晰对比。
+ * 已入库（青绿）→ 待处理（琥珀）→ 处理中（冷青蓝）→ 失败（安全灯红）→ 已过滤（灰），
+ * 同时自然用琥珀隔开青绿与青蓝，保证堆叠柱相邻色块具备清晰对比。
  */
 export const GROUPS: Group[] = [
   { key: 'done', label: '已入库', states: ['done'], swatch: 'bg-success' },
   { key: 'waiting', label: '待处理', states: ['pending_approval', 'need_manual'], swatch: 'bg-warning' },
-  { key: 'active', label: '处理中', states: ACTIVE_STATES, swatch: 'bg-primary' },
+  { key: 'active', label: '处理中', states: ACTIVE_STATES, swatch: 'bg-info' },
   { key: 'failed', label: '失败', states: ['failed'], swatch: 'bg-destructive' },
   { key: 'filtered', label: '已过滤', states: ['rejected', 'skipped'], swatch: 'bg-muted-foreground/45' },
 ];

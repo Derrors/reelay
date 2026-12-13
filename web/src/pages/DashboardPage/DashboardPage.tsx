@@ -1,291 +1,574 @@
-import {
-  Activity, AlertTriangle, ArrowRight, Check, CheckCircle2, Clock3, Inbox, LibraryBig, Loader, RefreshCw, Send, X, XCircle,
-} from 'lucide-react';
-import { useState } from 'react';
-import { useLiveReload } from '@/hooks/useLiveReload';
+import { AlertTriangle, ArrowRight, Inbox, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
-import { dashboardApi } from '@/api/dashboard';
 import { inboxApi, type IInboxResp } from '@/api/inbox';
+import { sourceApi, type ISourceInsight } from '@/api/sources';
+import { subscriptionApi, type ISubscription } from '@/api/subscriptions';
 import { taskApi } from '@/api/tasks';
 import { RefreshError } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
-import { MediaMeta } from '@/components/app/MediaMeta';
-import { Page } from '@/components/app/Page';
-import { Panel } from '@/components/app/Panel';
-import { PosterCard } from '@/components/app/PosterCard';
-import { StatCard } from '@/components/app/StatCard';
-import { ToneBadge } from '@/components/app/StatusBadge';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
-import { episodeLabel, fullTime, relativeTime } from '@/lib/format';
+import { useLiveReload } from '@/hooks/useLiveReload';
+import { CONFLICT_DONE, type ConflictChoice } from '@/lib/conflict';
+import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
 import type { ChangeScope } from '@/lib/realtime';
-import { connectionMeta, modeLabels, REALTIME_LABELS, TONE_CLASS } from '@/lib/status';
-import { allows } from '@/lib/taskActions';
+import { ACTIVE_STATES } from '@/lib/status';
+import { announceSubscription } from '@/lib/subscriptions';
+import { ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, type PostedAction } from '@/lib/taskActions';
 import type { IInboxItem, ITaskSummary } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
-import { AiSuggestions } from './AiSuggestions';
+import { adviceKey, advicePending, markSubscribed, withoutTasks, type InboxData, type InboxTab } from '@/pages/InboxPage/inbox';
+import { ReelBar } from './ReelBar';
+import { EmptyScreeningStage, ScreeningStage, type FrameMotion } from './ScreeningStage';
 
-/** 首页只显示几条待确认与最近入库；计数来自共用的运行状态。 */
-const PENDING_ROWS = 4;
-
-interface Lists {
-  pending: IInboxResp;
+interface DeskSnapshot extends InboxData {
+  active: ITaskSummary[];
   recent: ITaskSummary[];
+  subscriptions: ISubscription[];
+  autoSources: ISourceInsight[];
 }
 
-const fetchLists = (): Promise<Lists> => Promise.all([
-  inboxApi.list('pending_approval', PENDING_ROWS), taskApi.list({ state: 'done', limit: 5 }),
-]).then(([pending, done]) => ({ pending, recent: done.items }));
-
-function HealthRow({ label, status, detail }: { label: string; status: string; detail?: string }) {
-  const meta = connectionMeta(status);
-  return (
-    <div className="flex items-center justify-between gap-3 py-2.5 text-sm first:pt-0 last:pb-0">
-      <span className="min-w-0 truncate text-foreground/90">{label}</span>
-      {/* 状态长短不一：用徽标右对齐，比裸露的圆点更整齐 */}
-      <span title={detail} className="shrink-0">
-        <ToneBadge tone={meta.tone}>{meta.label}</ToneBadge>
-      </span>
-    </div>
-  );
-}
-
-function PendingRow({ item, busy, onOpen, onAct }: {
-  item: IInboxItem; busy: boolean; onOpen: () => void; onAct: (action: 'approve' | 'reject') => void;
-}) {
-  return (
-    <div className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-      <button type="button" onClick={onOpen} className="w-10 shrink-0" aria-label={`查看 ${item.title ?? '任务'}`}>
-        <MediaCover title={item.title} posterPath={item.poster_path} mediaType={item.media_type} quality="w185" className="rounded-md" />
-      </button>
-      <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
-        <div className="flex items-baseline gap-1.5">
-          <span className="truncate text-sm font-medium hover:text-primary-ink">{item.title || '尚未识别片名'}</span>
-          {item.year ? <span className="shrink-0 text-xs font-normal text-muted-foreground">{item.year}</span> : null}
-        </div>
-        <MediaMeta mediaType={item.media_type} season={item.season} episodes={item.episodes} pairs={item.episode_pairs} resolution={item.resolution}
-          size={item.size} className="mt-0.5" />
-        <div className="mt-0.5 truncate text-xs text-muted-foreground">{item.source} · {relativeTime(item.created_at)}</div>
-      </button>
-      <div className="flex shrink-0 items-center gap-2 sm:gap-1.5">
-        {allows(item.actions, 'reject') ? (
-          <Button size="icon" variant="outline" disabled={busy} onClick={() => onAct('reject')} aria-label="忽略" title="忽略"
-            className="size-9 text-destructive-ink/85 not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink sm:size-8 sm:border-transparent sm:bg-transparent sm:shadow-none"><X /></Button>
-        ) : null}
-        {allows(item.actions, 'approve') ? (
-          <Button size="sm" disabled={busy} onClick={() => onAct('approve')} aria-label="转存"><Check /><span className="max-sm:hidden">转存</span></Button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
+const fetchDesk = (): Promise<DeskSnapshot> => Promise.all([
+  inboxApi.list('pending_approval', 50),
+  inboxApi.list('need_manual', 50),
+  taskApi.list({ state: ACTIVE_STATES.join(','), limit: 4 }).catch(() => ({ items: [] as ITaskSummary[] })),
+  taskApi.list({ state: 'done', limit: 5 }).catch(() => ({ items: [] as ITaskSummary[] })),
+  subscriptionApi.list().catch(() => null),
+  sourceApi.insights().catch(() => null),
+]).then(([pending_approval, need_manual, active, done, subs, insights]) => ({
+  pending_approval,
+  need_manual,
+  active: active.items,
+  recent: done.items,
+  subscriptions: subs?.items ?? [],
+  autoSources: insights?.sources.filter((s) => s.suggest_auto) ?? [],
+}));
 
 const LIVE_SCOPES: ChangeScope[] = ['counts', 'tasks'];
 
+function matchSubscription(item: IInboxItem | null, subs: ISubscription[]): ISubscription | null {
+  if (!item || !item.title || item.media_type === 'movie') return null;
+  const key = item.title.trim().toLowerCase();
+  return subs.find((s) => !s.finished && s.title.trim().toLowerCase() === key && (item.season == null || s.season === item.season)) ?? null;
+}
+
+/** 移动端横向片条紧凑按钮：一屏内同时露出待审片条切换与下方主操作。 */
+function MobileQueueChip({ item, selected, onSelect }: { item: IInboxItem; selected: boolean; onSelect: () => void }) {
+  const manual = item.state === 'need_manual';
+  const ep = episodeLabel(item.season, item.episodes, item.episode_pairs) || mediaTypeLabel(item.media_type);
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-current={selected ? 'true' : undefined}
+      className={cn(
+        'press relative flex w-44 shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors',
+        selected
+          ? 'bg-accent shadow-[inset_0_0_0_1px_var(--primary)]'
+          : 'bg-card/70 hover:bg-accent/60',
+      )}
+    >
+      <MediaCover
+        title={item.title}
+        posterPath={item.poster_path}
+        mediaType={item.media_type}
+        quality="w185"
+        className="w-8 shrink-0 rounded-sm"
+      />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px] font-semibold text-foreground">{item.title || '尚未识别'}</div>
+        <div className="mt-0.5 flex items-center justify-between gap-1 font-mono text-[11px]">
+          <span className={cn('truncate font-semibold', manual ? 'text-destructive-ink' : 'text-primary-ink')}>{ep}</span>
+          <span className="shrink-0 text-faint">{manual ? '人工' : `${Math.round(item.confidence * 100)}%`}</span>
+        </div>
+      </div>
+    </button>
+  );
+}
+
+/** 左侧片条队列的单行条目（桌面端）。 */
+function QueueItem({ item, selected, onSelect }: { item: IInboxItem; selected: boolean; onSelect: () => void }) {
+  const manual = item.state === 'need_manual';
+  const ep = episodeLabel(item.season, item.episodes, item.episode_pairs) || mediaTypeLabel(item.media_type);
+  const pct = Math.round(item.confidence * 100);
+  const summaryLine = manual
+    ? (item.explanation?.label ? `待人工 · ${item.explanation.label}` : (item.organize_error || item.error || '待人工决策'))
+    : item.advice
+      ? `${item.advice.label} · ${item.advice.text}`
+      : (item.reason || '核对目录后可直接转存');
+
+  const adviceColor = manual
+    ? 'text-destructive-ink'
+    : item.advice?.action === 'approve'
+      ? 'text-success-ink'
+      : 'text-primary-ink';
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-current={selected ? 'true' : undefined}
+      className={cn(
+        'press relative grid w-full grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-3 rounded-md px-3 py-2.5 text-left transition-colors',
+        selected ? 'bg-accent' : 'hover:bg-accent/55',
+      )}
+    >
+      <MediaCover
+        title={item.title}
+        posterPath={item.poster_path}
+        mediaType={item.media_type}
+        quality="w185"
+        className="w-11 shrink-0 rounded-sm shadow-sm"
+      />
+      <div className="min-w-0">
+        <div className="flex items-baseline gap-2">
+          <span className="truncate text-[14px] font-semibold text-foreground">{item.title || '尚未识别片名'}</span>
+          <span className={cn('shrink-0 font-mono text-xs font-semibold', manual ? 'text-destructive-ink' : 'text-primary-ink')}>
+            {ep}
+          </span>
+        </div>
+        <div className="mt-0.5 truncate text-xs text-muted-foreground">
+          {[item.resolution, item.size, item.source].filter(Boolean).join(' · ') || '等待识别信息'}
+        </div>
+        <div className={cn('mt-1 truncate text-xs', adviceColor)}>{summaryLine}</div>
+      </div>
+      <div className="flex shrink-0 flex-col items-end gap-1.5 text-right">
+        {manual ? (
+          <span className="font-mono text-xs font-semibold text-destructive-ink">人工</span>
+        ) : (
+          <>
+            <span className="font-mono text-xs font-semibold tabular-nums text-foreground">{pct}%</span>
+            <span className="block h-[3px] w-9 overflow-hidden rounded-full bg-muted">
+              <span
+                className={cn('block h-full', item.confidence >= 0.8 ? 'bg-success' : 'bg-primary')}
+                style={{ width: `${Math.max(pct, 8)}%` }}
+              />
+            </span>
+          </>
+        )}
+        <span className="text-[11.5px] text-faint">{relativeTime(item.created_at)}</span>
+      </div>
+    </button>
+  );
+}
+
+/** 方案 01 · 胶片检片台（Screening Desk）：桌面端一屏直审待确认与待人工资源，底部承接正在转存与最近入库。 */
 export default function DashboardPage() {
-  const { dashboard: d, error: statusError, mode } = useDashboard();
-  const lists = useAsync(fetchLists, [], '读取待确认与最近入库失败');
-  const { reload, mutate } = lists;
+  const { dashboard: d, error: dashError } = useDashboard();
+  const desk = useAsync(fetchDesk, [], '读取检片台数据失败');
+  const { reload, mutate } = desk;
+  const [pickedTab, setPickedTab] = useState<InboxTab | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [frameMotion, setFrameMotion] = useState<FrameMotion>('idle');
+  const [recentlyQueuedId, setRecentlyQueuedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<Set<string>>(new Set());
-  const [retrying, setRetrying] = useState(false);
+  const [enablingSource, setEnablingSource] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const queueListRef = useRef<HTMLDivElement>(null);
+  const [rail, setRail] = useState<{ y: number; h: number } | null>(null);
+  const [railAnimate, setRailAnimate] = useState(false);
+  const dockTimerRef = useRef<number | null>(null);
 
-  // 运行状态由 useDashboard 统一刷新；这里只跟随任务变化刷新两个列表
+  useEffect(() => () => {
+    if (dockTimerRef.current !== null) window.clearTimeout(dockTimerRef.current);
+  }, []);
+
+  const refresh = useCallback(() => { void refreshDashboard(); reload(); }, [reload]);
   useLiveReload(LIVE_SCOPES, reload);
-  const refresh = () => { void refreshDashboard(); reload(); };
 
-  const act = async (item: IInboxItem, action: 'approve' | 'reject') => {
-    setBusy((prev) => new Set(prev).add(item.task_id));
+  const data = desk.data;
+  const pendingItems = useMemo(() => data?.pending_approval.items ?? [], [data]);
+  const manualItems = useMemo(() => data?.need_manual.items ?? [], [data]);
+  // 未手动切换页签且待确认为空、待人工有条目时，直接落到待人工队列
+  const tab: InboxTab = pickedTab ?? (pendingItems.length === 0 && manualItems.length > 0 ? 'need_manual' : 'pending_approval');
+
+  // 后台异步补全 AI 润色建议理由（不影响规则理由立即呈现）
+  const phrased = useRef(new Set<string>());
+  useEffect(() => {
+    const ask = advicePending(pendingItems, phrased.current, 15);
+    if (!ask.length) return;
+    ask.forEach((i) => phrased.current.add(adviceKey(i)));
+    inboxApi.advice(ask.map((i) => i.task_id)).then(({ items }) => {
+      if (!Object.keys(items).length) return;
+      mutate((prev) => prev && {
+        ...prev,
+        pending_approval: {
+          ...prev.pending_approval,
+          items: prev.pending_approval.items.map((i) => (items[i.task_id] ? { ...i, advice: items[i.task_id] } : i)),
+        },
+      });
+    }).catch(() => undefined);
+  }, [pendingItems, mutate]);
+
+  const queueItems = tab === 'pending_approval' ? pendingItems : manualItems;
+  const selectedIndex = useMemo(() => {
+    if (!queueItems.length) return -1;
+    const found = selectedId ? queueItems.findIndex((i) => i.task_id === selectedId) : -1;
+    return found >= 0 ? found : 0;
+  }, [queueItems, selectedId]);
+  const currentItem = selectedIndex >= 0 ? queueItems[selectedIndex] : null;
+  const matchedSub = useMemo(() => matchSubscription(currentItem, data?.subscriptions ?? []), [currentItem, data]);
+
+  // 桌面左侧队列的 35mm 片门滑块：跟踪当前选中条目的位置与高度，J/K 切换时平滑滑移并自动滚动可见
+  useLayoutEffect(() => {
+    const el = queueListRef.current;
+    if (!el || selectedIndex < 0) { setRail(null); return undefined; }
+    const place = () => {
+      const btn = el.querySelector<HTMLElement>('[aria-current="true"]');
+      if (!btn) { setRail(null); return; }
+      setRail({ y: btn.offsetTop + 8, h: Math.max(16, btn.offsetHeight - 16) });
+    };
+    place();
+    const activeBtn = el.querySelector<HTMLElement>('[aria-current="true"]');
+    activeBtn?.scrollIntoView({ block: 'nearest' });
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [selectedIndex, tab, queueItems.length]);
+
+  useLayoutEffect(() => {
+    if (rail && !railAnimate) {
+      const frame = requestAnimationFrame(() => setRailAnimate(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
+  }, [rail, railAnimate]);
+
+  const selectQueueIndex = useCallback((nextIndex: number) => {
+    const target = queueItems[nextIndex];
+    if (!target || nextIndex === selectedIndex) return;
+    setFrameMotion(nextIndex > selectedIndex ? 'next' : 'prev');
+    setSelectedId(target.task_id);
+  }, [queueItems, selectedIndex]);
+
+  const markBusy = useCallback((id: string, on: boolean) => setBusy((prev) => {
+    const next = new Set(prev);
+    if (on) next.add(id); else next.delete(id);
+    return next;
+  }), []);
+
+  const act = useCallback(async (
+    item: IInboxItem,
+    action: PostedAction,
+    options: { dir?: string; conflict?: ConflictChoice } = {},
+  ) => {
+    markBusy(item.task_id, true);
     try {
-      await taskApi.act(item.task_id, action);
-      mutate((prev) => prev && { ...prev, pending: { ...prev.pending, items: prev.pending.items.filter((i) => i.task_id !== item.task_id) } });
+      await taskApi.act(item.task_id, ACTION_ENDPOINT[action], actionBody(action, options));
+      // 顺延焦点到相邻下一条（若为最后一条则回退上一条），避免跳回已跳过的问题条目引发误操作
+      const currentIdx = queueItems.findIndex((i) => i.task_id === item.task_id);
+      const nextFocus = currentIdx >= 0 ? (queueItems[currentIdx + 1] ?? queueItems[currentIdx - 1] ?? null) : null;
+      const entersRelay = action === 'approve' || action === 'reorganize' || action === 'accept_partial' || action === 'reconcile';
+      setFrameMotion(entersRelay ? 'approve' : 'next');
+      setSelectedId(nextFocus?.task_id ?? null);
+      mutate((prev) => {
+        if (!prev) return prev;
+        const nextInbox = withoutTasks(prev, [item.task_id]);
+        if (!entersRelay) return { ...prev, ...nextInbox };
+        const optimisticActive: ITaskSummary = {
+          task_id: item.task_id,
+          state: action === 'reorganize' ? 'organizing' : 'queued',
+          source: item.source,
+          msg_id: null,
+          title: item.title,
+          error: null,
+          retries: 0,
+          created_at: item.created_at,
+          updated_at: Date.now() / 1000,
+          media_type: item.media_type,
+          year: item.year,
+          season: item.season,
+          episodes: item.episodes,
+          episode_pairs: item.episode_pairs,
+          resolution: item.resolution,
+          size: item.size,
+          poster_path: item.poster_path,
+          backdrop_path: item.backdrop_path,
+          rating: item.rating,
+          save_dir_alias: options.dir || item.save_dir_alias || item.auto_dir?.split('/')[0] || null,
+        };
+        const restActive = prev.active.filter((t) => t.task_id !== item.task_id);
+        return { ...prev, ...nextInbox, active: [optimisticActive, ...restActive] };
+      });
+      if (entersRelay) {
+        setRecentlyQueuedId(item.task_id);
+        if (dockTimerRef.current !== null) window.clearTimeout(dockTimerRef.current);
+        dockTimerRef.current = window.setTimeout(() => setRecentlyQueuedId(null), 1500);
+      }
       void refreshDashboard();
-      toast.success(action === 'approve' ? `已转存「${item.title ?? '资源'}」` : '已忽略');
+      toast.success(
+        options.conflict
+          ? CONFLICT_DONE[options.conflict]
+          : action === 'approve'
+            ? `已加入转存队列「${item.title ?? '资源'}」`
+            : ACTION_DONE[action],
+      );
     } catch (err) {
       toast.error(errorMessage(err, '操作失败'));
     } finally {
-      setBusy((prev) => { const next = new Set(prev); next.delete(item.task_id); return next; });
+      markBusy(item.task_id, false);
     }
-  };
+  }, [markBusy, mutate, queueItems]);
 
-  const retryDeliveries = async () => {
-    setRetrying(true);
+  const subscribe = async (item: IInboxItem) => {
+    markBusy(item.task_id, true);
     try {
-      const { items } = await dashboardApi.failedDeliveries();
-      let accepted = 0;
-      for (const item of items) {
-        try { await dashboardApi.retryDelivery(item.id); accepted += 1; } catch { /* 已被其他管理端重试 */ }
-      }
-      toast.success(`已重新发送 ${accepted} 条通知`);
+      const { subscription, pending: same } = await subscriptionApi.addFromTask(item.task_id);
+      mutate((prev) => prev && { ...prev, ...markSubscribed(prev, same) });
       void refreshDashboard();
+      announceSubscription(subscription, same, (ids) => {
+        mutate((prev) => prev && { ...prev, ...withoutTasks(prev, ids) });
+      });
     } catch (err) {
-      toast.error(errorMessage(err, '重试失败'));
+      toast.error(errorMessage(err, '订阅失败'));
     } finally {
-      setRetrying(false);
+      markBusy(item.task_id, false);
     }
   };
 
-  const snapshot = lists.data;
-  const error = statusError || lists.error;
-  const counts = d?.counts ?? {};
-  const pendingCount = counts.pending_approval ?? 0;
-  const manualCount = counts.need_manual ?? 0;
-  const worker = d?.runtime.worker;
-  const workerStatus = !worker ? 'not_configured' : worker.stale ? 'stale' : worker.status;
-  const failedDeliveries = d?.deliveries.failed ?? 0;
+  const enableAutoSource = async (source: ISourceInsight) => {
+    setEnablingSource(true);
+    try {
+      await sourceApi.enableAuto(source.source);
+      toast.success(`「${source.source}」已开启 AI 自动放行；存疑条目仍会交给你确认`);
+      reload();
+    } catch (err) {
+      toast.error(errorMessage(err, '保存失败'));
+    } finally {
+      setEnablingSource(false);
+    }
+  };
+
+  // 键盘直审快捷键：J / ↓ 下一条、K / ↑ 上一条、Enter 直接转存当前待确认条目
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (openId || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.closest('input, textarea, select, [role="dialog"], [contenteditable="true"]') || target.tagName === 'BUTTON')) {
+        return;
+      }
+      if (!queueItems.length) return;
+      if (e.key === 'j' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        selectQueueIndex(Math.min(selectedIndex + 1, queueItems.length - 1));
+      } else if (e.key === 'k' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        selectQueueIndex(Math.max(selectedIndex - 1, 0));
+      } else if (e.key === 'Enter' && currentItem && !busy.has(currentItem.task_id)) {
+        if (tab === 'pending_approval' && allows(currentItem.actions, 'approve')) {
+          e.preventDefault();
+          void act(currentItem, 'approve');
+        } else if (tab === 'need_manual') {
+          e.preventDefault();
+          setOpenId(currentItem.task_id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [queueItems, selectedIndex, currentItem, tab, busy, openId, act, selectQueueIndex]);
+
+  const error = dashError || desk.error;
+  const saveDirs: IInboxResp | undefined = data?.pending_approval;
+  const topAutoSource = data?.autoSources[0] ?? null;
 
   return (
-    <Page
-      title="总览"
-      description={d ? `${modeLabels[d.mode] ?? '状态未知'} · 最近 24 小时收到 ${d.recent?.received_24h ?? 0} 条消息` : '运行状态与待办一览'}
-      actions={
-        <>
-          <span className={cn('inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium',
-            mode === 'live' ? TONE_CLASS.success.badge : TONE_CLASS.neutral.badge)}>
-            <span className={cn('size-1.5 rounded-full', mode === 'live' ? 'animate-pulse bg-success' : 'bg-muted-foreground/60')} />
-            {REALTIME_LABELS[mode]}
-          </span>
-          <Button variant="outline" size="sm" onClick={refresh}><RefreshCw />刷新</Button>
-        </>
-      }
-    >
-      {error ? <RefreshError error={error} onRetry={refresh} className="mb-5 rounded-xl py-3" /> : null}
+    <div className="flex min-h-[calc(100vh-3.5rem)] flex-col pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:h-[calc(100vh-3.5rem)] lg:min-h-[680px] lg:overflow-hidden lg:pb-0">
+      {/* 系统告警与刷新错误条（仅异常时出现） */}
+      {error ? (
+        <div className="border-b border-border px-5 py-2 lg:px-7">
+          <RefreshError error={error} onRetry={refresh} className="rounded-md py-2" />
+        </div>
+      ) : null}
       {d?.alerts?.map((alert) => (
-        <div key={alert.key} role="alert" className="mb-5 flex items-start gap-3 rounded-xl border border-warning/35 bg-warning/8 px-4 py-3">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
-          <div className="min-w-0 text-sm">
-            <p className="font-medium text-foreground">{alert.text}</p>
-            <p className="mt-0.5 text-xs text-muted-foreground" title={fullTime(alert.since)}>开始于 {relativeTime(alert.since)}</p>
-          </div>
+        <div key={alert.key} role="alert" className="flex items-center gap-3 border-b border-warning/30 bg-warning/10 px-5 py-2.5 text-xs lg:px-7">
+          <AlertTriangle className="size-4 shrink-0 text-warning-ink" />
+          <span className="min-w-0 flex-1 font-medium text-foreground">{alert.text}</span>
+          <span className="shrink-0 font-mono text-faint" title={fullTime(alert.since)}>始于 {relativeTime(alert.since)}</span>
         </div>
       ))}
 
-      {!d ? (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[118px] rounded-xl" />)}</div>
-      ) : (
-        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <StatCard label="待审批" value={pendingCount + manualCount} icon={Clock3} tone="warning"
-            to={pendingCount ? '/inbox' : manualCount ? '/inbox?tab=need_manual' : '/inbox'}
-            highlight={pendingCount + manualCount > 0}
-            hint={manualCount ? `待确认 ${pendingCount} · 待人工 ${manualCount}` : pendingCount ? '点击去审批' : '没有需要处理的资源'} />
-          <StatCard label="进行中" value={d.active} icon={Loader} tone="primary" to="/tasks?group=active" hint="识别、排队、转存或整理" />
-          <StatCard label="24 小时入库" value={d.recent?.done_24h ?? 0} icon={CheckCircle2} tone="success" to="/library"
-            hint={`累计已入库 ${d.done}`} />
-          <StatCard label="失败" value={d.failed} icon={XCircle} tone={d.failed > 0 ? 'danger' : 'neutral'} to="/tasks?group=failed"
-            highlight={d.failed > 0}
-            hint={d.failed ? '可在任务中查看并重试' : '没有失败的任务'} />
-        </div>
-      )}
+      {/* 中部主工作区：左片条队列（36%）+ 右大画幅检片舞台（64%） */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(360px,452px)_minmax(0,1fr)]">
+        {/* 左栏：待审胶片队列 */}
+        <aside className="flex min-h-0 min-w-0 flex-col border-b border-border bg-secondary/75 lg:border-b-0 lg:border-r">
+          <div className="flex items-center justify-between gap-2 border-b border-border/75 px-5 py-3.5">
+            <div role="tablist" aria-label="检片队列" className="flex items-baseline gap-5">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'pending_approval'}
+                onClick={() => { setPickedTab('pending_approval'); setSelectedId(null); setFrameMotion('idle'); }}
+                className={cn(
+                  'inline-flex items-baseline gap-1.5 text-sm font-semibold transition-colors',
+                  tab === 'pending_approval' ? 'text-foreground' : 'text-faint hover:text-foreground',
+                )}
+              >
+                <span>待确认</span>
+                <span className="font-mono text-xs text-primary-ink tabular-nums">
+                  {String(pendingItems.length).padStart(2, '0')}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'need_manual'}
+                onClick={() => { setPickedTab('need_manual'); setSelectedId(null); setFrameMotion('idle'); }}
+                className={cn(
+                  'inline-flex items-baseline gap-1.5 text-sm font-semibold transition-colors',
+                  tab === 'need_manual' ? 'text-foreground' : 'text-faint hover:text-foreground',
+                )}
+              >
+                <span>待人工</span>
+                <span className={cn(
+                  'font-mono text-xs tabular-nums',
+                  manualItems.length > 0 ? 'text-destructive-ink' : 'text-faint',
+                )}>
+                  {String(manualItems.length).padStart(2, '0')}
+                </span>
+              </button>
+            </div>
+            <span className="hidden font-mono text-[11.5px] text-faint xl:inline">
+              {tab === 'need_manual' ? 'J / K 切换 · Enter 核验' : 'J / K 切换 · Enter 转存'}
+            </span>
+          </div>
 
-      {/* 按行排：第一行「等你确认」与「AI 建议」等高，第二行「最近入库」与「运行状态」顶边对齐。
-          手机上按 等你确认 → 最近入库 → AI 建议 → 运行状态 → 通知发送 排列 */}
-      <div className="mt-5 grid gap-5 lg:grid-cols-3">
-          <Panel
-            className="min-w-0 lg:col-span-2 lg:row-start-1"
-            title="等你确认"
-            icon={Inbox}
-            actions={pendingCount > 0 ? (
-              <Link to="/inbox" className="flex items-center gap-1 text-xs font-medium text-primary-ink hover:underline">
-                全部 {pendingCount} 条<ArrowRight className="size-3.5" />
-              </Link>
-            ) : null}
-          >
-            {!snapshot ? (
-              <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-16" />)}</div>
-            ) : snapshot.pending.items.length ? (
-              <div className="divide-y divide-border/70">
-                {snapshot.pending.items.map((item) => (
-                  <PendingRow key={item.task_id} item={item} busy={busy.has(item.task_id)}
-                    onOpen={() => setOpenId(item.task_id)} onAct={(action) => void act(item, action)} />
-                ))}
+          <div className="flex-1 overflow-y-auto px-3 py-2.5">
+            {!data ? (
+              <div className="space-y-2 p-2">
+                {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[82px] rounded-md" />)}
               </div>
-            ) : (
-              <div className="flex items-center gap-3 py-2 text-sm text-muted-foreground">
-                <span className="grid size-9 place-items-center rounded-full bg-success/10 text-success-ink"><Check className="size-4" /></span>
-                全部处理完了，新资源需要确认时会出现在这里。
-              </div>
-            )}
-          </Panel>
-
-          <Panel
-            className="min-w-0 lg:col-span-2 lg:row-start-2 lg:self-start"
-            title="最近入库"
-            icon={LibraryBig}
-            actions={<Link to="/library" className="-my-2 flex items-center gap-1 py-2 text-xs font-medium text-primary-ink hover:underline">媒体库<ArrowRight className="size-3.5" /></Link>}
-          >
-            {!snapshot ? (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-5">
-                {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className={cn('aspect-[2/3]', i >= 4 && 'hidden xl:block')} />)}
-              </div>
-            ) : snapshot.recent.length ? (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-5">
-                {snapshot.recent.map((item, index) => (
-                  <PosterCard key={item.task_id} title={item.title ?? ''} posterPath={item.poster_path} mediaType={item.media_type}
-                    rating={item.rating} quality="w342" done onOpen={() => setOpenId(item.task_id)}
-                    subtitle={episodeLabel(item.season, item.episodes) || item.year || ''}
-                    details={[item.resolution, item.size, relativeTime(item.updated_at)].filter(Boolean).join(' · ')}
-                    className={cn(index >= 4 && 'hidden xl:block')} />
-                ))}
-              </div>
-            ) : (
-              <p className="py-2 text-sm text-muted-foreground">还没有入库的资源。</p>
-            )}
-          </Panel>
-
-        <AiSuggestions className="min-w-0 lg:col-start-3 lg:row-start-1" />
-
-        <div className="min-w-0 space-y-5 lg:col-start-3 lg:row-start-2 lg:self-start">
-
-          <Panel title="运行状态" icon={Activity}>
-            {!d ? <Skeleton className="h-48" /> : (
+            ) : queueItems.length > 0 ? (
               <>
-                <div className="divide-y divide-border/60">
-                  <HealthRow label="后台 Worker" status={workerStatus}
-                    detail={worker?.updated_at ? `最近心跳 ${fullTime(worker.updated_at)}` : undefined} />
-                  {Object.entries(d.connections).map(([key, conn]) => (
-                    <HealthRow key={key} label={conn.label} status={conn.status}
-                      detail={conn.error ? `最近错误：${conn.error}` : conn.observed_at ? `更新于 ${fullTime(conn.observed_at)}` : undefined} />
+                <div className="flex gap-2 overflow-x-auto pb-0.5 lg:hidden">
+                  {queueItems.map((item, idx) => (
+                    <MobileQueueChip
+                      key={item.task_id}
+                      item={item}
+                      selected={currentItem?.task_id === item.task_id}
+                      onSelect={() => selectQueueIndex(idx)}
+                    />
                   ))}
                 </div>
-                {worker?.config_error ? (
-                  <p className="mt-3 rounded-lg bg-destructive/8 px-3 py-2 text-xs text-destructive-ink">{worker.config_error}</p>
-                ) : worker && worker.config_revision !== d.config_revision && !worker.stale ? (
-                  <p className="mt-3 rounded-lg bg-info/10 px-3 py-2 text-xs text-info-ink">配置已保存，等待后台采用新版本…</p>
-                ) : null}
+                <div ref={queueListRef} className="relative hidden space-y-1 lg:block">
+                  {rail ? (
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'pointer-events-none absolute left-0 top-0 z-10 w-[3px] rounded-r-sm',
+                        tab === 'need_manual'
+                          ? 'bg-destructive shadow-[0_0_10px_color-mix(in_srgb,var(--destructive)_55%,transparent)]'
+                          : 'bg-primary shadow-[0_0_10px_color-mix(in_srgb,var(--primary)_55%,transparent)]',
+                        railAnimate && 'transition-[transform,height,background-color] duration-220 ease-(--ease-out-strong)',
+                      )}
+                      style={{ transform: `translateY(${rail.y}px)`, height: rail.h }}
+                    />
+                  ) : null}
+                  {queueItems.map((item, idx) => (
+                    <QueueItem
+                      key={item.task_id}
+                      item={item}
+                      selected={currentItem?.task_id === item.task_id}
+                      onSelect={() => selectQueueIndex(idx)}
+                    />
+                  ))}
+                </div>
               </>
-            )}
-          </Panel>
-
-          <Panel title="通知发送" icon={Send}
-            actions={failedDeliveries > 0 ? (
-              <Button size="sm" variant="outline" disabled={retrying} onClick={() => void retryDeliveries()}>重发失败</Button>
-            ) : null}
-          >
-            {!d ? <Skeleton className="h-16" /> : (
-              <div className="grid grid-cols-3 gap-2 text-center">
-                {[
-                  { label: '待发送', value: (d.deliveries.pending ?? 0) + (d.deliveries.delivering ?? 0) },
-                  { label: '已发送', value: d.deliveries.done ?? 0 },
-                  { label: '失败', value: failedDeliveries, danger: true },
-                ].map((x) => (
-                  <div key={x.label} className="rounded-lg bg-muted/60 px-2 py-2.5">
-                    <div className={cn('text-lg font-semibold tabular-nums', x.danger && x.value > 0 && 'text-destructive-ink')}>{x.value}</div>
-                    <div className="text-xs text-muted-foreground">{x.label}</div>
-                  </div>
-                ))}
+            ) : (
+              <div className="flex flex-col items-center justify-center px-6 py-10 text-center text-xs text-muted-foreground">
+                <Inbox className="mb-2.5 size-6 text-faint" />
+                <p className="font-medium text-foreground">
+                  {tab === 'pending_approval' ? '没有待确认的资源' : '没有需要人工处理的任务'}
+                </p>
+                <p className="mt-1 leading-5 text-faint">
+                  {tab === 'pending_approval'
+                    ? (manualItems.length > 0 ? `有 ${manualItems.length} 条待人工任务，可切换到上方「待人工」处理。` : '新资源需要确认时会实时出现在这里。')
+                    : '转存异常或整理冲突的任务会集中到这里。'}
+                </p>
               </div>
             )}
-            {failedDeliveries > 0 ? <ToneBadge tone="danger" className="mt-3">有通知发送失败，可能是控制 Bot 不可用</ToneBadge> : null}
-          </Panel>
-        </div>
+          </div>
+
+          {/* 队列底部：AI 来源自动放行建议或批量审批入口（桌面端常驻，移动端放入更紧凑的一行） */}
+          <div className="hidden items-center justify-between gap-2 border-t border-border/75 bg-background/45 px-5 py-3 text-xs lg:flex">
+            {topAutoSource ? (
+              <>
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
+                  <Sparkles className="size-3.5 shrink-0 text-primary-ink" />
+                  <span className="truncate">AI 建议：{(topAutoSource.bots ?? [topAutoSource.source]).join('、')} 可自动放行</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={enablingSource}
+                  onClick={() => void enableAutoSource(topAutoSource)}
+                  className="shrink-0 font-semibold text-primary-ink hover:underline disabled:opacity-50"
+                >
+                  开启自动 →
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="truncate font-mono text-faint">共 {pendingItems.length + manualItems.length} 条待处理</span>
+                <Link to="/inbox" className="inline-flex shrink-0 items-center gap-1 font-semibold text-primary-ink hover:underline">
+                  批量审批<ArrowRight className="size-3" />
+                </Link>
+              </>
+            )}
+          </div>
+        </aside>
+
+        {/* 右栏：全幅检片舞台 */}
+        {!data ? (
+          <div className="space-y-4 p-8">
+            <Skeleton className="h-6 w-72" />
+            <div className="grid gap-6 sm:grid-cols-[184px_1fr]">
+              <Skeleton className="aspect-[2/3] w-44 rounded-md" />
+              <div className="space-y-3">
+                <Skeleton className="h-9 w-64" />
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-24 w-full" />
+              </div>
+            </div>
+          </div>
+        ) : currentItem ? (
+          <ScreeningStage
+            key={currentItem.task_id}
+            item={currentItem}
+            index={selectedIndex}
+            total={queueItems.length}
+            dirs={saveDirs?.save_dirs ?? []}
+            dirPaths={saveDirs?.save_dir_paths ?? {}}
+            subscription={matchedSub}
+            busy={busy.has(currentItem.task_id)}
+            motion={frameMotion}
+            onOpenDetail={() => setOpenId(currentItem.task_id)}
+            onAct={(action, opts) => void act(currentItem, action, opts)}
+            onSubscribe={() => void subscribe(currentItem)}
+          />
+        ) : (
+          <EmptyScreeningStage dashboard={d} />
+        )}
       </div>
 
-      <TaskDetailSheet taskId={openId} onClose={() => setOpenId(null)} onChanged={refresh}
-        saveDirs={snapshot ? { dirs: snapshot.pending.save_dirs, paths: snapshot.pending.save_dir_paths } : undefined} />
-    </Page>
+      {/* 底部 35mm 胶片接力轨：正在转存 + 最近入库 */}
+      <ReelBar
+        dashboard={d}
+        active={data?.active ?? []}
+        recent={data?.recent ?? []}
+        recentlyQueuedId={recentlyQueuedId}
+        onOpenTask={(id) => setOpenId(id)}
+      />
+
+      <TaskDetailSheet
+        taskId={openId}
+        onClose={() => setOpenId(null)}
+        onChanged={refresh}
+        saveDirs={saveDirs ? { dirs: saveDirs.save_dirs, paths: saveDirs.save_dir_paths } : undefined}
+      />
+    </div>
   );
 }
