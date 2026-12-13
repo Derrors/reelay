@@ -18,6 +18,7 @@ import logging
 import re
 import time
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from . import proxy, runtime, secret_store
 from .config import DEFAULT_LLM_MODEL as DEFAULT_MODEL
@@ -225,9 +226,39 @@ _URL_RE = re.compile(r"https?://\S+|115(?:cdn)?\.(?:com|cn)/s/\S+")
 _CODE_RE = re.compile(r"((?:访问码|password|pwd|提取码)[:：]?\s*)[0-9a-zA-Z]{4}", re.I)
 
 
-def scrub(text: str | None) -> str:
-    """去掉链接与访问码：样本与提示词只需要正文语义，不需要分享凭证。"""
-    return _CODE_RE.sub(r"\1****", _URL_RE.sub("<链接>", text or "")).strip()
+def _link_host(url: str) -> str | None:
+    """只对 http/https 或无协议的常规域名提取 host；拒绝 ed2k/magnet 等非 HTTP URI，防止载荷与哈希泄露给模型。"""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    try:
+        if "://" in raw:
+            parsed = urlsplit(raw)
+            return parsed.hostname if parsed.scheme in ("http", "https") else None
+        head = raw.split("/", 1)[0]
+        if ":" in head:
+            host_part, _, port = head.partition(":")
+            if not (port.isdigit() and "." in host_part):
+                return None
+        return urlsplit(f"https://{raw}").hostname
+    except ValueError:
+        return None
+
+
+def scrub(text: str | None, *, keep_host: bool = False) -> str:
+    """去掉链接与访问码：样本与提示词只需要正文语义，不需要分享凭证。
+
+    keep_host=True 时链接只留下域名（``<链接:115.com>``）：识别推广、频道链接时模型要区分链接类型，但看不到分享码。
+    """
+    def replace(match: re.Match) -> str:
+        host = _link_host(match.group(0)) if keep_host else None
+        return f"<链接:{host}>" if host else "<链接>"
+    return _CODE_RE.sub(r"\1****", _URL_RE.sub(replace, text or "")).strip()
+
+
+def link_hosts(urls: list[str]) -> list[str]:
+    """超链接只留下去重后的域名，不含路径与参数里的分享码、访问码。"""
+    return list(dict.fromkeys(host for url in urls if (host := _link_host(url))))
 
 
 def text_field(value: Any, *, limit: int = 2000, label: str = "文本") -> str:

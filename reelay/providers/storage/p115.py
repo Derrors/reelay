@@ -8,7 +8,7 @@ import sys
 import time
 from typing import Any
 
-from ...core.auth115 import AuthState, is_auth_failure
+from .auth115 import AuthState, is_auth_failure
 from ...core.contracts import (
     NeedsManual,
     PipelineContext,
@@ -78,6 +78,7 @@ class P115Storage(ShareStorage):
     cooldown_state_key = ('kernel', 'p115_cooldown')
     auth_alert_key = 'p115_auth'
     cooldown_alert_key = 'p115_cooldown'
+    relogin_hint = '在管理台「设置 → 115 网盘」重新扫码登录'
 
     def __init__(self) -> None:
         # 读写都经过凭证中心：分享枚举/转存只能走 cookie，建目录走混合鉴权。
@@ -106,6 +107,12 @@ class P115Storage(ShareStorage):
         if not share_code and not ed2k:
             return None
         return {'share_url': share_url, 'share_code': share_code, 'receive_code': recv, 'ed2k': ed2k}
+
+    @staticmethod
+    def web_router(service):
+        """管理台接口 /api/auth115/*（登录状态、扫码、探活）；管理服务启动时挂载。"""
+        from .p115_routes import router
+        return router(service)
 
     def connection_info(self, health: dict[str, Any]) -> dict[str, Any]:
         return {'configured': self.ready(), 'label': '115 网盘', 'health_key': 'p115_cookie'}

@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 CLIENT_OPTIONS = {"auto_reconnect": False}  # 监听与控制 Bot 的 TelegramClient 都带上
 CONNECT_TIMEOUT = 60  # 一次连接（含确认登录）最多等多久
 RECONNECT_SEC = 5     # 断线后过多久重新连接；还连不上时按各自的重试间隔再试
+RECONNECT_MAX_SEC = 300  # 连上又很快断开时，重新连接的等待逐次翻倍，最长等这么久
+STABLE_SEC = 60       # 连上后撑过这么久才算稳定：之后再断开，等待从 RECONNECT_SEC 重新算起
 
 
 def transient(exc: BaseException) -> bool:
@@ -22,6 +25,36 @@ def transient(exc: BaseException) -> bool:
         return True
     from telethon.errors import FloodError, InvalidBufferError, ServerError  # 延迟导入
     return isinstance(exc, (FloodError, InvalidBufferError, ServerError))
+
+
+def retry_delay(exc: BaseException | None, default: float) -> float:
+    """连不上之后等多久再试：被 Telegram 限流（FloodWait）时至少等它要求的秒数，再留 1 秒余量；其他情况用 default。"""
+    if exc is not None:
+        from telethon.errors import FloodWaitError  # 延迟导入
+        if isinstance(exc, FloodWaitError):
+            return max(default, exc.seconds + 1)
+    return default
+
+
+class Backoff:
+    """断线后重新连接的等待时间：连接撑不到 STABLE_SEC 就又断开（连上又被重置）时逐次翻倍，最长 RECONNECT_MAX_SEC。
+
+    连上又断开的循环里，每次重连都要新建客户端、核对来源并补拉历史消息，固定几秒一次很容易触发 Telegram 限流。
+    """
+
+    def __init__(self) -> None:
+        self._connected_at: float | None = None
+        self._quick_drops = 0
+
+    def connected(self) -> None:
+        self._connected_at = time.monotonic()
+
+    def next_delay(self) -> float:
+        """刚断开：返回重新连接前要等多久。"""
+        lived = time.monotonic() - self._connected_at if self._connected_at is not None else 0.0
+        self._connected_at = None
+        self._quick_drops = 0 if lived >= STABLE_SEC else self._quick_drops + 1
+        return min(RECONNECT_SEC * 2 ** max(0, self._quick_drops - 1), max(RECONNECT_SEC, RECONNECT_MAX_SEC))
 
 
 def describe(exc: BaseException) -> str:

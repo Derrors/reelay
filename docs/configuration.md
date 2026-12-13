@@ -60,13 +60,13 @@ plugins:
 | `llm_response_format` | `json_schema` | 不支持结构化输出的兼容接口改为 `json_object`（仍做本地严格校验） |
 | `decision` | `subscription` | 放行方式：`default` 只按规则；`subscription` 在规则之上让订阅剧集的新集自动放行；`llm` 再按 `preferences` 的自然语言偏好（并参考该来源近期的批准与忽略）决定是否收藏。三种都只决定放不放行，保存位置由 `save_to` 与二级分类决定；识别可靠、TMDB 已匹配且消息里的集都已入库的直接跳过 |
 | `storage` | `p115` | 存储 Provider。内置只有 115；自定义存储见 [插件开发](plugins.md) |
-| `preferences` | `""` | 例："只要 4K 或 1080p 的国产剧和日本动画，综艺不要"。想让它变成确定性规则，用管理台「用一句话生成规则」 |
-| `confidence_threshold` | `0.5` | 低于该值转人工。置信度由标题/类型/年份是否齐全、TMDB 是否匹配计算，不采信 LLM 自报值 |
+| `preferences` | `""` | 例："只要 4K 或 1080p 的国产剧和日本动画，综艺不要"。想让它变成确定性规则，用管理台「用一句话生成规则」（不超过 10000 字） |
+| `confidence_threshold` | `0.5` | 低于该值转人工。置信度由标题/类型/年份是否齐全、TMDB 是否匹配计算，不采信 LLM 自报值（0–1） |
 | `episodes_from` | `share` | `share`：以分享内文件名为准，转存未入库的所有集；`message`：只转存消息声明的集 |
 | `filters.must_have` | `[]` | 正文或链接必须包含其一，否则跳过（且不调用 LLM） |
 | `filters.block_keywords` | `[]` | 正文命中任一则跳过（且不调用 LLM） |
-| `filters.allow` | `[]` | 条件列表，命中任一条才收；空表示不限。条件字段 `media_type`（movie/tv/anime）、`genre_ids`（TMDB 类型 ID）、`origin_country`（两位代码），写法同二级分类：同一条件内为"且"，逗号分隔为"或" |
-| `filters.deny` | `[]` | 条件列表，命中任一条就不收 |
+| `filters.allow` | `[]` | 条件列表，命中任一条才收；空表示不限。条件字段 `media_type`（movie/tv/anime）、`genre_ids`（TMDB 类型 ID）、`origin_country`（两位代码），写法同二级分类：同一条件内为"且"，逗号分隔为"或"（至多 50 条） |
+| `filters.deny` | `[]` | 条件列表，命中任一条就不收（至多 50 条） |
 | `filters.min_resolution` | 不限 | `480p` / `720p` / `1080p` / `2160p`；低于则不收，清晰度未知时转人工 |
 | `forward` | 继承全局 | 来源级转发覆盖，见下 |
 
@@ -90,9 +90,9 @@ plugins:
 | `ai.history` | `20` | `decision: llm` 时附上同一来源最近几条人工批准与忽略（0–100，0 关闭）；忽略只参考同一部作品，分享已失效、或消息里的集都已入库时的忽略不算在内。AI 的结论和理由写在任务的处理过程里 |
 | `ai.assist` | `true` | 分享清单按规则无法确定要转存哪些文件时（文件名认不出集号或季号、同一季同一集多个文件、电影多个正片候选、消息只写了集数而分享跨多季），先让 AI 给方案；方案按同一套规则校验，不过才转人工 |
 | `ai.advice` | `true` | 待审批附建议动作（批准 / 忽略 / 需要你看一下）与理由；动作由规则决定，AI 只负责措辞 |
-| `ai.suggest_auto.min_decisions` | `20` | 某来源人工确认满这么多次后才评估是否建议「改为 AI 处理」 |
-| `ai.suggest_auto.approve_rate` | `0.9` | 批准率不低于该值 |
-| `ai.suggest_auto.max_correct_rate` | `0.1` | 被修正识别结果的比例不高于该值 |
+| `ai.suggest_auto.min_decisions` | `20` | 某来源人工确认满这么多次后才评估是否建议「改为 AI 处理」（5–500） |
+| `ai.suggest_auto.approve_rate` | `0.9` | 批准率不低于该值（0.5–1） |
+| `ai.suggest_auto.max_correct_rate` | `0.1` | 被修正识别结果的比例不高于该值（0–1） |
 
 建议只是提示，切换确认方式需要你在管理台确认。
 
@@ -121,7 +121,7 @@ plugins:
 | `approval.timeout_hours` | `24` | 待审批超过该时长视为超时 |
 | `approval.on_timeout` | `remind` | `remind` 提醒；`skip` 超时直接忽略 |
 | `approval.reminder` | `digest` | `digest` 把所有超时任务合并成一条汇总；`card` 逐条重推确认卡片 |
-| `approval.max_reminders` | `3` | 每条最多提醒次数，之后不再提醒但仍保留在待审批；`0` 不限 |
+| `approval.max_reminders` | `3` | 每条最多提醒次数，之后不再提醒但仍保留在待审批；`0` 不限（0–100） |
 | `schedule.daily_hour` | `9` | 每日系统事件（日报、追更巡检）发送的本地小时；进程启动时会先等停机期间补拉的消息解析完（最多 15 分钟） |
 
 ### AI 服务与 TMDB（`llm` / `tmdb`）
@@ -132,7 +132,7 @@ plugins:
 | `llm.model` | `gpt-4o-mini` | 模型名。管理台打开时用已保存的密钥从接口获取模型列表，只能从列表中选择（直接编辑配置文件不受限制） |
 | `llm.reasoning_effort` | 空 | 推理强度，随每次请求作为 `reasoning_effort` 发送：`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`；留空不传，由模型决定。各家支持的取值不同（如 DeepSeek 只认 `low` / `high` / `xhigh` / `max`），管理台会检测当前模型支持哪些并禁用其余选项；请求因推理强度被拒时自动去掉这个参数重发，不会让识别失败 |
 | `tmdb.base_url` | 空 | 留空用 `https://api.themoviedb.org/3`；国内该域名常被 DNS 污染，可以配置[网络代理](#网络代理proxy)，或改用官方备用域名 `https://api.tmdb.org/3`、自己的反向代理 |
-| `tmdb.language` / `tmdb.timeout` | `zh-CN` / `10` | TMDB 匹配语言与超时秒数 |
+| `tmdb.language` / `tmdb.timeout` | `zh-CN` / `10` | TMDB 匹配语言与超时秒数（超时 1–60 秒） |
 
 AI 接口密钥与 TMDB key 是密钥，见 [密钥](#密钥)。改了立即生效。「设置 → AI 与 TMDB」可以用表单里当前的地址获取模型列表（OpenAI 兼容的 `GET /models`），并用当前的地址、模型与推理强度发一条很短的消息测试连通性，不必先保存。
 
@@ -143,16 +143,16 @@ AI 接口密钥与 TMDB key 是密钥，见 [密钥](#密钥)。改了立即生�
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `telegram.owner_id` | 空 | 你的 Telegram 数字 ID；控制 Bot 只服务这个 ID，留空不启用控制 Bot（重启主进程生效） |
-| `telegram.backfill_limit` / `backfill_max_days` | `200` / `7` | 监听启动或断线后重新连上时，每个来源最多补拉的停机或断开期间消息条数（`0` 关闭）与最大消息年龄（天）；首次监听的来源不导入历史 |
-| `telegram.alert_after_sec` | `120` | 消息源断开（含还没配置或登录 Telegram）多久后告警，从断开的那一刻算起 |
+| `telegram.backfill_limit` / `backfill_max_days` | `200` / `7` | 监听启动或断线后重新连上时，每个来源最多补拉的停机或断开期间消息条数（`0` 关闭）与最大消息年龄（天）；首次监听的来源不导入历史（条数 0–5000，天数 0–365） |
+| `telegram.alert_after_sec` | `120` | 消息源断开（含还没配置或登录 Telegram）多久后告警，从断开的那一刻算起（10–86400） |
 
 ### 115 请求限速（`p115`）
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `p115.open_qps` / `cookie_qps` / `share_qps` | `3` / `2` / `1` | 开放平台接口、网页接口、分享与转存接口每秒最多请求数 |
-| `p115.risk_cooldown_sec` | `3600` | 触发 115 风控（访问上限、操作频繁）后所有接口暂停的秒数。冷却期间转存与整理暂停，任务到点自动继续，不算失败、不消耗重试次数；主进程重启后接着冷却。115 说上一个操作还没执行完（如同一时间只处理一个删除）不算风控，只是这一个操作 30 秒后自动重试 |
-| `p115.task_interval_sec` | `0` | 相邻两个任务开始转存/整理至少隔几秒，`0` 不限制。所有并发任务共用这一个间隔，保存后立即生效。一批任务同时入库时，它们发给 115 的请求会挤在一起，同一账号上的其他程序（如 MoviePilot、strm 工具）容易被限流，这时可以设成 5～30 秒把入库拉开。间隔没到的任务留在原阶段排队，不占并发数、不算失败；风控冷却或凭证恢复后积压的任务也按间隔逐个开始。只影响转存与整理，不影响识别；转存待核验的自动复查也按间隔排队 |
+| `p115.open_qps` / `cookie_qps` / `share_qps` | `3` / `2` / `1` | 开放平台接口、网页接口、分享与转存接口每秒最多请求数（0.1–20） |
+| `p115.risk_cooldown_sec` | `3600` | 触发 115 风控（访问上限、操作频繁）后所有接口暂停的秒数。冷却期间转存与整理暂停，任务到点自动继续，不算失败、不消耗重试次数；主进程重启后接着冷却。115 说上一个操作还没执行完（如同一时间只处理一个删除）不算风控，只是这一个操作 30 秒后自动重试（60–86400） |
+| `p115.task_interval_sec` | `0` | 相邻两个任务开始转存/整理至少隔几秒，`0` 不限制。所有并发任务共用这一个间隔，保存后立即生效。一批任务同时入库时，它们发给 115 的请求会挤在一起，同一账号上的其他程序（如 MoviePilot、strm 工具）容易被限流，这时可以设成 5～30 秒把入库拉开。间隔没到的任务留在原阶段排队，不占并发数、不算失败；风控冷却或凭证恢复后积压的任务也按间隔逐个开始。只影响转存与整理，不影响识别；转存待核验的自动复查也按间隔排队（0–3600） |
 
 115 的登录态在「设置 → 115 网盘」扫码获得，保存在 `data/115_credentials.json`。
 
@@ -176,9 +176,9 @@ TMDB、AI 服务与 GitHub 保存后立即生效；Telegram 要重启主进程�
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `runtime.concurrency` | `3` | 同时处理的任务数（重启主进程生效） |
+| `runtime.concurrency` | `3` | 同时处理的任务数（重启主进程生效）（1–20） |
 | `runtime.log_level` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR`（重启主进程生效） |
-| `runtime.task_retention_days` | `0` | 已忽略、已拒绝任务保留多少天：`0` 一直保留，否则 30–3650。每日巡检时删除，之后查不到轨迹、也不再计入来源统计；已入库的任务和去重记录不受影响 |
+| `runtime.task_retention_days` | `180` | 已忽略、已拒绝任务保留多少天：`0` 一直保留，否则 30–3650。每日巡检时删除，之后查不到轨迹、也不再计入来源统计；已入库、失败和待人工处理的任务以及去重记录不受影响。升级前配置文件里已写明的值（包括 `0`）保持不变 |
 
 ## 插件配置（`plugins`）
 
@@ -192,7 +192,7 @@ TMDB、AI 服务与 GitHub 保存后立即生效；Telegram 要重启主进程�
 | --- | --- | --- |
 | `plugins.organizer.layout` | `category` | 目录方式：`category` 二级分类（规则见下）；`media_type` 按媒体类型（按 `type_dirs`）；`none` 不分类，直接放在来源的保存目录下 |
 | `plugins.organizer.type_dirs` | `{movie: 电影, tv: 剧集, anime: 动漫}` | 按媒体类型时的文件夹名（单层）。类型为动漫或题材含动画（16）的作品放进 `anime`；`anime` 留空则不单独分，按电影 / 剧集归入 |
-| `plugins.organizer.naming.movie` / `tv` | 见示例 | 受限 Jinja2 路径模板，变量与 MoviePilot 的重命名格式一致：`title` `original_title` `name` `en_name` `year` `tmdbid` `season` `episode` `season_episode` `part` `videoFormat` `videoCodec` `audioCodec` `resourceType` `effect` `edition` `releaseGroup` `fileExt`（含点）`original_name`（原文件名）；电影的季集为空；`en_title` `season_year` `imdbid` `doubanid` `episode_title` `episode_date` `customization` 暂为空；过滤器：`default` `lower` `upper` `replace` `trim` `join` `length` `pad2` |
+| `plugins.organizer.naming.movie` / `tv` | 见示例 | 受限 Jinja2 路径模板（不超过 4000 字符），变量与 MoviePilot 的重命名格式一致：`title` `original_title` `name` `en_name` `year` `tmdbid` `season` `episode` `season_episode` `part` `videoFormat` `videoCodec` `audioCodec` `resourceType` `effect` `edition` `releaseGroup` `fileExt`（含点）`original_name`（原文件名）；电影的季集为空；`en_title` `season_year` `imdbid` `doubanid` `episode_title` `episode_date` `customization` 暂为空；过滤器：`default` `lower` `upper` `replace` `trim` `join` `length` `pad2` |
 | `plugins.organizer.conflict` | `manual` | 库里已有同一集 / 同一部的文件时：`manual` 转人工，在管理台选择删除本次转存的文件或覆盖保存；`skip` 保留旧文件、新文件进回收站；`suffix` 新文件加「 (2)」并存；`upgrade` 洗版——按 `release` 版本偏好比较，新文件更好则替换（旧文件进回收站），否则同 skip |
 
 二级分类的规则随插件发布（[`reelay/plugins/organizer/category.yaml`](../reelay/plugins/organizer/category.yaml)），不在配置文件里，管理台只读展示。匹配方式与 MoviePilot 相同：TMDB 类型为电影的按 `movie`、剧集（含动漫、纪录片、综艺）按 `tv`，从上到下取第一个满足全部条件的分类；条件字段 `genre_ids`（TMDB 题材 ID）、`origin_country`（两位国家/地区代码）、`release_year`（年份，可写 `2000-2010`），逗号分隔为"或"；没有条件的分类遇到即命中（放在最后就是兜底）；作品缺少条件用到的信息时该分类不命中，都不命中时直接放在保存目录下。

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from ...core.auth115 import get_store
+from .auth115 import get_store
 from ...core.contracts import StorageBrowseError
 from .cloud import CLOUD_DONE, CLOUD_EXISTS, CLOUD_PAGES, CLOUD_WAIT, _cloud_drop, _cloud_results, _cloud_tasks
 from .drive import DIR_ATTEMPTS, DIR_PAGE_SIZE, DIR_TIMEOUT, DirectoryMissing, P115Drive, browse_dirs, list_dir

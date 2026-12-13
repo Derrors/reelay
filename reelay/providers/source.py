@@ -104,11 +104,13 @@ class TelegramUserbotSource:
                 urls=urls,
             ))
 
+        backoff = telegram.Backoff()
         try:
             while True:
                 ready.clear()
                 self._client = await self._connect(
                     lambda client: client.add_event_handler(_handler, events.NewMessage()))
+                backoff.connected()
                 if self._down_at is not None:
                     log.info("Telegram 监听已重新连上")
                     self._down_at = None
@@ -123,15 +125,17 @@ class TelegramUserbotSource:
                 finally:
                     self.backfill_done = True
                 # 断开（连接被重置、心跳没有回应、处理更新出错）后用新的客户端重新连接，不让进程退出
+                error = None
                 try:
                     await self._client.run_until_disconnected()
                     reason = "连接已断开"
                 except Exception as exc:  # noqa: BLE001
-                    reason = f"{type(exc).__name__}：{telegram.describe(exc)}"
+                    error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
                 self._authorized, self._down_at = False, time.monotonic()
-                log.info("Telegram 监听断开（%s），%s 秒后重新连接", reason, telegram.RECONNECT_SEC)
+                delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
+                log.info("Telegram 监听断开（%s），%.0f 秒后重新连接", reason, delay)
                 await telegram.disconnect(self._client)
-                await asyncio.sleep(telegram.RECONNECT_SEC)
+                await asyncio.sleep(delay)
         finally:
             ready.set()
             await self.close()
@@ -147,6 +151,7 @@ class TelegramUserbotSource:
 
         reported = None
         while True:
+            wait = RETRY_SECONDS
             api_id, api_hash = secret_store.get("telegram_api_id"), secret_store.get("telegram_api_hash")
             if not (api_id and api_hash):
                 problem = ("not_configured", "未配置 Telegram API ID / API Hash：在管理台「设置 → Telegram」中填写")
@@ -163,6 +168,7 @@ class TelegramUserbotSource:
                         raise
                     hint = "，请检查代理是否可用" if via else "；国内网络需要在「设置 → 网络代理」中配置代理"
                     problem = ("disconnected", f"连不上 Telegram：{telegram.describe(exc)}{hint}")
+                    wait = telegram.retry_delay(exc, RETRY_SECONDS)  # 被限流时等够它要求的时间
                 except BaseException:
                     await telegram.disconnect(client)
                     raise
@@ -174,7 +180,7 @@ class TelegramUserbotSource:
             if problem != reported:
                 log.warning("Telegram 监听没有连上：%s", problem[1])
                 reported = problem
-            await asyncio.sleep(RETRY_SECONDS)
+            await asyncio.sleep(wait)
 
     @staticmethod
     async def _login_problem(client) -> tuple[str, str] | None:

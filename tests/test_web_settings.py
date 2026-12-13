@@ -143,7 +143,7 @@ class TestConfigBlocks(WebCase):
     def test_directory_http_405_is_actionable_not_500(self):
         credentials = Mock(has_oauth=False)
         credentials.cookie_client.return_value.fs_files.side_effect = HTTPError('https://webapi.115.com/files',405,'blocked',{},None)
-        from reelay.core.auth115 import get_store
+        from reelay.providers.storage.auth115 import get_store
         with patch.object(get_store(), 'cookie_client', credentials.cookie_client), patch.object(type(get_store()), 'has_oauth', property(lambda _: False)):
             response=self.client.get('/api/storage/dirs?cid=0')
         self.assertEqual(response.status_code,503)

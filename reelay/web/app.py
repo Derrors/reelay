@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os
 import sys
@@ -15,12 +16,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
-from ..core import paths, upgrade
+from ..core import logsetup, paths, upgrade
 from ..core.bootstrap import open_service
 from ..core.config import load_env
 from ..core.contracts import StorageBusy
 from ..core.service import ConflictError, NotFoundError
-from . import ai, auth, config, follow, library, p115, sources, storage, system, tasks
+from . import ai, auth, config, follow, library, sources, storage, system, tasks
 from .realtime import EventBus, close_all_streams
 
 log = logging.getLogger("reelay.web")
@@ -78,6 +79,30 @@ def _frontend(app: FastAPI, frontend: Path) -> None:
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
+def mount_provider_routes(app: FastAPI, registry, service) -> None:
+    """挂载存储 Provider 自带的管理台接口：Provider 声明 ``web_router(service) -> APIRouter | None`` 即可，
+    管理服务不必认识具体的网盘（115 的登录与扫码接口就是这样挂上的）。守卫中间件只拦截 /api/*，
+    因此所有自定义路由路径都必须以 /api/ 开头，防止意外绕过鉴权与同源校验。"""
+    for name, storage in registry.providers.get("storage", {}).items():
+        factory = getattr(storage, "web_router", None)
+        api = factory(service) if factory else None
+        if api is None:
+            continue
+        bad = [getattr(route, "path", "") for route in api.routes
+               if not getattr(route, "path", "").startswith("/api/")]
+        if bad:
+            raise ValueError(f"存储 {name} 的管理台路由必须以 /api/ 开头：{', '.join(bad)}")
+        app.include_router(api)
+
+
+def _uvicorn_log_config(base: dict) -> dict:
+    """让 uvicorn 与 uvicorn.error 向上传播到根日志器（统一写终端与 data/reelay.log，且不重复打印）；
+    uvicorn.access 仍只打到 stdout，不刷满运行日志文件。"""
+    config = copy.deepcopy(base)
+    config["loggers"]["uvicorn"] = {"handlers": [], "level": "INFO", "propagate": True}
+    return config
+
+
 def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path | None = None) -> FastAPI:
     """data_dir 默认是项目的 data/（数据库、配置、密钥、日志都在里面）；测试传临时目录。"""
     data = Path(data_dir or paths.DATA)
@@ -110,10 +135,11 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type"])
     _error_responses(app)
     for api in (auth.router(store, service), system.router(service, store, bus, log_file=data / paths.LOG.name),
-                tasks.router(service), config.router(service, registry), p115.router(service),
+                tasks.router(service), config.router(service, registry),
                 storage.router(service), sources.router(service), follow.router(service),
                 library.router(service), ai.router(service)):
         app.include_router(api)
+    mount_provider_routes(app, registry, service)
     if mcp:
         # 不在 /api 下、不走管理台登录：端点自己按 MCP 访问令牌鉴权
         app.add_route("/mcp", mcp, methods=["GET", "POST", "DELETE"])
@@ -151,6 +177,7 @@ def main() -> None:
                 asyncio.get_running_loop().call_soon_threadsafe(close_all_streams)
 
     load_env(str(paths.ENV_FILE))  # 监听地址、端口与信任的代理也可以写在 .env 里
+    logsetup.setup(to_file=True, rotate=False)  # 与主进程写同一个日志文件（轮转由主进程做），管理台日志页才看得到 Web 侧的错误
     server = Server(uvicorn.Config(
         "reelay.web:create_app",
         factory=True,
@@ -160,6 +187,7 @@ def main() -> None:
         proxy_headers=True,
         forwarded_allow_ips=os.getenv("REELAY_FORWARDED_ALLOW_IPS") or "127.0.0.1",
         reload=False,
+        log_config=_uvicorn_log_config(uvicorn.config.LOGGING_CONFIG),
         # 兜底：其他长连接（如 MCP 客户端的推送流）最多再等 5 秒，之后由 uvicorn 取消
         timeout_graceful_shutdown=5,
     ))

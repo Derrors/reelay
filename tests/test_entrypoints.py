@@ -57,6 +57,14 @@ class TestMainProcess(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(env.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        from reelay.core import paths, secret_store
+        previous_dir, previous_secrets = paths.configured_data_dir(), secret_store.current()
+
+        def restore_paths() -> None:
+            paths.use_data_dir(previous_dir)
+            secret_store.use(previous_secrets)
+
+        self.addCleanup(restore_paths)
         from reelay.core.bootstrap import open_service
         self.service = open_service(temp.name)
 

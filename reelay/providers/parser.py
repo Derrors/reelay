@@ -204,8 +204,10 @@ class LLMParser(ai.UsesAI):
         for item in examples:
             out += [{"role": "user", "content": json.dumps({"text": item["text"], "urls": []}, ensure_ascii=False)},
                     {"role": "assistant", "content": json.dumps(item["expected"], ensure_ascii=False)}]
+        # 分享码与访问码只由确定性代码提取，模型不需要也不该看到：正文去掉链接与访问码，超链接只留域名
         out.append({"role": "user", "content": json.dumps(
-            {"text": ctx.raw.text, "urls": ctx.raw.urls, **({"rule_hint": hint} if hint else {})}, ensure_ascii=False)})
+            {"text": ai.scrub(ctx.raw.text, keep_host=True), "urls": ai.link_hosts(ctx.raw.urls),
+             **({"rule_hint": hint} if hint else {})}, ensure_ascii=False)})
         return out
 
     async def _complete(self, ctx: PipelineContext, examples: list[dict], hint: dict) -> dict:

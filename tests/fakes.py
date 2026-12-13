@@ -16,7 +16,7 @@ from typing import Any
 from unittest.mock import patch
 
 from reelay.control.bot import ControlBot
-from reelay.core import secret_store, subscriptions, tmdb
+from reelay.core import paths, secret_store, subscriptions, tmdb
 from reelay.core.config import normalize_config
 from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from reelay.core.pipeline import Pipeline
@@ -123,7 +123,7 @@ class _Isolated:
         env.start()
         self.addCleanup(env.stop)
         for patcher in (patch("reelay.core.ai.RETRY_DELAY", 0), patch.object(tmdb, "details", return_value={}),
-                        patch("reelay.core.updates.fetch_latest", side_effect=OSError("offline")),
+                        patch("reelay.plugins.update_check.releases.fetch_latest", side_effect=OSError("offline")),
                         patch("reelay.plugins.telegraph_links._get_json", side_effect=OSError("offline"))):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -198,6 +198,13 @@ class WebCase(unittest.TestCase):
         self.addCleanup(env.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        previous_dir, previous_secrets = paths.configured_data_dir(), secret_store.current()
+
+        def restore_paths() -> None:
+            paths.use_data_dir(previous_dir)
+            secret_store.use(previous_secrets)
+
+        self.addCleanup(restore_paths)
         self.root = Path(temp.name)
         self.config_path = self.root / "config.yaml"
         self.config_path.write_text(json.dumps(self.CONFIG, ensure_ascii=False), encoding="utf-8")

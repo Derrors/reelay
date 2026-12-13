@@ -1,4 +1,4 @@
-"""tests for core.auth115 credential store hybrid auth (no network)."""
+"""tests for providers.storage.auth115 credential store hybrid auth (no network)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reelay.core import auth115, runtime
+from reelay.core import runtime
+from reelay.providers.storage import auth115
 from reelay.core.contracts import StorageBusy
 
 
@@ -405,6 +406,17 @@ class TestCredentialStore(unittest.TestCase):
         }
         st_after = self.store.status(health=stale_health)
         self.assertEqual(st_after["cookie"]["state"], auth115.AuthState.UNKNOWN)
+
+    def test_reset_data_dir_restores_in_memory_credential_store(self):
+        from reelay.core import paths
+        previous = paths.configured_data_dir()
+        self.addCleanup(paths.use_data_dir, previous)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths.use_data_dir(Path(tmp))
+            self.assertEqual(auth115.get_store().path, Path(tmp) / auth115.CREDENTIALS_NAME)
+            paths.reset_data_dir()
+            self.assertIsNone(paths.configured_data_dir())
+            self.assertIsNone(auth115.reset_store().path)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import struct
 import time
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from telethon.errors import InvalidBufferError, MessageIdInvalidError
 
@@ -442,6 +442,59 @@ class TestFindShow(ServiceCase):
         self.assertTrue(replies[0].startswith("🔔 <b>找剧订阅</b> · 嫁金钗"))
         self.assertTrue(replies[1].startswith("🔔 <b>追剧订阅</b>"))
         self.assertIn("/subs 片名", replies[1])  # 还没有订阅时提示可以直接找剧
+
+class TestOwnerOnly(ServiceCase):
+    """Bot 唯一的授权边界：只有配置的 owner 能用命令、对话和卡片按钮，其他人（含没有发送者的事件）一律忽略。"""
+
+    def register(self, owner):
+        handlers = []
+
+        class Client:
+            def on(self, event):
+                def add(handler):
+                    handlers.append((event, handler))
+                    return handler
+                return add
+
+        events = types.SimpleNamespace(NewMessage=lambda **kw: kw, CallbackQuery=lambda **kw: kw)
+        bot = bot_for(self.service)
+        bot._client, bot._owner, bot._Button = Client(), owner, None
+        bot._register_handlers(events)
+        for name in ("chat", "open", "confirm", "send", "find_show", "correct"):
+            setattr(bot, name, AsyncMock(return_value=("文字", None)))
+        self.service.retry = AsyncMock()
+        return bot, [handler for _, handler in handlers]
+
+    def event(self, sender_id, text="/retry abc123"):
+        return types.SimpleNamespace(
+            sender_id=sender_id, raw_text=text, data=b"do:abc", chat_id=7, is_reply=False,
+            pattern_match=re.match(r"/retry (\w+)", text) or re.match(r"^/(pending|failed|subs|ignored|status|help|start)\b", text),
+            reply=AsyncMock(), edit=AsyncMock(), answer=AsyncMock())
+
+    async def test_everyone_but_the_owner_is_ignored_by_every_handler(self):
+        for owner, sender in (("42", 7), ("42", None), (None, None), ("", None), (None, 42)):
+            with self.subTest(owner=owner, sender=sender):
+                bot, handlers = self.register(owner)
+                self.assertEqual(len(handlers), 4)  # 命令、/retry、对话、按钮：四个入口都要有授权
+                event = self.event(sender)
+                for handler in handlers:
+                    await handler(event)
+                self.service.retry.assert_not_called()
+                for name in ("chat", "open", "confirm", "send", "find_show", "correct"):
+                    getattr(bot, name).assert_not_called()
+                for method in (event.reply, event.edit, event.answer):
+                    method.assert_not_called()
+
+    async def test_the_owner_is_served_by_the_same_handlers(self):
+        """对照：同样的入口，owner 发来的请求会被处理，上面的忽略不是因为用例本身没走到处理逻辑。"""
+        bot, (list_view, retry, chat, callback) = self.register("42")
+        await retry(self.event(42))
+        self.service.retry.assert_awaited_once_with("abc123")
+        await chat(self.event(42, text="你好"))
+        bot.chat.assert_awaited_once()
+        await callback(self.event(42))
+        bot.confirm.assert_awaited_once_with("do:abc")
+
 
 class TestHealth(ServiceCase):
     def test_unconfigured_bot_is_not_reported_as_disconnected(self):

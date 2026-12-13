@@ -78,7 +78,7 @@ class TestFileStructure(unittest.TestCase):
 class TestPluginSettings(unittest.TestCase):
     def test_builtin_plugin_settings_live_in_the_plugin_directory(self):
         # 内置插件的默认设置与校验在 reelay/plugins/<名>/settings.py，core 按目录找到它们
-        from reelay.core.config import builtin_settings
+        from reelay.core.registry import builtin_settings
         from reelay.plugins.organizer import settings
         self.assertIs(builtin_settings()["organizer"], settings)
         organizer = normalize_config({})["plugins"]["organizer"]
@@ -87,6 +87,26 @@ class TestPluginSettings(unittest.TestCase):
             normalize_config({"plugins": {"organizer": {"conflict": "keep"}}})
         with self.assertRaisesRegex(ValueError, "naming.movie"):
             normalize_config({"plugins": {"organizer": {"naming": {"movie": "{{ title.__class__ }}{{ fileExt }}"}}}})
+
+    def test_builtin_settings_does_not_import_plugins_without_settings_module(self):
+        """读配置调用 builtin_settings 时，不能提前导入没有 settings.py 的内置插件并触发 @register。"""
+        import importlib
+        from reelay.core import registry
+        registry.builtin_settings.cache_clear()
+        imported: list[str] = []
+        real_import = importlib.import_module
+
+        def spy(name, package=None):
+            imported.append(name)
+            return real_import(name, package)
+
+        try:
+            with patch.object(registry.importlib, "import_module", side_effect=spy):
+                found = registry.builtin_settings()
+        finally:
+            registry.builtin_settings.cache_clear()
+        self.assertEqual(set(found), {"organizer"})
+        self.assertEqual(imported, ["reelay.plugins", "reelay.plugins.organizer.settings"])
 
     def test_extensions_bound_to_a_storage_reject_other_storages(self):
         class LocalStorage:
@@ -183,7 +203,7 @@ class TestSharedSourceCards(unittest.TestCase):
 
 class TestTaskRetention(unittest.TestCase):
     def test_zero_or_at_least_thirty_days(self):
-        self.assertEqual(normalize_config({})["runtime"]["task_retention_days"], 0)
+        self.assertEqual(normalize_config({})["runtime"]["task_retention_days"], 180)  # 默认保留半年，0 才是一直保留
         for days in (0, 30, 3650):
             self.assertEqual(normalize_config({"runtime": {"task_retention_days": days}})["runtime"]["task_retention_days"], days)
         for days in (1, 29, 3651, -1, "30", 30.5, True):

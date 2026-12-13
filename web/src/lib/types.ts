@@ -85,7 +85,7 @@ interface IUpgradeInfo {
   state: IUpgradeState | null;
 }
 
-/** 检查更新：当前版本与 GitHub 上的最新正式版（见后端 core/updates.py）。 */
+/** 检查更新：当前版本与 GitHub 上的最新正式版（见后端 plugins/update_check/releases.py）。 */
 export interface IUpdateStatus {
   /** 插件「版本更新检查」开着；关掉时不联网，available 恒为 false。 */
   enabled: boolean;

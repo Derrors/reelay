@@ -16,11 +16,13 @@ cd web && npm ci
 ```bash
 python -m reelay.main --dry-run               # 无需账号的端到端冒烟
 python -m unittest discover -s tests          # 后端测试
+coverage run -m unittest discover -s tests && coverage report   # 覆盖率（CI 要求不低于 85%）
 ruff check .
 cd web && npm run typecheck && npm run lint:eslint && npm test && npm run build
+cd docs && npm ci && npm test && npm run build   # 改了文档时：站点测试与死链检查
 ```
 
-CI 会在每个 PR 上运行以上全部检查并构建 Docker 镜像。
+CI 会在每个 PR 上运行以上全部检查（后端在 Python 3.12 与 3.13 上各跑一遍）并构建 Docker 镜像。发版前 `pyproject.toml`、`reelay/__init__.py` 与 `web/package.json` 的版本号必须一致，发布流程会核对。
 
 ## 依赖
 
@@ -36,12 +38,12 @@ uv pip compile pyproject.toml --extra all --extra dev --universal --python-versi
 
 ```
 reelay/
-├── core/            # 内核：契约、Worker、注册机、置信度、季集与清晰度、TMDB
-│   ├── auth115/     #   115 混合鉴权：错误分类、分级限流与冷却、扫码、混合写与凭证存储
+├── core/            # 内核：契约、Worker、注册机、置信度、季集与清晰度、TMDB；不 import 具体的 Provider 与插件（tests/test_architecture.py 检查）
 │   ├── pipeline/    #   管线编排：配置快照、Hook/Outbox 投递、接收决策、转存整理与巡检
 │   ├── store/       #   持久层：按表分的仓储（任务、去重、Outbox、订阅、配置快照……）组成 Store
 │   └── service/     #   管理服务：按领域分的模块（任务、审批、设置、订阅、媒体库……）组成 ManagementService
 ├── providers/       # 内置 Provider：Telegram 源、LLM / 规则解析、决策、storage/（115 与通用选集）、通知；dryrun.py 是模拟源与内存网盘
+│   └── storage/auth115/  #   115 混合鉴权：错误分类、分级限流与冷却、扫码、混合写与凭证存储（凭证文件随数据目录，见 core/paths.py 的 on_data_dir）
 ├── plugins/         # 内置插件，每个一个目录：telegra.ph 页面链接、TMDB 补全、分享检查、媒体库整理（选目录 + 整理）、失败解释、日报、缺集追更、版本更新检查
 ├── control/         # Telegram 控制 Bot、Bot 与助手共用的管理操作、对话助手
 ├── web/             # 管理 API：每个资源一个路由模块，auth.py 是访问守卫（前端在仓库的 web/）

@@ -30,8 +30,9 @@ jobs:
           tag="${GITHUB_REF_NAME#v}"
           project=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
           package=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' reelay/__init__.py)
-          echo "标签 $tag，pyproject.toml $project，reelay/__init__.py $package"
-          if [ "$tag" != "$project" ] || [ "$tag" != "$package" ]; then
+          web=$(sed -n 's/^  "version": "\(.*\)",/\1/p' web/package.json | head -1)
+          echo "标签 $tag，pyproject.toml $project，reelay/__init__.py $package，web/package.json $web"
+          if [ "$tag" != "$project" ] || [ "$tag" != "$package" ] || [ "$tag" != "$web" ]; then
             echo "::error::标签 v$tag 与代码中的版本号不一致，请先改好版本号再打标签"
             exit 1
           fi

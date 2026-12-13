@@ -153,6 +153,8 @@ Optional storage Provider methods, defined by `StorageProvider` in `reelay/core/
 | `cooldown()` / `restore_cooldown(until, reason)` / `sync_cooldown(saved)` | Read, restore, and cross-process sync risk-control cooldown windows so the Worker can pause and resume cleanly |
 | `probe_auth()` / `is_auth_failure(error)` | Periodically probe credentials and classify auth failures so the Worker can pause and resume transfers |
 | `connection_info(health)` | Report configuration and connection status summary for the console overview |
+| `relogin_hint` | Tell the user where to log in again when credentials expire (for example, “在管理台「设置 → 115 网盘」重新扫码登录”), shared by the Worker's pause notice and the failure explainer; `display_name` is the drive name used in those messages |
+| `web_router(service)` | Return the storage's own console API (an `APIRouter`, such as login and QR scanning). The management service mounts it at startup, so the web layer needs no changes. The Worker never calls it, so import `fastapi` inside the method |
 
 `save` distinguishes outcomes through exceptions. `TransferRejected` means the drive explicitly rejected the request and definitely did not transfer anything, so resending is allowed. `TransferUncertain` means the request may already have executed; all subsequent handling must be verification only. If the drive's response to that request is available, put it in the exception's `response`; the core records it in the task trace for diagnosis. `StorageBusy(reason, until)` means the drive temporarily refuses all requests or deferred this request, and this request did not execute. The task resumes at `until`, without being counted as a failure. `prepare`, `reconcile`, and optional methods also raise `StorageBusy` under the same conditions.
 
@@ -288,6 +290,7 @@ Do not use direct module imports to couple extensions to one another or the core
 | `task_explanation` | Failure explainer | `(task_id) -> dict \| None`: the most recent reason and suggested actions for this task, displayed in task details |
 | `episode_report` | Episode tracker | `() -> dict`: latest missing-episode inspection results, used by daily reports and the library and subscriptions pages |
 | `bot_action:<动作>` | Episode tracker | `(action, digest, original) -> (正文, 按钮, 提示)`: the plugin's own control Bot buttons; `<动作>` is the action, and the return values are body, buttons, and hint |
+| `update_status` / `update_cached` | Update check | `(force=False) -> dict` checks online (when due or forced) / `() -> dict` reads the last result without network access: used by the console's update page and one-click upgrade; unavailable when the plugin is disabled, and the console shows it as turned off |
 
 ```python
 class MyReport:

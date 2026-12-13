@@ -8,7 +8,7 @@ from typing import Any
 
 
 from ... import __version__
-from .. import secret_store, updates, upgrade
+from .. import secret_store, upgrade, versions
 from ..contracts import PipelineContext, TaskState
 from .base import ConflictError, NotFoundError, ServiceBase
 
@@ -19,26 +19,26 @@ class OverviewMixin(ServiceBase):
     """运行概况与任务查询。"""
 
     async def update_status(self, *, force: bool = False) -> dict[str, Any]:
-        """检查更新的结果（见 core/updates.py），附源码部署能否一键升级与升级进度（见 core/upgrade.py）；
-        插件 update_check 关掉时不联网。"""
-        self.pipeline.reload_config()
-        cfg = self.pipeline.cfg
-        steps = await asyncio.to_thread(upgrade.status, self.store, self.config_path.parent)
-        if not self._update_check_enabled():
-            return {**updates.cached(self.store), "enabled": False, "available": False, "upgrade": steps}
-        with self.pipeline.scope(cfg):  # 代理设置随配置读取；作用域会带进工作线程
-            result = await asyncio.to_thread(updates.check, self.store, force=force)
-        return {**result, "enabled": True, "upgrade": steps}
+        """检查更新的结果，附源码部署能否一键升级与升级进度（见 core/upgrade.py）。
 
-    def _update_check_enabled(self) -> bool:
-        return any(item.name == updates.NAME for item in self.pipeline.reg.listeners_for("on_daily", self.pipeline.cfg))
+        检查由提供 ``update_status`` 能力的扩展完成（内置的是 update_check 插件）；没有扩展提供
+        （插件关掉或被移除）时不联网，``enabled`` 为 false、``available`` 恒为 false。"""
+        self.pipeline.reload_config()
+        steps = await asyncio.to_thread(upgrade.status, self.store, self.config_path.parent)
+        # 查询在作用域里进行（代理设置随配置读取）；作用域会带进工作线程
+        result = await asyncio.to_thread(self.pipeline.query, "update_status", force=force)
+        if result is None:
+            return {"enabled": False, "current": __version__, "latest": None, "available": False, "url": "",
+                    "notes": "", "published_at": None, "checked_at": None, "error": None,
+                    "pinned": versions.pinned_version(), "docker": versions.in_docker(), "upgrade": steps}
+        return {**result, "enabled": True, "upgrade": steps}
 
     async def start_upgrade(self) -> dict[str, Any]:
         """源码部署升级到已查到的最新正式版，在后台执行；Docker 部署与不满足条件时说明原因。"""
         self.pipeline.reload_config()
-        if not self._update_check_enabled():
+        latest = self.pipeline.query("update_cached")  # 只读上次的结果，不联网
+        if latest is None:
             raise ConflictError("版本更新检查已关闭")
-        latest = updates.cached(self.store)
         if not latest["available"]:
             raise ConflictError("没有可升级的新版本")
         try:
@@ -88,7 +88,7 @@ class OverviewMixin(ServiceBase):
         return self.store.recent_counts(time.time() - 86400)
 
     def _default_storage_name(self) -> str:
-        return str((self.pipeline.cfg.get("defaults") or {}).get("storage") or "p115")
+        return str((self.pipeline.cfg.get("defaults") or {}).get("storage") or "storage")
 
     def _storage_connection(self, health: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
         """返回默认存储的连接摘要：(connections 键, 基础字典, runtime_health 观察键)。"""
@@ -98,8 +98,6 @@ class OverviewMixin(ServiceBase):
             info = dict(storage.connection_info(health))
             observed = info.pop("health_key", None)
             return name, info, observed
-        if name == "p115":
-            return "p115", {"configured": self._p115_configured(), "label": "115 网盘"}, "p115_cookie"
         ready = bool(getattr(storage, "ready", lambda: True)()) if storage is not None else False
         label = getattr(storage, "display_name", None) or name
         return name, {"configured": ready, "label": str(label)}, f"{name}_auth"
@@ -145,12 +143,6 @@ class OverviewMixin(ServiceBase):
                 if observation.get("error"):
                     conn["error"] = observation["error"]
         return connections
-
-    @staticmethod
-    def _p115_configured() -> bool:
-        """转存主链路依赖cookie；只有OAuth不能当成主流程就绪。"""
-        from ..auth115 import get_store
-        return get_store().has_cookie
 
     def list_tasks(self, **filters: Any) -> list[dict[str, Any]]:
         """state 可以是逗号分隔的多个状态，如 "received,queued,saving"。"""

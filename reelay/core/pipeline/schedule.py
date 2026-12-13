@@ -117,4 +117,5 @@ class _ScheduleMixin:
         retention = self.cfg["runtime"]["task_retention_days"]
         if retention:
             self.store.prune_tasks(now - retention * 86400)
+        self.store.prune_orphans()
         return True

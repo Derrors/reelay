@@ -116,7 +116,7 @@ class TestManagementApi(WebCase):
         self.assertEqual(self.config_path.read_text(), before)
 
     def test_health_reports_runtime_and_does_not_treat_credentials_as_connected(self):
-        from reelay.core import auth115
+        from reelay.providers.storage import auth115
         secret_store.current().update({"telegram_api_id": "1", "telegram_api_hash": "dummy"})
         auth115.get_store().set_cookies("UID=1;CID=2;SEID=3")
         dashboard = self.client.get("/api/dashboard").json()
@@ -232,6 +232,26 @@ class TestConsoleApi(WebCase):
         self.assertEqual(result["done"], len(ids))
         self.assertEqual([f["task_id"] for f in result["failed"]], ["missing"])
 
+    def test_library_is_paged_sorted_and_totals_cover_every_match(self):
+        store = self.app.state.store
+        for i, size in enumerate(("1 GB", "30 GB", "5 GB")):
+            ctx = message(msg_id=f"pg{i}")
+            ctx.parsed = ParsedResource(is_media=True, title=f"分页{i}", media_type="movie", share_code="abc", size=size)
+            ctx.state = TaskState.DONE
+            store.save_task(ctx)
+        everything = self.client.get("/api/library", params={"q": "分页"}).json()
+        self.assertEqual((len(everything["groups"]), everything["total_groups"]), (3, 3))  # 不带 limit：全部（兼容）
+        page = self.client.get("/api/library", params={"q": "分页", "limit": 2, "sort": "size"}).json()
+        self.assertEqual([g["title"] for g in page["groups"]], ["分页1", "分页2"])  # 体积从大到小
+        self.assertEqual((page["total_groups"], page["total_done"], page["estimated_gb"]),
+                         (3, everything["total_done"], everything["estimated_gb"]))  # 汇总不随分页变化
+        rest = self.client.get("/api/library", params={"q": "分页", "limit": 2, "offset": 2, "sort": "size"}).json()
+        self.assertEqual([g["title"] for g in rest["groups"]], ["分页0"])
+        recent = self.client.get("/api/library", params={"q": "分页", "limit": 1}).json()
+        self.assertEqual(recent["groups"][0]["title"], everything["groups"][0]["title"])  # 默认最近入库在前
+        self.assertEqual(self.client.get("/api/library", params={"sort": "title"}).status_code, 422)
+        self.assertEqual(self.client.get("/api/library", params={"limit": 0}).status_code, 422)
+
     def test_library_counts_multi_season_pack_by_season_and_episode(self):
         store = self.app.state.store
         for msg_id, pairs in (("m1", [[1, 1], [1, 2], [2, 1], [2, 2]]), ("m2", [[3, 1]])):
@@ -288,7 +308,7 @@ class TestAuth115Api(WebCase):
     """115 混合鉴权 Web API：状态、cookie 录入校验、开放平台扫码流程。"""
 
     def prepare(self, root):
-        from reelay.core import auth115
+        from reelay.providers.storage import auth115
         self.auth115 = auth115
         self.cred_store = auth115.CredentialStore(root / "creds.json")
         singleton = patch.object(auth115, "get_store", lambda: self.cred_store)
@@ -306,7 +326,7 @@ class TestAuth115Api(WebCase):
         self.assertEqual(resp.status_code, 422)
 
     def test_cookie_is_probed_before_it_replaces_the_saved_one(self):
-        from reelay.core.auth115 import AuthState
+        from reelay.providers.storage.auth115 import AuthState
         cookies = "UID=1_A1_2;CID=c;SEID=s"
         for state, error, status in ((AuthState.EXPIRED, "", 409), (AuthState.ERROR, "timeout", 409)):
             with self.subTest(state=state), patch.object(self.cred_store, "probe_cookies", return_value=(state, error)):
@@ -427,7 +447,7 @@ class TestAuth115Api(WebCase):
 
     def test_status_and_dirs_sync_worker_health_and_cooldown(self):
         import time
-        from reelay.core.auth115 import AuthState
+        from reelay.providers.storage.auth115 import AuthState
         self.cred_store.set_cookies("UID=1;CID=2;SEID=3")
         now = time.time()
         self.app.state.store.heartbeat("p115_cookie", status=AuthState.ACTIVE, error="", updated_at=now + 10)

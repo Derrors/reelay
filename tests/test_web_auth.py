@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import unittest
 import time
+from unittest.mock import patch
 
 from reelay.core.contracts import ParsedResource, TaskState
 
@@ -154,8 +155,53 @@ class TestNoPasswordAccess(WebCase):
         self.assertIn("runtime", self.client.get("/api/health").json())
 
     def test_docker_gateway_counts_as_local(self):
+        """宿主机经端口映射访问时，请求来自容器的默认网关。"""
         gateway = TestClient(self.app, base_url="http://127.0.0.1:28080", client=("172.18.0.1", 50000))
-        self.assertEqual(gateway.get("/api/config").status_code, 200)
+        with patch("reelay.web.auth._default_gateways", return_value=frozenset({"172.18.0.1"})):
+            self.assertEqual(gateway.get("/api/config").status_code, 200)
+
+    def test_ipv4_mapped_ipv6_clients_are_recognized_on_dual_stack_sockets(self):
+        """监听 :: 双栈套接字时，IPv4 客户端以 ::ffff:... 出现，回环与 Docker 网关都应识别为本机。"""
+        loopback = TestClient(self.app, base_url="http://127.0.0.1:28080", client=("::ffff:127.0.0.1", 50000))
+        self.assertEqual(loopback.get("/api/config").status_code, 200)
+        gateway = TestClient(self.app, base_url="http://127.0.0.1:28080", client=("::ffff:172.18.0.1", 50000))
+        with patch("reelay.web.auth._default_gateways", return_value=frozenset({"172.18.0.1"})):
+            self.assertEqual(gateway.get("/api/config").status_code, 200)
+        lan = TestClient(self.app, base_url="http://localhost:28080", client=("::ffff:192.168.1.20", 50000))
+        with patch("reelay.web.auth._default_gateways", return_value=frozenset({"172.18.0.1"})):
+            self.assertEqual(lan.get("/api/config").status_code, 403)
+
+    def test_lan_device_forging_a_local_host_is_refused(self):
+        """局域网设备带着 Host: localhost 也不能在没有密码时使用管理台（只能做首次设置）。"""
+        for address in ("192.168.1.20", "10.0.0.8", "172.18.0.7"):
+            with self.subTest(address=address):
+                lan = TestClient(self.app, base_url="http://localhost:28080", client=(address, 50000))
+                with patch("reelay.web.auth._default_gateways", return_value=frozenset({"172.18.0.1"})):
+                    self.assertEqual(lan.get("/api/config").status_code, 403)
+                    self.assertEqual(lan.get("/api/auth/status").json()["authenticated"], False)
+                    response = lan.put("/api/settings/secrets", json={"changes": {"mcp_token": "x" * 32}})
+                    self.assertEqual(response.status_code, 403)
+
+    def test_lan_device_can_still_do_the_first_setup_by_ip(self):
+        lan = TestClient(self.app, base_url="http://192.168.1.10:28080", client=("192.168.1.20", 50000))
+        self.assertEqual(lan.get("/api/auth/status").json()["setup_blocked"], None)
+
+    def test_default_gateways_parse_the_kernel_route_table_only_in_docker(self):
+        from reelay.web import auth
+        table = ("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+                 "eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+                 "eth0\t000012AC\t00000000\t0001\t0\t0\t0\tFFFF0000\t0\t0\t0\n")
+        auth._default_gateways.cache_clear()
+        try:
+            with patch("reelay.web.auth.versions.in_docker", return_value=False), \
+                    patch("reelay.web.auth.Path.read_text", return_value=table):
+                self.assertEqual(auth._default_gateways(), frozenset())  # 宿主机默认网关是路由器，不能当成本机
+            auth._default_gateways.cache_clear()
+            with patch("reelay.web.auth.versions.in_docker", return_value=True), \
+                    patch("reelay.web.auth.Path.read_text", return_value=table):
+                self.assertEqual(auth._default_gateways(), frozenset({"172.18.0.1"}))
+        finally:
+            auth._default_gateways.cache_clear()
 
 
 class TestSessionCookie(WebCase):

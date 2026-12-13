@@ -16,14 +16,13 @@ import re
 import time
 
 from ...core import ai, runtime
-from ...core.auth115 import is_auth_failure
 from ...core.contracts import MAX_AUTO_RETRIES, PipelineContext, TaskState
 from ...core.registry import register
 
 log = logging.getLogger("reelay.plugin.failure_explainer")
 
 ACTIONS = {
-    "relogin": "在「设置 → 115 网盘」重新扫码登录",
+    "relogin": "重新登录网盘",  # 默认说法；有存储 Provider 的 relogin_hint 时用它（见 action_label）
     "share_gone": "忽略这条任务",
     "reconcile": "核验转存",
     "reorganize": "重新整理",
@@ -44,13 +43,49 @@ _PROMPT = (
 )
 
 
+def _storage_name(ctx: PipelineContext | None = None) -> str | None:
+    """任务使用的存储 Provider 名：优先取任务已记录的存储与来源规则，否则回退默认存储。"""
+    if ctx is not None:
+        name = ctx.meta.get("storage", {}).get("provider") or ctx.source_rule.get("storage")
+        if name:
+            return str(name)
+    name = runtime.get("defaults.storage")
+    return str(name) if name else None
+
+
+def _storage(storage_name: str | None = None):
+    """按存储名查找 Provider（为空时取默认存储）；取不到时为 None。网盘相关的判断与文案都由它提供，这里不认识具体的网盘。"""
+    name = storage_name or runtime.get("defaults.storage")
+    try:
+        return runtime.services().storage(name) if name else None
+    except (KeyError, RuntimeError):
+        return None
+
+
+def _auth_failure(error: str | None, storage_name: str | None = None) -> bool:
+    """是不是网盘凭证失效：错误码因网盘而异，由存储 Provider 判断；它不提供判断时按「不是」。"""
+    storage = _storage(storage_name)
+    return bool(storage is not None and hasattr(storage, "is_auth_failure") and storage.is_auth_failure(error))
+
+
+def _storage_label(storage_name: str | None = None) -> str:
+    storage = _storage(storage_name)
+    return str(getattr(storage, "display_name", None) or storage_name or runtime.get("defaults.storage") or "网盘")
+
+
+def action_label(act: str, storage_name: str | None = None) -> str:
+    """建议操作的说明；重新登录去哪里点，由存储 Provider 的 relogin_hint 给出。"""
+    hint = getattr(_storage(storage_name), "relogin_hint", None) if act == "relogin" else None
+    return str(hint) if hint else ACTIONS[act]
+
+
 def facts(ctx: PipelineContext, error: str | None, retries: int) -> dict:
     storage, organize = ctx.meta.get("storage", {}), ctx.meta.get("organize", {})
     assist = ctx.meta.get("assist", {})
     return {
         "title": ctx.parsed.title if ctx.parsed else None,
         "state": ctx.state.value, "error": ai.scrub(error)[:300] if error else None, "retries": retries,
-        "auth_failure": is_auth_failure(error),
+        "auth_failure": _auth_failure(error, _storage_name(ctx)),
         "no_auto_retry": bool(ctx.meta.get("task", {}).get("no_auto_retry")),
         "storage_phase": storage.get("phase"), "manifest_files": len((storage.get("manifest") or {}).get("files") or []),
         "landed_files": len(storage.get("landed") or []), "organize_error": organize.get("error"),
@@ -79,10 +114,10 @@ def action(f: dict) -> str:
     return "retry" if f["error"] else "review"
 
 
-def rule_text(f: dict, act: str) -> str:
+def rule_text(f: dict, act: str, storage_name: str | None = None) -> str:
     error = re.sub(r"^转存(前校验未通过，需人工处理|准备失败)：", "", f["error"] or "")
     return {
-        "relogin": "115 登录已失效，转存与整理已暂停",
+        "relogin": f"{_storage_label(storage_name)} 登录已失效，转存与整理已暂停",
         "share_gone": error[:80],
         "reconcile": "转存请求已发出但结果不明，系统不会自动重发",
         "reorganize": f"文件已转存，整理没有完成：{(f['organize_error'] or '')[:60]}",
@@ -139,12 +174,14 @@ class FailureExplainer(ai.UsesAI, _Base):
             return
         record = services.task_record(ctx.task_id) or {}
         retries = int(record.get("retries") or 0)
+        storage_name = _storage_name(current)
         f = facts(current, record.get("error"), retries)
         act = action(f)
-        text, source = rule_text(f, act), "rule"
+        label = action_label(act, storage_name)
+        text, source = rule_text(f, act, storage_name), "rule"
         if self._client is not None:
             try:
-                text = await asyncio.wait_for(self._phrase(f, act, ctx.task_id), timeout=15)
+                text = await asyncio.wait_for(self._phrase(f, act, ctx.task_id, storage_name), timeout=15)
                 source = "ai"
             except (ai.AIError, asyncio.TimeoutError):
                 pass  # 规则文案兜底
@@ -152,16 +189,16 @@ class FailureExplainer(ai.UsesAI, _Base):
         key = f"task:{ctx.task_id}"
         generation = current.meta.get("task", {}).get("generation", 0)
         notified = (state.get(key) or {}).get("notified")
-        explanation = {"action": act, "label": ACTIONS[act], "text": text, "source": source,
+        explanation = {"action": act, "label": label, "text": text, "source": source,
                        "state": current.state.value, "generation": generation, "at": time.time(),
                        "notified": notified}
         if is_final(current, retries) and notified != generation:
             title = f"《{f['title']}》" if f["title"] else ctx.task_id
-            services.notify(f"🛠 {title}：{text}\n建议：{ACTIONS[act]}", key=self.name)
+            services.notify(f"🛠 {title}：{text}\n建议：{label}", key=self.name)
             explanation["notified"] = generation
         state.set(key, explanation)
 
-    async def _phrase(self, f: dict, act: str, task_id: str) -> str:
+    async def _phrase(self, f: dict, act: str, task_id: str, storage_name: str | None = None) -> str:
         def validate(data):
             if not isinstance(data, dict) or set(data) != {"text"}:
                 raise ValueError("格式无效")
@@ -176,6 +213,6 @@ class FailureExplainer(ai.UsesAI, _Base):
                     "properties": {"text": {"type": "string"}}, "required": ["text"]},
             name="failure_explanation", validate=validate,
             messages=[{"role": "system", "content": _PROMPT},
-                      {"role": "user", "content": json.dumps({"facts": f, "action": ACTIONS[act]},
+                      {"role": "user", "content": json.dumps({"facts": f, "action": action_label(act, storage_name)},
                                                              ensure_ascii=False)}])
         return text
