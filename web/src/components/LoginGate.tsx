@@ -1,7 +1,8 @@
-import { CircleAlert, Clapperboard, Eye, EyeOff, LoaderCircle, Lock, ShieldAlert } from 'lucide-react';
+import { CircleAlert, Eye, EyeOff, LoaderCircle, Lock, ShieldAlert } from 'lucide-react';
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react';
 import { authApi } from '@/api/auth';
 import { ApiError } from '@/api/request';
+import { BrandMark } from '@/components/app/BrandMark';
 import { ThemeToggle } from '@/components/app/ThemeToggle';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,13 +21,11 @@ function loginError(e: unknown): { message: string; retryAfter: number } {
 /** 登录页、设置密码页与「无法访问」页共用的外框：品牌标识、一句说明与下方内容。 */
 function GateShell({ subtitle, children }: { subtitle: string; children: ReactNode }) {
   return (
-    <div className="relative flex min-h-svh flex-col items-center justify-center px-5 py-10">
-      <main className="relative w-full max-w-[360px]">
+    <div className="screening-glow relative flex min-h-svh flex-col items-center justify-center px-5 py-10">
+      <main className="relative w-full max-w-[380px]">
         <div className="flex flex-col items-center text-center">
-          <div className="grid size-12 place-items-center rounded-xl bg-foreground text-background shadow-[0_2px_6px_oklch(0%_0_0/0.18),inset_0_1px_0_oklch(100%_0_0/0.15)]">
-            <Clapperboard className="size-6" />
-          </div>
-          <h1 className="mt-4 text-xl font-semibold tracking-[-0.02em]">Reelay</h1>
+          <BrandMark className="size-12 rounded-lg" />
+          <h1 className="mt-4 font-serif text-2xl font-bold tracking-[0.06em]">REELAY</h1>
           <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p>
         </div>
         {children}
@@ -36,7 +35,7 @@ function GateShell({ subtitle, children }: { subtitle: string; children: ReactNo
   );
 }
 
-const CARD = 'mt-7 rounded-xl bg-card p-5 shadow-overlay sm:p-6';
+const CARD = 'mt-7 rounded-lg bg-card p-5 shadow-overlay sm:p-6';
 
 function GateNotice({ message }: { message: string }) {
   return (
@@ -170,14 +169,18 @@ export function SetupGate({ blocked, onDone, onExisting }: SetupGateProps) {
           invalid={Boolean(error)} describedBy={error ? 'setup-error' : undefined}
         />
         {error ? <FormError id="setup-error">{error}</FormError> : null}
-        <Button type="submit" className="mt-4 h-10 w-full" disabled={busy || !password || !confirm}>
+        <Button
+          type="submit"
+          className="mt-4 h-10 w-full disabled:bg-primary/22 disabled:text-primary-ink disabled:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--primary)_35%,transparent)]"
+          disabled={busy || !password || !confirm}
+        >
           {busy ? <LoaderCircle className="animate-spin" /> : null}
           {busy ? '正在保存…' : '设置密码并进入'}
         </Button>
       </form>
 
       <p className="mt-5 text-center text-xs leading-5 text-muted-foreground">
-        可在「设置 → 运行与安全」修改；忘记时删除 {SECRETS_FILE} 中的 {PASSWORD_KEY} 并刷新重设。
+        可在「设置 → 运行与安全」修改；忘记时删除 {SECRETS_FILE} <span className="whitespace-nowrap">中的</span> {PASSWORD_KEY} 并刷新重设。
       </p>
     </GateShell>
   );
@@ -242,14 +245,18 @@ export default function LoginGate({ onOk }: { onOk: () => void }) {
         {error ? (
           <FormError id="login-error">{remaining ? `尝试过于频繁，请 ${remaining} 秒后再试` : error}</FormError>
         ) : null}
-        <Button type="submit" className="mt-4 h-10 w-full" disabled={busy || !password || remaining > 0}>
+        <Button
+          type="submit"
+          className="mt-4 h-10 w-full disabled:bg-primary/22 disabled:text-primary-ink disabled:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--primary)_35%,transparent)]"
+          disabled={busy || !password || remaining > 0}
+        >
           {busy ? <LoaderCircle className="animate-spin" /> : null}
           {busy ? '正在验证…' : remaining ? `${remaining} 秒后可重试` : '进入控制台'}
         </Button>
       </form>
 
       <p className="mt-5 text-center text-xs leading-5 text-muted-foreground">
-        可在「设置 → 运行与安全」修改；忘记时删除 {SECRETS_FILE} 中的 {PASSWORD_KEY} 并刷新重设。
+        可在「设置 → 运行与安全」修改；忘记时删除 {SECRETS_FILE} <span className="whitespace-nowrap">中的</span> {PASSWORD_KEY} 并刷新重设。
       </p>
     </GateShell>
   );

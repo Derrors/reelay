@@ -91,7 +91,7 @@ function TaskRow({ item, onOpen, selecting, selected, onSelect }: {
       </div>
       <span className="hidden w-44 shrink-0 truncate text-xs text-muted-foreground md:block">{item.source}</span>
       <span className="hidden w-16 shrink-0 truncate text-xs text-muted-foreground lg:block">{item.save_dir_alias ?? '—'}</span>
-      <span className="flex w-[72px] shrink-0 justify-end"><StatusBadge state={item.state} /></span>
+      <span className="flex w-[82px] shrink-0 justify-end"><StatusBadge state={item.state} /></span>
       <span className="hidden w-20 shrink-0 text-right text-xs tabular-nums text-muted-foreground md:block" title={fullTime(item.updated_at)}>
         {relativeTime(item.updated_at)}
       </span>
@@ -110,7 +110,7 @@ const BULK = [
 
 /** 状态筛选前的色点，与状态标签同色；「全部」没有。 */
 const GROUP_TONES: Record<string, Tone | undefined> = {
-  pending: 'warning', active: 'primary', manual: 'warning', failed: 'danger', done: 'success', filtered: 'neutral',
+  pending: 'warning', active: 'info', manual: 'danger', failed: 'danger', done: 'success', filtered: 'neutral',
 };
 
 export default function TasksPage() {
@@ -231,7 +231,7 @@ export default function TasksPage() {
   return (
     <Page
       title="任务"
-      description="每条消息从接收到入库的完整记录。点开任务可查看识别结果、处理过程，并修正、重试或重新整理。"
+      description="每条消息从接收到入库的完整记录。"
       actions={(
         <>
           <Button variant={selecting ? 'secondary' : 'outline'} size="sm" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
@@ -286,7 +286,7 @@ export default function TasksPage() {
           <span className="flex-1">资源</span>
           <span className="w-44 shrink-0">来源</span>
           <span className="hidden w-16 shrink-0 lg:block">目录</span>
-          <span className="w-[72px] shrink-0 text-right">状态</span>
+          <span className="w-[82px] shrink-0 text-right">状态</span>
           <span className="w-20 shrink-0 text-right">更新</span>
           <span className="w-4 shrink-0" />
         </div>
@@ -310,7 +310,7 @@ export default function TasksPage() {
               const all = ids.every((id) => chosen.has(id));
               return (
                 <section key={day.label} className="border-t first:border-t-0">
-                  <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-10 flex items-center gap-2 border-b glass-card glass-blur px-4 py-1.5 text-xs lg:top-0">
+                  <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-10 flex items-center gap-2 border-b glass-card glass-blur px-4 py-1.5 text-xs lg:top-14">
                     {selecting ? (
                       <button type="button" onClick={() => toggleMany(ids)} className="press font-medium text-primary-ink">
                         {all ? '取消' : '全选'}
@@ -341,7 +341,7 @@ export default function TasksPage() {
       ) : null}
 
       {/* 批量操作条：选中后从底部浮起（手机上在底部标签栏上方） */}
-      <div inert={!bulkVisible} className={cn('pointer-events-none fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-30 flex justify-center px-4 transition-[opacity,transform] duration-300 ease-(--ease-out-strong) lg:bottom-6 lg:pl-(--sidebar-width)',
+      <div inert={!bulkVisible} className={cn('pointer-events-none fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-30 flex justify-center px-4 transition-[opacity,transform] duration-300 ease-(--ease-out-strong) lg:bottom-6',
         bulkVisible ? 'translate-y-0 opacity-100' : 'translate-y-3 opacity-0')}>
         <div className={cn('flex items-center gap-1 rounded-xl glass-card glass-blur p-1.5 pl-3.5 shadow-overlay', bulkVisible && 'pointer-events-auto')}>
           <span className="mr-1 text-[13px] tabular-nums">已选 <b className="font-semibold">{chosen.size}</b> 条</span>

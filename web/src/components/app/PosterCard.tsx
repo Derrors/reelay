@@ -37,6 +37,7 @@ export function PosterCard({ title, subtitle, posterPath, mediaType, rating, ove
           mediaType={mediaType}
           quality={quality}
           hideIcon={Boolean(mediaType && quality !== 'w185')}
+          monogramOnly
           className="rounded-none ring-0"
         />
         {mediaType && quality !== 'w185' ? (

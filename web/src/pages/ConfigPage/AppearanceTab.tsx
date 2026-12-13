@@ -27,7 +27,7 @@ export function AppearanceTab() {
         </div>
         <SwitchRow
           title={<span className="inline-flex items-center gap-1.5"><Layers className="size-3.5 text-muted-foreground" />毛玻璃效果</span>}
-          description="侧栏、导航、弹窗与提醒半透明，背景铺最近入库作品的剧照（模糊处理）；卡片与表格保持实色。"
+          description="顶栏、弹窗与提醒微微透出背景剧照氛围；检片台与列表内容保持实色以确保高对比可读。"
           checked={glass.enabled} onCheckedChange={setGlass} disabled={glass.reduced}
         />
         {glass.reduced ? (

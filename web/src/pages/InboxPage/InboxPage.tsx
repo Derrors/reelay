@@ -1,6 +1,6 @@
-import { CheckCheck, Inbox, Search, Sparkles, Wand2, X } from 'lucide-react';
+import { ArrowLeft, CheckCheck, Inbox, Search, Sparkles, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveReload } from '@/hooks/useLiveReload';
 import { toast } from 'sonner';
 import { inboxApi } from '@/api/inbox';
@@ -108,7 +108,7 @@ export default function InboxPage() {
       remove([item.task_id]);
       void refreshDashboard();
       toast.success(options.conflict ? CONFLICT_DONE[options.conflict]
-        : action === 'approve' ? `已转存「${item.title ?? '资源'}」` : ACTION_DONE[action]);
+        : action === 'approve' ? `已加入转存队列「${item.title ?? '资源'}」` : ACTION_DONE[action]);
     } catch (err) {
       toast.error(errorMessage(err, '操作失败'));
     } finally {
@@ -161,19 +161,24 @@ export default function InboxPage() {
 
   return (
     <Page
-      title="待审批"
-      description="AI 识别出的资源在这里等你确认；转存结果不明或整理失败的任务也会集中到「待人工」。"
+      title="批量待审批"
+      description="多选批量转存、统一改目录或按建议一键处理；逐条精审可返回检片台。"
+      actions={(
+        <Button asChild variant="outline" size="sm">
+          <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回检片台</Link>
+        </Button>
+      )}
     >
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">
         <Segmented<InboxTab>
           label="列表" size="md" value={tab} className="shrink-0 self-start"
           onChange={(key) => { setTab(key); setSelected(new Set()); }}
-          options={([['pending_approval', '待确认'], ['need_manual', '待人工']] as const).map(([value, label]) => ({
-            value, label: <>{label}<SegmentCount count={counts[value]} tone="warning" /></>,
+          options={([['pending_approval', '待确认', 'warning'], ['need_manual', '待人工', 'danger']] as const).map(([value, label, tone]) => ({
+            value, label: <>{label}<SegmentCount count={counts[value]} tone={tone} /></>,
           }))}
         />
-        <div className="flex flex-1 gap-2">
-          <div className="relative flex-1">
+        <div className="flex flex-1 gap-2 lg:justify-end">
+          <div className="relative flex-1 lg:max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="按片名或来源筛选" className="pl-9" />
           </div>
@@ -185,19 +190,28 @@ export default function InboxPage() {
 
       {tab === 'pending_approval' && items.length > 0 ? (
         <div className={cn(
-          'sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 mb-4 flex flex-wrap items-center gap-2 rounded-xl glass-card glass-blur px-3 py-2 shadow-raised lg:top-3',
-          chosen.size > 0 && 'border-primary/40',
+          'sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 mb-4 flex flex-wrap items-center gap-2 rounded-lg bg-popover px-3.5 py-2.5 ring-1 shadow-raised lg:top-[4.25rem]',
+          chosen.size > 0 ? 'ring-primary/50' : 'ring-line-strong',
         )}>
           <label className="flex min-h-9 cursor-pointer items-center gap-2 px-1 text-sm sm:min-h-0">
-            <input type="checkbox" checked={allSelected} className="size-4 accent-primary"
+            <input type="checkbox" checked={allSelected} className="size-4 rounded-sm accent-primary"
               onChange={() => setSelected(allSelected ? new Set() : new Set(items.map((i) => i.task_id)))} />
-            {chosen.size ? <span>已选 <b className="tabular-nums">{chosen.size}</b> 条</span> : <span className="text-muted-foreground">全选</span>}
+            {chosen.size ? (
+              <span className="font-mono text-xs text-foreground">
+                已选 <b className="font-semibold text-primary-ink tabular-nums">{chosen.size}</b>
+                <span className="max-sm:hidden"> / {items.length} 条</span>
+              </span>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                全选<span className="max-sm:hidden">本页（{items.length} 条）</span>
+              </span>
+            )}
           </label>
           <div className="ml-auto flex items-center gap-2">
             {dirs.length > 1 ? (
               <Select value={batchDir} onValueChange={setBatchDir} disabled={!chosen.size || working}
                 placeholder="各自按分类存放" aria-label="批量保存目录"
-                options={dirs.map((d) => ({ value: d, label: `改存到「${d}」` }))} className="hidden w-40 md:block" />
+                options={dirs.map((d) => ({ value: d, label: `改存到「${d}」` }))} className="hidden w-40 font-mono text-xs md:block" />
             ) : null}
             {pending.some((i) => i.advice) ? (
               <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void followAdvice()}
@@ -206,7 +220,7 @@ export default function InboxPage() {
               </Button>
             ) : null}
             <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void batch('reject', [...chosen])}
-              className="text-destructive-ink not-disabled:hover:bg-destructive/10 not-disabled:hover:text-destructive-ink">
+              className="text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink">
               <X /><span>忽略<span className="max-sm:hidden">所选</span></span>
             </Button>
             <Button size="sm" disabled={!chosen.size || working} onClick={() => void batch('approve', [...chosen], batchDir)}>

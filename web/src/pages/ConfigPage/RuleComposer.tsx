@@ -89,7 +89,7 @@ export function RuleComposer({ config, dirty, onApply }: RuleComposerProps) {
               </Notice>
             ) : null}
             {dirty && result.changes.length ? (
-              <p className="text-xs text-warning">页面上有未保存的修改，请先保存或放弃，再应用这些规则。</p>
+              <p className="text-xs text-warning-ink">页面上有未保存的修改，请先保存或放弃，再应用这些规则。</p>
             ) : null}
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => setResult(null)}>放弃</Button>

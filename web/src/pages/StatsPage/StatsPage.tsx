@@ -57,7 +57,7 @@ function TrendTable({ view }: { view: StatsView }) {
             <tr key={row.d} className="border-t border-border/70">
               <td className="whitespace-nowrap px-3 py-2 text-left">{shortDay(row.d)}</td>
               {row.values.map((v, i) => (
-                <td key={GROUPS[i].key} className={cn('px-2 py-2 text-right', !v && 'text-muted-foreground/50')}>{v}</td>
+                <td key={GROUPS[i].key} className={cn('px-2 py-2 text-right', !v && 'text-faint')}>{v}</td>
               ))}
               <td className="px-3 py-2 text-right font-semibold">{row.values.reduce((a, b) => a + b, 0)}</td>
             </tr>
@@ -152,7 +152,7 @@ function TopTitles({ titles }: { titles: IStatsResp['top_titles'] }) {
             <li key={x.title} className="flex break-inside-avoid items-center gap-3 rounded-lg px-2 py-2 transition-colors hover:bg-muted/60">
               <span className={cn(
                 'w-5 shrink-0 text-center text-xs font-semibold tabular-nums',
-                i < 3 ? 'text-primary' : 'text-muted-foreground',
+                i < 3 ? 'text-primary-ink' : 'text-muted-foreground',
               )}>
                 {i + 1}
               </span>
@@ -204,11 +204,11 @@ function Distribution({ view, stats }: { view: StatsView; stats: IStatsResp }) {
               const n = view.counts[g.key];
               const parts = g.states.filter((s) => Number(stats.counts[s] ?? 0) > 0);
               return (
-                <li key={g.key} className={cn('py-2.5 first:pt-0 last:pb-0', !n && 'opacity-50')}>
+                <li key={g.key} className="py-2.5 first:pt-0 last:pb-0">
                   <div className="flex items-center gap-2.5 text-[13px]">
-                    <span className={cn('size-2.5 shrink-0 rounded-[3px]', g.swatch)} />
-                    <span className="font-medium">{g.label}</span>
-                    <span className="ml-auto font-semibold tabular-nums">{n}</span>
+                    <span className={cn('size-2.5 shrink-0 rounded-[3px]', g.swatch, !n && 'opacity-45')} />
+                    <span className={cn('font-medium', !n && 'text-muted-foreground')}>{g.label}</span>
+                    <span className={cn('ml-auto font-semibold tabular-nums', !n && 'text-muted-foreground')}>{n}</span>
                     <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
                       {Math.round((n / view.total) * 100)}%
                     </span>

@@ -193,7 +193,7 @@ export function ParseTestDialog({ open, onOpenChange, source, bot }: ParseTestDi
             <Field
               label="消息正文"
               extra={text !== SAMPLE ? (
-                <button type="button" onClick={() => setText(SAMPLE)} className="text-xs font-medium text-primary hover:underline">
+                <button type="button" onClick={() => setText(SAMPLE)} className="text-xs font-medium text-primary-ink hover:underline">
                   填入示例
                 </button>
               ) : null}
@@ -223,7 +223,7 @@ export function ParseTestDialog({ open, onOpenChange, source, bot }: ParseTestDi
                 也可以按 <kbd className="rounded border border-border bg-muted px-1 font-sans text-[11px]">⌘/Ctrl</kbd> + <kbd className="rounded border border-border bg-muted px-1 font-sans text-[11px]">Enter</kbd>
               </span>
             </div>
-            {!bot ? <p className="text-xs text-warning">先在卡片上填写 Bot 或频道。</p> : null}
+            {!bot ? <p className="text-xs text-warning-ink">先在卡片上填写 Bot 或频道。</p> : null}
           </form>
 
           <div ref={resultRef} className="scroll-mt-4 rounded-xl border border-border bg-card p-4">

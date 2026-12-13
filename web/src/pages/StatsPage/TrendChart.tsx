@@ -62,9 +62,9 @@ export function TrendChart({ view, hidden, height }: { view: StatsView; hidden: 
             {groups.map((g) => {
               const value = view.series[g.key][active];
               return (
-                <div key={g.key} className={cn('mt-1 flex items-center gap-2', !value && 'opacity-50')}>
-                  <span className={cn('h-[3px] w-2.5 rounded-sm', g.swatch)} />
-                  <b className="min-w-4 font-semibold">{value}</b>
+                <div key={g.key} className="mt-1 flex items-center gap-2">
+                  <span className={cn('h-[3px] w-2.5 rounded-sm', g.swatch, !value && 'opacity-45')} />
+                  <b className={cn('min-w-4 font-semibold', !value && 'text-muted-foreground')}>{value}</b>
                   <span className="text-muted-foreground">{g.label}</span>
                 </div>
               );
