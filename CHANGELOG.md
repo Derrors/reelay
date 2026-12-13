@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-13
+
+### 变更
+
+- 管理台全新升级为「胶片检片台」界面：默认深色暗房搭配暖白浅色双主题，桌面端改用顶部导航栏与状态浮层，移动端精简为 5 项底部导航。
+- 首页重构为主从同屏检片台，支持 `J / K` 快捷切条与 `Enter` 直接转存，底部新增实时转存进度与最近入库胶片轨。
+- 追剧订阅页升级为带集数编号的 35mm 连续进度轨，批量待审批与任务详情抽屉同步采用实底高对比排版。
+- 统一全站任务状态配色与媒体库无海报首字封面，修复统计页、插件概览与浅色模式下的对比度与可读性细节。
+
 ## [1.6.0] - 2026-12-13
 
 ### 安全
@@ -534,7 +543,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/Derrors/reelay/releases/tag/v1.6.1
 [1.6.0]: https://github.com/Derrors/reelay/releases/tag/v1.6.0
 [1.5.12]: https://github.com/Derrors/reelay/releases/tag/v1.5.12
 [1.5.11]: https://github.com/Derrors/reelay/releases/tag/v1.5.11
