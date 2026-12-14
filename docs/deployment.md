@@ -15,7 +15,7 @@
 
 数据库、配置、密钥、Telegram 会话、115 凭证与日志全部在数据卷里。镜像以 UID 10001 运行，全新的命名卷会沿用镜像里的属主，不用手动授权；想把数据放在宿主机目录里，见 [用宿主机目录存放数据](#用宿主机目录存放数据)。同一个数据库只能有一个 `worker`（启动时用文件锁保证），也不要把数据卷放在网络文件系统上：SQLite 的 WAL 与文件锁在 NFS / SMB 上不可靠。
 
-镜像发布在 `ghcr.io/derrors/reelay`，支持 linux/amd64 与 linux/arm64，标签有版本号（如 `1.0.0`）、次版本号（如 `1.0`）和 `latest`（最新正式版）。
+镜像默认发布在 `ghcr.io/derrors/reelay`，支持 linux/amd64 与 linux/arm64，标签有版本号（如 `1.6.1`）、次版本号（如 `1.6`）和 `latest`（最新正式版）。若仓库配置了 Docker Hub 同步凭据，对应版本也会同时推送到 Docker Hub，并在 [Releases](https://github.com/Derrors/reelay/releases) 中列出拉取地址。如果网络拉取 GHCR 不稳定，可改用 Releases 给出的镜像地址，或按 [从源码构建](#从源码构建) 在本机构建。
 
 ### 用宿主机目录存放数据
 
@@ -130,6 +130,25 @@ python -m reelay.eval compare 旧报告.json 新报告.json
 ```
 
 Docker 部署在命令前加 `docker compose run --rm --no-deps worker`。
+
+## 对接 Emby / Jellyfin
+
+Reelay 只负责**前半程（Telegram → 115 规范媒体库）**，不负责挂载网盘、生成 STRM 文件或驱动播放器；**后半程（115 → 媒体服务器播放）**由你现有的挂载或 STRM 工具衔接：
+
+```mermaid
+flowchart LR
+  TG["Telegram 来源<br/>频道 / 群组 / Bot"] --> RL["Reelay<br/>识别 · 审批/追剧 · 核验 · 整理"]
+  RL --> P115["115 规范媒体库<br/>分类目录 + tmdbid 命名"]
+  P115 --> SYNC["挂载 / STRM 同步工具<br/>CloudDrive2 / QMediaSync / CMS 等"]
+  SYNC --> PLAY["媒体服务器<br/>Emby / Jellyfin / 飞牛影视"]
+```
+
+配合下游工具时，建议按以下方式划分边界，避免互相抢目录或重复刮削：
+
+- **只把 Reelay 的目标目录交给下游同步**：在 Reelay 中设好「保存目录」别名（如 `/媒体库/电影`、`/媒体库/剧集`）和整理模板，下游的 CloudDrive2 挂载或 STRM 同步工具只监控这些整理完成后的目录，**不要**把 Reelay 的临时暂存目录放进监控范围。
+- **直接复用 TMDB 规范目录名**：Reelay 默认命名模板会在作品文件夹名写入 `[tmdbid=…]`（与 Jellyfin / Emby / MoviePilot 的识别习惯一致），剧集自动分入 `Season 01` 子目录；下游只需同步目录结构，媒体服务器即可高准确率刮削。
+- **与其他整理工具共存时避免重复移动**：如果同一网盘上还运行着 MoviePilot 等自动化工具，不要让它们同时监控并重命名 Reelay 正在写入的目录，各自管理不同目录或仅由一方负责整理，避免文件被中途移走导致冲突。
+- **控制 115 接口请求节奏**：多个工具共用同一个 115 账号时，建议在 Reelay「设置 → 115 网盘」适当调大请求间隔与任务间隔，错开下游全量扫描时间，降低触发 115 风控的概率。
 
 ## 外部扩展
 

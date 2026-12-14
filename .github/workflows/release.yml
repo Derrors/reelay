@@ -50,6 +50,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      dockerhub: ${{ steps.targets.outputs.dockerhub }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -57,11 +59,31 @@ jobs:
         uses: docker/setup-qemu-action@v4
       - name: 准备 Buildx
         uses: docker/setup-buildx-action@v4
+      - name: 检测推送目标
+        id: targets
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          user="$(printf '%s' "$DOCKERHUB_USERNAME" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ "${{ github.event_name }}" = "push" ] && [ -n "$user" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            hub_image="$user/reelay"
+            echo "dockerhub=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "images<<EOF"
+              echo "$IMAGE"
+              echo "$hub_image"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerhub=false" >> "$GITHUB_OUTPUT"
+            echo "images=$IMAGE" >> "$GITHUB_OUTPUT"
+          fi
       - name: 生成镜像标签
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.IMAGE }}
+          images: ${{ steps.targets.outputs.images }}
           # v1.0.0 → 1.0.0、1.0、latest；预发布版本（如 v1.0.0-rc.1）只打自己的标签，不更新 latest
           tags: |
             type=semver,pattern={{version}}
@@ -75,6 +97,12 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 登录 Docker Hub（可选）
+        if: steps.targets.outputs.dockerhub == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: 构建并推送
         uses: docker/build-push-action@v7
         with:
@@ -99,6 +127,8 @@ jobs:
       - name: 创建 Release
         env:
           GH_TOKEN: ${{ github.token }}
+          DOCKERHUB_ENABLED: ${{ needs.image.outputs.dockerhub }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           # 发布说明取 CHANGELOG.md 中这个版本的一节，后面附上镜像地址
@@ -115,6 +145,10 @@ jobs:
             echo
             echo '```bash'
             echo "docker pull $IMAGE:$version"
+            if [ "$DOCKERHUB_ENABLED" = "true" ] && [ -n "$DOCKERHUB_USERNAME" ]; then
+              hub_image="$(printf '%s' "$DOCKERHUB_USERNAME" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')/reelay"
+              echo "docker pull $hub_image:$version"
+            fi
             echo '```'
             echo
             echo "部署与升级见 [Docker 部署](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/deployment.md)。"

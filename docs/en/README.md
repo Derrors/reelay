@@ -40,9 +40,11 @@ You do not need to read every configuration field to get started. Choose a path 
 
 ## Deployment and maintenance
 
-- [Docker and local installation](quickstart.md#1-start-the-services)
+- [Docker, NAS panels, and local installation](quickstart.md#1-start-the-services)
+- [NAS Compose panels (copy-and-paste stack)](quickstart.md#nas-compose-panels)
 - [LAN access and the initial password](quickstart.md#2-open-the-console)
 - [A host data directory on a NAS](deployment.md#storing-data-in-a-host-directory)
+- [Connecting Emby / Jellyfin (mount & STRM pipeline)](deployment.md#connecting-emby--jellyfin)
 - [Access security and reverse proxies](deployment.md#access-and-security)
 - [Versions, upgrades, and rollback](deployment.md#versions-upgrades-and-rollbacks)
 - [Backup and migration](deployment.md#backups-and-migration)
@@ -74,6 +76,6 @@ You do not need to read every configuration field to get started. Choose a path 
 
 ## Contributing and security
 
-[Contributing](../../CONTRIBUTING.md) · [Security policy](../../SECURITY.md) · [Disclaimer](../../DISCLAIMER.md) · [MIT license](../../LICENSE)
+[Discussions](https://github.com/Derrors/reelay/discussions) · [Contributing](../../CONTRIBUTING.md) · [Security policy](../../SECURITY.md) · [Disclaimer](../../DISCLAIMER.md) · [MIT license](../../LICENSE)
 
 When reporting a problem, follow the [reporting checklist](faq.md#what-to-include-in-a-bug-report) and provide your version, task state, and a redacted trace. Never publicly share secrets, cookies, login sessions, or the entire data directory.

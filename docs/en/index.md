@@ -44,6 +44,23 @@ features:
     linkText: Explore the interfaces
 ---
 
+<div class="home-showcase">
+  <h2>Console preview: the Screening Desk</h2>
+  <p class="intro">Built with a darkroom dark theme and a warm light theme (toggle appearance in the top bar to compare). Review items with <code>J / K</code> navigation and <code>Enter</code> to approve, and track season progress on a continuous 35mm episode rail.</p>
+  <div class="home-showcase-grid">
+    <figure class="home-shot">
+      <img class="reelay-shot-dark" src="../assets/desk-dark.png" alt="Reelay Screening Desk (dark theme)" loading="lazy" />
+      <img class="reelay-shot-light" src="../assets/desk-light.png" alt="Reelay Screening Desk (light theme)" loading="lazy" />
+      <figcaption>Screening Desk: pending queue, TMDB &amp; rule recommendations, season episode rail, and live transfer strip (illustrative demo data; console UI is in Chinese)</figcaption>
+    </figure>
+    <figure class="home-shot">
+      <img class="reelay-shot-dark" src="../assets/subscriptions-dark.png" alt="Reelay Series Subscriptions (dark theme)" loading="lazy" />
+      <img class="reelay-shot-light" src="../assets/subscriptions-light.png" alt="Reelay Series Subscriptions (light theme)" loading="lazy" />
+      <figcaption>Series subscriptions: track stored, missing, and upcoming episodes per season, with automatic subscription suggestions</figcaption>
+    </figure>
+  </div>
+</div>
+
 <div class="home-guide">
   <h2>Start with what you need to do</h2>
   <p class="intro">You do not need to fill in every setting or read the entire manual on day one. Get one item into your library first, then gradually enable automation.</p>

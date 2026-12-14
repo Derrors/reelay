@@ -18,6 +18,12 @@ export default defineConfig(async () => ({
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: logo }],
     ['meta', { name: 'theme-color', content: '#207f73' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:title', content: 'Reelay — 从 Telegram 消息到 115 媒体库' }],
+    ['meta', { property: 'og:description', content: '自托管的 Telegram → 115 资源整理工具：AI / 规则识别、胶片检片台审批、按季追剧、转存核验与自动整理。' }],
+    ['meta', { property: 'og:image', content: 'https://raw.githubusercontent.com/Derrors/reelay/main/docs/assets/social-preview.png' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+    ['meta', { name: 'twitter:image', content: 'https://raw.githubusercontent.com/Derrors/reelay/main/docs/assets/social-preview.png' }],
   ],
   markdown: await withHeadingAliases(markdown),
   themeConfig: {
@@ -62,6 +68,7 @@ export default defineConfig(async () => ({
             { text: 'Telegram 与 Agent', link: '/agents' },
           ] },
           { text: '常见问题', link: '/faq' },
+          { text: '社区讨论', link: `${repository}/discussions` },
           { text: '版本发布', link: `${repository}/releases` },
         ],
         sidebar: [
@@ -81,12 +88,14 @@ export default defineConfig(async () => ({
           { text: '配置与维护', items: [
             { text: '配置参考', link: '/configuration' },
             { text: '部署、升级与备份', link: '/deployment' },
+            { text: '对接 Emby / Jellyfin', link: '/deployment#对接-emby--jellyfin' },
             { text: '常见问题', link: '/faq' },
           ] },
           { text: '参与开发', collapsed: false, items: [
             { text: '架构设计', link: '/architecture' },
             { text: '插件开发', link: '/plugins' },
             { text: '文档站维护', link: '/site-maintenance' },
+            { text: '社区讨论', link: `${repository}/discussions` },
             { text: '参与贡献', link: `${repository}/blob/main/CONTRIBUTING.md` },
             { text: '更新日志', link: `${repository}/blob/main/CHANGELOG.md` },
           ] },
@@ -125,6 +134,7 @@ export default defineConfig(async () => ({
             { text: 'Telegram & Agents', link: '/en/agents' },
           ] },
           { text: 'FAQ', link: '/en/faq' },
+          { text: 'Discussions', link: `${repository}/discussions` },
           { text: 'Releases', link: `${repository}/releases` },
         ],
         sidebar: [
@@ -144,12 +154,14 @@ export default defineConfig(async () => ({
           { text: 'Setup & maintenance', items: [
             { text: 'Configuration reference', link: '/en/configuration' },
             { text: 'Deployment, upgrades & backups', link: '/en/deployment' },
+            { text: 'Connecting Emby / Jellyfin', link: '/en/deployment#connecting-emby--jellyfin' },
             { text: 'FAQ', link: '/en/faq' },
           ] },
           { text: 'Development', collapsed: false, items: [
             { text: 'Architecture', link: '/en/architecture' },
             { text: 'Plugin development', link: '/en/plugins' },
             { text: 'Documentation maintenance', link: '/en/site-maintenance' },
+            { text: 'Discussions', link: `${repository}/discussions` },
             { text: 'Contributing (中文)', link: `${repository}/blob/main/CONTRIBUTING.md` },
             { text: 'Changelog (中文)', link: `${repository}/blob/main/CHANGELOG.md` },
           ] },

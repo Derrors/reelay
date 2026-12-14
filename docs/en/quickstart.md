@@ -47,6 +47,43 @@ The latest stable image is used by default. To pin a version, set `REELAY_VERSIO
 
 **Success check**: `docker compose ps` shows `web` running, and its health status becomes `healthy` shortly afterward.
 
+### NAS Compose panels
+
+On graphical Docker Compose panels such as **fnOS, Synology Container Manager, UGREEN, ZSpace, 1Panel, or Portainer**, you can create a new stack and paste this minimal configuration directly. It exposes port `28080` to your LAN and uses a named volume to avoid host-directory permission issues:
+
+```yaml
+services:
+  worker:
+    image: ghcr.io/derrors/reelay:latest
+    init: true
+    restart: unless-stopped
+    volumes:
+      - reelay-data:/app/data
+    stop_grace_period: 120s
+
+  web:
+    image: ghcr.io/derrors/reelay:latest
+    init: true
+    command: ["python", "-m", "reelay.web"]
+    restart: unless-stopped
+    environment:
+      REELAY_WEB_HOST: 0.0.0.0
+      REELAY_WEB_PORT: "28080"
+    volumes:
+      - reelay-data:/app/data
+    ports:
+      - "28080:28080"
+    stop_grace_period: 120s
+
+volumes:
+  reelay-data:
+```
+
+1. Start the stack, then immediately open `http://<your-NAS-LAN-IP>:28080` in a browser, set the console password, and configure your proxy (if needed), Telegram, AI / TMDB, and 115 QR login under Settings.
+2. You do not need SSH to log in with your personal Telegram account: open the built-in **web terminal** of the running `worker` container in your NAS panel and run `python -m reelay.login`. Follow the prompts for your phone number and verification code. Once logged in, the running `worker` picks up the session automatically without a restart.
+
+If you prefer storing data in a host folder such as `./data` for direct backups, or need alternative image pulls when GHCR is unreachable, see [Deployment and operations: Storing data in a host directory](deployment.md#storing-data-in-a-host-directory).
+
 ### Run locally
 
 Without Docker, you need Python 3.12+, Node.js (Node.js 24 is recommended to match the project's Docker build), and npm.

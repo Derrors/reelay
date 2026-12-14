@@ -45,6 +45,43 @@ docker compose up -d web
 
 **成功标志**：`docker compose ps` 中 `web` 正在运行，稍后健康状态为 healthy。
 
+### NAS 面板部署
+
+在**飞牛（fnOS）、群晖 Container Manager、绿联、极空间、1Panel 或 Portainer** 等图形化 Docker Compose 面板上，可以直接新建项目并粘贴下面的精简配置（默认已向局域网开放 `28080` 端口，并使用命名卷避免宿主机目录权限问题）：
+
+```yaml
+services:
+  worker:
+    image: ghcr.io/derrors/reelay:latest
+    init: true
+    restart: unless-stopped
+    volumes:
+      - reelay-data:/app/data
+    stop_grace_period: 120s
+
+  web:
+    image: ghcr.io/derrors/reelay:latest
+    init: true
+    command: ["python", "-m", "reelay.web"]
+    restart: unless-stopped
+    environment:
+      REELAY_WEB_HOST: 0.0.0.0
+      REELAY_WEB_PORT: "28080"
+    volumes:
+      - reelay-data:/app/data
+    ports:
+      - "28080:28080"
+    stop_grace_period: 120s
+
+volumes:
+  reelay-data:
+```
+
+1. 启动项目后，立即在浏览器打开 `http://你的NAS局域网IP:28080`，设置管理台密码并在「设置」里填好网络代理（按需）、Telegram、AI / TMDB 与 115 扫码。
+2. 个人 Telegram 账号登录无需开 SSH：直接在 NAS 面板中打开 `worker` 容器的**终端（Terminal / 控制台）**，执行 `python -m reelay.login`，按提示输入手机号与验证码即可。登录成功后，已经在运行的 `worker` 会自动接上监听，不用重启容器。
+
+如果想把数据直接存放在 NAS 宿主机目录（例如 `./data`）便于本地备份，或遇到 GHCR 拉取慢需要切换镜像源，见 [部署与运维：用宿主机目录存放数据](deployment.md#用宿主机目录存放数据)。
+
 ### 本机运行
 
 不用 Docker 时，需要 Python 3.12+、Node.js（建议与项目 Docker 构建保持一致，使用 Node.js 24）和 npm。

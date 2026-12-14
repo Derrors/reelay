@@ -15,7 +15,7 @@ For your first deployment, see the [Quick start](quickstart.md). This page cover
 
 The database, configuration, secrets, Telegram sessions, 115 credentials, and logs all live in the data volume. The image runs as UID 10001. A new named volume inherits ownership from the image, so no manual permission changes are needed. To store data in a host directory, see [Storing Data in a Host Directory](#storing-data-in-a-host-directory). Only one `worker` may use a given database, enforced by a file lock at startup. Do not put the data volume on a network filesystem: SQLite WAL and file locking are unreliable on NFS / SMB.
 
-Images are published at `ghcr.io/derrors/reelay` for linux/amd64 and linux/arm64. Tags include full versions such as `1.0.0`, minor versions such as `1.0`, and `latest` for the latest stable release.
+Images are published by default at `ghcr.io/derrors/reelay` for linux/amd64 and linux/arm64. Tags include full versions such as `1.6.1`, minor versions such as `1.6`, and `latest` for the latest stable release. When Docker Hub credentials are configured for the repository, releases are also published to Docker Hub and listed on the [Releases](https://github.com/Derrors/reelay/releases) page. If pulling from GHCR is unreliable on your network, use the alternative registry shown in Releases or [build from source](#building-from-source).
 
 ### Storing Data in a Host Directory
 
@@ -130,6 +130,25 @@ python -m reelay.eval compare old-report.json new-report.json
 ```
 
 For Docker, prefix the commands with `docker compose run --rm --no-deps worker`.
+
+## Connecting Emby / Jellyfin
+
+Reelay handles the **first half of the pipeline (Telegram → organized 115 library)**. It does not mount your drive, generate STRM files, or run a media player. The **second half (115 → media server playback)** is handled by your existing mount or STRM sync tool:
+
+```mermaid
+flowchart LR
+  TG["Telegram sources<br/>Channels / Groups / Bots"] --> RL["Reelay<br/>Identify · Review / Follow · Verify · Organize"]
+  RL --> P115["Organized 115 library<br/>Category folders + tmdbid naming"]
+  P115 --> SYNC["Mount / STRM sync tool<br/>CloudDrive2 / QMediaSync / CMS, etc."]
+  SYNC --> PLAY["Media server<br/>Emby / Jellyfin / fnOS Media"]
+```
+
+To avoid directory conflicts and duplicate scraping when pairing Reelay with downstream tools:
+
+- **Point downstream tools only at Reelay's organized directories**: configure save-directory aliases in Reelay (such as `/Media/Movies` and `/Media/TV`) and let CloudDrive2 or your STRM tool watch only those organized destinations — **never** include Reelay's staging folder.
+- **Keep the default TMDB-friendly layout**: Reelay's default naming templates include `[tmdbid=…]` in title folders and place episodes under `Season 01` subfolders (matching Jellyfin / Emby / MoviePilot conventions), so downstream servers can scrape with minimal manual matching.
+- **Avoid competing organizers on the same folders**: if you also run tools like MoviePilot on the same 115 account, keep their watched folders separate or let only one tool rename and move files in a given tree.
+- **Pace shared 115 API usage**: when multiple services share one 115 account, increase request and task intervals under Settings → 115 Drive in Reelay and stagger full library scans to reduce the chance of 115 rate limits.
 
 ## External Extensions
 

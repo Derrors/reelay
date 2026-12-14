@@ -40,9 +40,11 @@ Reelay 把你配置的 Telegram 来源消息，经过识别、审批或规则放
 
 ## 部署与维护
 
-- [Docker 与本机安装](quickstart.md#1-启动服务)
+- [Docker、NAS 面板与本机安装](quickstart.md#1-启动服务)
+- [NAS 面板一键粘贴 Compose](quickstart.md#nas-面板部署)
 - [局域网访问与首次密码设置](quickstart.md#2-打开管理台)
 - [NAS 宿主机数据目录](deployment.md#用宿主机目录存放数据)
+- [对接 Emby / Jellyfin（挂载与 STRM 分工）](deployment.md#对接-emby--jellyfin)
 - [访问安全与反向代理](deployment.md#访问与安全)
 - [版本、升级与回滚](deployment.md#版本升级与回滚)
 - [备份与迁移](deployment.md#备份与迁移)
@@ -74,6 +76,6 @@ Reelay 把你配置的 Telegram 来源消息，经过识别、审批或规则放
 
 ## 参与与安全
 
-[贡献指南](../CONTRIBUTING.md) · [安全政策](../SECURITY.md) · [免责声明](../DISCLAIMER.md) · [MIT 许可证](../LICENSE)
+[社区讨论](https://github.com/Derrors/reelay/discussions) · [贡献指南](../CONTRIBUTING.md) · [安全政策](../SECURITY.md) · [免责声明](../DISCLAIMER.md) · [MIT 许可证](../LICENSE)
 
 遇到问题时按 [反馈清单](faq.md#报告问题时需要什么) 提供版本、状态与脱敏轨迹；不要公开密钥、Cookie、登录会话或完整数据目录。
