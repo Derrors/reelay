@@ -63,6 +63,16 @@
 .reading-paths em { display: block; color: var(--vp-c-brand-1); font-size: 14px; font-style: normal; margin-top: 16px; }
 .home-note { margin-top: 32px; padding: 20px 24px; background: var(--vp-c-bg-soft); border-radius: 8px; color: var(--vp-c-text-2); line-height: 1.9; font-size: 14px; }
 .home-note a { color: var(--vp-c-brand-1); text-decoration: underline; text-underline-offset: 3px; }
+.home-showcase { max-width: 1152px; margin: 56px auto 0; padding: 0 24px; }
+.home-showcase h2 { font-size: 25px; font-weight: 650; margin: 0 0 12px; }
+.home-showcase .intro { color: var(--vp-c-text-2); line-height: 1.9; margin: 0 0 24px; }
+.home-showcase-grid { display: grid; grid-template-columns: 1fr; gap: 28px; }
+.home-shot { margin: 0; }
+.home-shot img { width: 100%; height: auto; display: block; border-radius: 12px; border: 1px solid var(--vp-c-divider); box-shadow: 0 14px 36px rgba(0, 0, 0, .09); }
+.dark .home-shot img { box-shadow: 0 18px 44px rgba(0, 0, 0, .45); }
+.home-shot figcaption { margin-top: 10px; font-size: 13.5px; color: var(--vp-c-text-2); text-align: center; }
+.dark .reelay-shot-light { display: none !important; }
+:root:not(.dark) .reelay-shot-dark { display: none !important; }
 .reelay-diagram { margin: 24px 0; padding: 16px; border: 1px solid var(--vp-c-divider); border-radius: 8px; }
 .reelay-diagram-scroll { overflow-x: auto; max-width: 100%; }
 .reelay-diagram-scroll svg { min-width: 600px; }

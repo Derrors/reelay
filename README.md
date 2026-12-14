@@ -16,7 +16,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[在线文档](https://derrors.github.io/reelay/) · [快速开始](https://derrors.github.io/reelay/quickstart.html) · [使用指南](https://derrors.github.io/reelay/user-guide.html) · [版本发布](https://github.com/Derrors/reelay/releases) · [问题反馈](https://github.com/Derrors/reelay/issues)
+[在线文档](https://derrors.github.io/reelay/) · [快速开始](https://derrors.github.io/reelay/quickstart.html) · [使用指南](https://derrors.github.io/reelay/user-guide.html) · [版本发布](https://github.com/Derrors/reelay/releases) · [社区讨论](https://github.com/Derrors/reelay/discussions) · [问题反馈](https://github.com/Derrors/reelay/issues)
 
 <br>
 
@@ -33,7 +33,36 @@ Reelay 是一个**自托管的 Telegram → 115 资源整理工具**，适合在
 
 在网页管理台配置，在网页或 Telegram 中审批、修正和追剧。**Reel**（胶片）+ **Relay**（接力）：把资源从消息流接力到媒体库。
 
-> 不提供资源搜索、全网补集、播放器、网盘挂载或 STRM 生成。媒体服务器如何读取 115 文件，需要另行配置。[了解完整能力与边界 →](https://derrors.github.io/reelay/introduction.html)
+> 不提供资源搜索、全网补集、播放器、网盘挂载或 STRM 生成。媒体服务器如何读取 115 文件，见 [对接 Emby / Jellyfin](https://derrors.github.io/reelay/deployment.html#对接-emby--jellyfin) 与 [完整能力与边界 →](https://derrors.github.io/reelay/introduction.html)
+
+## 界面预览
+
+管理台采用「胶片检片台」设计，支持默认深色暗房与暖白浅色双主题（下图随 GitHub 主题自动切换），`J / K` 快捷切条、`Enter` 直接转存，底部实时显示接力进度与最近入库胶片轨：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desk-dark.png">
+  <img src="docs/assets/desk-light.png" alt="Reelay 胶片检片台首页（待审批队列、TMDB 与规则建议、35mm 单季收录轨、底部实时接力轨）">
+</picture>
+
+<details>
+<summary>查看更多界面：35mm 追剧订阅进度轨与双主题预览</summary>
+
+<br>
+
+**追剧订阅（35mm 连续进度轨与订阅建议）：**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/subscriptions-dark.png">
+  <img src="docs/assets/subscriptions-light.png" alt="Reelay 追剧订阅页（按季追踪已入库、缺集与未播集数）">
+</picture>
+
+**检片台深色暗房 / 暖白浅色对比：**
+
+| 深色暗房 | 暖白浅色 |
+| --- | --- |
+| ![检片台深色暗房](docs/assets/desk-dark.png) | ![检片台暖白浅色](docs/assets/desk-light.png) |
+
+</details>
 
 ## 功能特性
 
@@ -70,13 +99,15 @@ docker compose up -d
 
 **4. 配置保存目录与监听来源**，先用「人工确认 + 规则判断」测试一条有权保存的消息，再等待新消息、审批并确认文件入库。
 
-详细步骤、成功标志、本机安装与离线模拟，统一见 **[快速开始](https://derrors.github.io/reelay/quickstart.html)**。
+详细步骤、**NAS 面板一键粘贴 Compose**（飞牛 / 群晖 / 绿联 / 极空间）、本机安装与离线模拟，统一见 **[快速开始](https://derrors.github.io/reelay/quickstart.html)**。
 
 ## 在线文档
 
 | 我想做什么 | 阅读入口 |
 | --- | --- |
+| 在飞牛 / 群晖 / 绿联 / 极空间快速部署 | [NAS 面板部署](https://derrors.github.io/reelay/quickstart.html#nas-面板部署) · [快速开始](https://derrors.github.io/reelay/quickstart.html) |
 | 配置来源、审批、追剧与整理 | [使用指南](https://derrors.github.io/reelay/user-guide.html) |
+| 串联 CloudDrive2 / STRM 与 Emby / Jellyfin | [对接 Emby / Jellyfin](https://derrors.github.io/reelay/deployment.html#对接-emby--jellyfin) |
 | 排查页面、消息或转存问题 | [常见问题](https://derrors.github.io/reelay/faq.html) |
 | 查询参数、升级与备份 | [配置参考](https://derrors.github.io/reelay/configuration.html) · [部署与运维](https://derrors.github.io/reelay/deployment.html) |
 | 使用 Bot、自然语言或 MCP | [Telegram 与 Agent](https://derrors.github.io/reelay/agents.html) |
@@ -90,6 +121,6 @@ docker compose up -d
 
 ## 参与贡献
 
-欢迎提交 Issue 或 PR。开发规范见 [贡献指南](CONTRIBUTING.md)，安全问题请按 [安全政策](SECURITY.md) 私下报告；反馈时不要附带密钥、Cookie 或会话文件。
+欢迎在 [Discussions](https://github.com/Derrors/reelay/discussions) 交流使用经验与来源规则，或提交 Issue / PR。开发规范见 [贡献指南](CONTRIBUTING.md)，安全问题请按 [安全政策](SECURITY.md) 私下报告；反馈时不要附带密钥、Cookie 或会话文件。
 
 [MIT](LICENSE) © Derrors

@@ -44,6 +44,23 @@ features:
     linkText: 了解操作入口
 ---
 
+<div class="home-showcase">
+  <h2>界面一览：胶片检片台</h2>
+  <p class="intro">默认深色暗房搭配暖白浅色双主题（可点右上角切换主题查看）。主从同屏检片台支持 <code>J / K</code> 切条与 <code>Enter</code> 直接转存，追剧订阅页以 35mm 连续进度轨直观标出已入库、缺集与未播集数。</p>
+  <div class="home-showcase-grid">
+    <figure class="home-shot">
+      <img class="reelay-shot-dark" src="./assets/desk-dark.png" alt="Reelay 胶片检片台（深色暗房主题）" loading="lazy" />
+      <img class="reelay-shot-light" src="./assets/desk-light.png" alt="Reelay 胶片检片台（暖白浅色主题）" loading="lazy" />
+      <figcaption>检片台首页：待审批队列、TMDB 与规则建议、35mm 单季收录轨、底部实时接力与最近入库胶片轨（示意数据）</figcaption>
+    </figure>
+    <figure class="home-shot">
+      <img class="reelay-shot-dark" src="./assets/subscriptions-dark.png" alt="Reelay 追剧订阅页（深色暗房主题）" loading="lazy" />
+      <img class="reelay-shot-light" src="./assets/subscriptions-light.png" alt="Reelay 追剧订阅页（暖白浅色主题）" loading="lazy" />
+      <figcaption>追剧订阅页：按季追踪已入库 / 缺集 / 未播进度，自动发现常追剧集的订阅建议</figcaption>
+    </figure>
+  </div>
+</div>
+
 <div class="home-guide">
   <h2>从你现在要做的事开始</h2>
   <p class="intro">第一次不必填完所有参数，也不必读完整本手册。先走通一条资源，再逐步开启自动化。</p>

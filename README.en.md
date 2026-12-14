@@ -16,7 +16,7 @@ Self-hosted · AI / rules · Approval & subscriptions · Verified transfers · A
 
 [简体中文](README.md) · **English**
 
-[Documentation](https://derrors.github.io/reelay/en/) · [Quick start](https://derrors.github.io/reelay/en/quickstart.html) · [User guide](https://derrors.github.io/reelay/en/user-guide.html) · [Releases](https://github.com/Derrors/reelay/releases) · [Issues](https://github.com/Derrors/reelay/issues)
+[Documentation](https://derrors.github.io/reelay/en/) · [Quick start](https://derrors.github.io/reelay/en/quickstart.html) · [User guide](https://derrors.github.io/reelay/en/user-guide.html) · [Releases](https://github.com/Derrors/reelay/releases) · [Discussions](https://github.com/Derrors/reelay/discussions) · [Issues](https://github.com/Derrors/reelay/issues)
 
 <br>
 
@@ -33,9 +33,38 @@ Reelay is a **self-hosted Telegram → 115 resource organizer** for a NAS or hom
 
 Configure it in the web console; approve, correct and follow shows from the web or Telegram. **Reel + Relay**: relaying resources from your message feed into your library.
 
-> Reelay does not search the web for resources or missing episodes, provide playback, mount your drive, or generate STRM files. Your media server needs its own way to read files on 115. [Full capabilities and boundaries →](https://derrors.github.io/reelay/en/introduction.html)
+> Reelay does not search the web for resources or missing episodes, provide playback, mount your drive, or generate STRM files. See [Connecting Emby / Jellyfin](https://derrors.github.io/reelay/en/deployment.html#connecting-emby--jellyfin) and [full capabilities and boundaries →](https://derrors.github.io/reelay/en/introduction.html)
 
 Documentation is available in **English and Simplified Chinese**. The web console and Telegram messages are still in **Simplified Chinese**; the English guides explain the relevant Chinese controls.
+
+## Screenshots
+
+The console uses a Film Screening Desk layout with darkroom dark and warm light themes (automatically adapting to your GitHub theme below), keyboard navigation (`J / K` to move, `Enter` to approve), and live transfer & recent-library rails:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desk-dark.png">
+  <img src="docs/assets/desk-light.png" alt="Reelay Screening Desk console (pending queue, TMDB & rule advice, 35mm episode rail, and live transfer bar)">
+</picture>
+
+<details>
+<summary>More screenshots: 35mm series subscriptions rail &amp; light/dark comparison</summary>
+
+<br>
+
+**Series subscriptions (35mm episode progress rail &amp; suggestions):**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/subscriptions-dark.png">
+  <img src="docs/assets/subscriptions-light.png" alt="Reelay Series Subscriptions page with 35mm episode tracks">
+</picture>
+
+**Darkroom dark vs. warm light theme:**
+
+| Dark theme | Light theme |
+| --- | --- |
+| ![Screening Desk dark](docs/assets/desk-dark.png) | ![Screening Desk light](docs/assets/desk-light.png) |
+
+</details>
 
 ## Highlights
 
@@ -72,7 +101,7 @@ docker compose up -d
 
 **4. Set save directories and sources.** Begin with manual approval and rule-based decisions. Test a message you are authorized to save, then wait for a new message, approve it and verify that the files arrive.
 
-Step-by-step checks, local installation and offline simulation are in the **[quick start](https://derrors.github.io/reelay/en/quickstart.html)**.
+Step-by-step checks, **NAS Compose panels** (fnOS / Synology / UGREEN / ZSpace), local installation and offline simulation are in the **[quick start](https://derrors.github.io/reelay/en/quickstart.html)**.
 
 ## Documentation
 
@@ -80,7 +109,9 @@ Read the guides in [English](https://derrors.github.io/reelay/en/) or [简体中
 
 | Goal | Guide |
 | --- | --- |
+| Deploy on a NAS Compose panel (fnOS / Synology / UGREEN) | [NAS Compose panels](https://derrors.github.io/reelay/en/quickstart.html#nas-compose-panels) · [Quick start](https://derrors.github.io/reelay/en/quickstart.html) |
 | Configure sources, approvals, subscriptions and organizing | [User guide](https://derrors.github.io/reelay/en/user-guide.html) |
+| Pair with CloudDrive2 / STRM tools and Emby / Jellyfin | [Connecting Emby / Jellyfin](https://derrors.github.io/reelay/en/deployment.html#connecting-emby--jellyfin) |
 | Troubleshoot access, messages or transfers | [FAQ](https://derrors.github.io/reelay/en/faq.html) |
 | Look up settings, upgrade or back up | [Configuration](https://derrors.github.io/reelay/en/configuration.html) · [Deployment](https://derrors.github.io/reelay/en/deployment.html) |
 | Use the bot, natural-language controls or MCP | [Telegram and agents](https://derrors.github.io/reelay/en/agents.html) |
@@ -94,6 +125,6 @@ Read the guides in [English](https://derrors.github.io/reelay/en/) or [简体中
 
 ## Contributing
 
-Issues and PRs are welcome. See [CONTRIBUTING](CONTRIBUTING.md), report security issues privately as described in [SECURITY](SECURITY.md), and keep credentials, cookies and sessions out of reports.
+Share rules and ideas in [Discussions](https://github.com/Derrors/reelay/discussions), or open Issues and PRs. See [CONTRIBUTING](CONTRIBUTING.md), report security issues privately as described in [SECURITY](SECURITY.md), and keep credentials, cookies and sessions out of reports.
 
 [MIT](LICENSE) © Derrors
