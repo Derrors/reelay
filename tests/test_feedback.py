@@ -5,12 +5,13 @@ import unittest
 import json
 
 from reelay.core import runtime
-from reelay.core.contracts import Decision, NeedsManual, ParsedResource
+from reelay.core.contracts import Decision, NeedsManual, ParsedResource, trail_message
 from reelay.core.service import ConflictError
 from reelay.core.validation import validate_resource
 from reelay.plugins.organizer import LibraryRouter, build_plan
 from reelay.providers.decision import LLMDecision
-from reelay.providers.storage import P115Storage, _select_video_items
+from reelay.providers.storage.p115 import P115Storage
+from reelay.providers.storage.selection import _select_video_items
 
 from tests.fakes import APITimeoutError, FakeAI, ServiceCase, done_task, media, message
 
@@ -158,7 +159,7 @@ class TestFeedbackSamples(ServiceCase):
             ctx.source_rule = {"preferences": "只收国产剧", "approval_mode": approval_mode}
             with self.pl.scope(self.pl.cfg):
                 decision = await provider.decide(ctx)
-            return decision, ctx.trail[-1].split(" ", 1)[1]
+            return decision, trail_message(ctx.trail[-1])
 
         self.assertEqual(await decide({"decision": "save", "reason": "国产剧"}, "auto"),
                          (Decision.SAVE, "AI 按偏好判断：转存（国产剧）"))

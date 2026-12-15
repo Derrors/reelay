@@ -306,8 +306,8 @@ class TestStorageBusy(PipelineCase):
         worker.check_cooldown()
         self.assertIn("风控", worker.storage_paused)
         self.assertEqual(self.store.active_alerts()[0]["key"], P115Storage.cooldown_alert_key)
-        credentials._cooldown_until = 0
-        worker.check_cooldown()
+        with patch("time.time", return_value=credentials.cooldown()[0] + 1):  # 冷却到点
+            worker.check_cooldown()
         self.assertIsNone(worker.storage_paused)
         self.assertEqual(self.store.active_alerts(), [])
 
@@ -324,8 +324,8 @@ class TestStorageBusy(PipelineCase):
         self.assertIn("风控", restarted.storage_paused)  # 接着冷却
         self.assertAlmostEqual(after.cooldown()[0], until, places=3)
         self.assertEqual(self.store.active_alerts()[0]["key"], P115Storage.cooldown_alert_key)
-        after._cooldown_until = 0
-        restarted.check_cooldown()
+        with patch("time.time", return_value=until + 1):  # 冷却到点：库里记下的冷却也不再生效
+            restarted.check_cooldown()
         self.assertIsNone(restarted.storage_paused)
         self.assertEqual(self.store.active_alerts(), [])
 
@@ -354,7 +354,10 @@ class TestTaskInterval(PipelineCase):
         return tasks
 
     def worker(self, interval, concurrency=3):
-        worker = Worker(self.pipeline(), self.store, concurrency=concurrency)
+        """间隔由存储 Provider 的 task_interval 按配置给出：注册真实的 P115Storage（转存本身换成假的）。"""
+        registry = Registry()
+        registry.add_provider("storage", P115Storage())
+        worker = Worker(self.pipeline(registry=registry), self.store, concurrency=concurrency)
         worker.pipeline.cfg["p115"]["task_interval_sec"] = interval
         self.started = []
 
@@ -398,10 +401,13 @@ class TestTaskInterval(PipelineCase):
         await asyncio.sleep(0.05)
         worker.stop()
         await poll
-        queued = []
-        while not worker._queue.empty():
-            queued.append(worker._queue.get_nowait())
-        self.assertEqual(queued, [(received.task_id, TaskState.RECEIVED)])  # 转存等间隔，解析照常入队
+        queued = {}
+        for name, queue in worker._queues.items():
+            queued[name] = []
+            while not queue.empty():
+                queued[name].append(queue.get_nowait())
+        # 转存等间隔，识别照常入队（两条队列互不阻塞）
+        self.assertEqual(queued, {"parse": [(received.task_id, TaskState.RECEIVED)], "storage": []})
 
     async def test_interval_is_shared_across_consumers(self):
         worker = self.worker(0.3, concurrency=3)

@@ -7,13 +7,11 @@
 from __future__ import annotations
 
 import copy
-import fcntl
 import logging
-from contextlib import contextmanager
 from typing import Any
 
-from .. import runtime, secret_store
-from ..config import SYSTEM_KEYS, config_revision, load_config, normalize_config, write_config
+from .. import filelock, runtime, secret_store
+from ..config import config_revision, system_keys, load_config, normalize_config, write_config
 from .base import ConflictError, ServiceBase
 
 log = logging.getLogger("reelay.service")
@@ -37,17 +35,9 @@ class SettingsMixin(ServiceBase):
         self.pipeline.reg.validate_config(config)
         return config
 
-    @contextmanager
     def _file_lock(self):
         """跨进程互斥修改配置文件。"""
-        lock = self.config_path.with_suffix(self.config_path.suffix + ".lock")
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        with lock.open("a+b") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return filelock.exclusive(self.config_path)
 
     async def save_config(self, config: dict[str, Any], *, expected_revision: str | None = None) -> dict[str, Any]:
         """校验并原子写入配置，返回 {config, revision, cleared_secrets}。
@@ -81,7 +71,7 @@ class SettingsMixin(ServiceBase):
         """设置页按块保存：只替换给出的配置块（system 下的顶层项或 plugins），按读取时的版本号防止覆盖。"""
         if not isinstance(sections, dict):
             raise ValueError("sections 必须是配置块对象")
-        unknown = set(sections) - {*SYSTEM_KEYS, "plugins"}
+        unknown = set(sections) - {*system_keys(), "plugins"}
         if unknown:
             raise ValueError(f"包含未声明的配置模块：{'、'.join(sorted(unknown))}")
         if self.pipeline.config_error:

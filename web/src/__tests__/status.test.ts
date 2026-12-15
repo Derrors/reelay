@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { resourceLinkMeta, STAGE_LABELS, STATE_META } from '@/lib/status';
+import { connectionMeta, resourceLinkMeta, STAGE_LABELS, STATE_META, workerStatus } from '@/lib/status';
 import { HOOK_STAGES } from '@/pages/ConfigPage/shared';
 
 describe('识别测试的资源链接提示', () => {
@@ -53,5 +53,15 @@ describe('任务状态文案与后端状态机保持一致', () => {
     for (const stage of [...backendHooks, ...backendEvents]) {
       expect(STAGE_LABELS[stage]).toBeTruthy();
     }
+  });
+});
+
+describe('Worker 状态', () => {
+  it('卡住的任务优先于运行中显示，心跳过期时以过期为准', () => {
+    expect(workerStatus(null)).toBe('stopped');
+    expect(workerStatus({ status: 'running', stale: false })).toBe('running');
+    expect(workerStatus({ status: 'running', stale: false, stalled: 't1' })).toBe('stalled');
+    expect(workerStatus({ status: 'running', stale: true, stalled: 't1' })).toBe('stale');
+    expect(connectionMeta('stalled')).toEqual({ label: '任务卡住', tone: 'danger' });
   });
 });

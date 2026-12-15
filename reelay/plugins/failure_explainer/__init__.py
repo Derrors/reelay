@@ -43,19 +43,9 @@ _PROMPT = (
 )
 
 
-def _storage_name(ctx: PipelineContext | None = None) -> str | None:
-    """任务使用的存储 Provider 名：优先取任务已记录的存储与来源规则，否则回退默认存储。"""
-    if ctx is not None:
-        name = ctx.meta.get("storage", {}).get("provider") or ctx.source_rule.get("storage")
-        if name:
-            return str(name)
-    name = runtime.get("defaults.storage")
-    return str(name) if name else None
-
-
 def _storage(storage_name: str | None = None):
     """按存储名查找 Provider（为空时取默认存储）；取不到时为 None。网盘相关的判断与文案都由它提供，这里不认识具体的网盘。"""
-    name = storage_name or runtime.get("defaults.storage")
+    name = storage_name or runtime.storage_name(None)
     try:
         return runtime.services().storage(name) if name else None
     except (KeyError, RuntimeError):
@@ -69,8 +59,8 @@ def _auth_failure(error: str | None, storage_name: str | None = None) -> bool:
 
 
 def _storage_label(storage_name: str | None = None) -> str:
-    storage = _storage(storage_name)
-    return str(getattr(storage, "display_name", None) or storage_name or runtime.get("defaults.storage") or "网盘")
+    name = storage_name or runtime.storage_name(None)
+    return str(getattr(_storage(name), "display_name", None) or name or "网盘")
 
 
 def action_label(act: str, storage_name: str | None = None) -> str:
@@ -85,7 +75,7 @@ def facts(ctx: PipelineContext, error: str | None, retries: int) -> dict:
     return {
         "title": ctx.parsed.title if ctx.parsed else None,
         "state": ctx.state.value, "error": ai.scrub(error)[:300] if error else None, "retries": retries,
-        "auth_failure": _auth_failure(error, _storage_name(ctx)),
+        "auth_failure": _auth_failure(error, runtime.storage_name(ctx)),
         "no_auto_retry": bool(ctx.meta.get("task", {}).get("no_auto_retry")),
         "storage_phase": storage.get("phase"), "manifest_files": len((storage.get("manifest") or {}).get("files") or []),
         "landed_files": len(storage.get("landed") or []), "organize_error": organize.get("error"),
@@ -174,7 +164,7 @@ class FailureExplainer(ai.UsesAI, _Base):
             return
         record = services.task_record(ctx.task_id) or {}
         retries = int(record.get("retries") or 0)
-        storage_name = _storage_name(current)
+        storage_name = runtime.storage_name(current)  # 任务绑定的存储 → 来源规则 → 默认存储
         f = facts(current, record.get("error"), retries)
         act = action(f)
         label = action_label(act, storage_name)

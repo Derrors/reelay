@@ -2,7 +2,7 @@
 
 配置文件（固定为 data/config.yaml）分两部分::
 
-    system:   # 系统配置：保存目录、默认规则、来源、AI 服务、TMDB、Telegram、115 限流……
+    system:   # 系统配置：保存目录、默认规则、来源、AI 服务、TMDB、Telegram……，以及 Provider 声明的配置段（如 p115）
     plugins:  # 插件配置：plugins.<插件名> 下是 enabled 开关与该插件自己的设置
 
 运行时内部表示把 ``system`` 平铺到顶层（``cfg["defaults"]`` 等），插件配置在
@@ -57,15 +57,22 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "telegram": {"owner_id": "", "backfill_limit": 200, "backfill_max_days": 7, "alert_after_sec": 120},
     # 主进程：并发转存数（重启生效）、日志级别、已忽略与已拒绝任务保留多少天（0 表示一直保留）
     "runtime": {"concurrency": 3, "log_level": "INFO", "task_retention_days": 180},
-    # 115 请求治理：各类接口的每秒请求数，触发风控后全部接口冷却的秒数，
-    # 相邻两个任务开始转存/整理至少间隔的秒数（0 不限制）
-    "p115": {"open_qps": 3, "cookie_qps": 2, "share_qps": 1, "risk_cooldown_sec": 3600, "task_interval_sec": 0},
     # 网络代理：Telegram、TMDB、AI 服务、GitHub（检查更新）各自是否走代理（115 始终直连）；代理密码在 secrets.json
     "proxy": {"url": "", "telegram": True, "tmdb": True, "ai": True, "github": True},
     "plugins": {},
 }
-# 系统配置的键（写文件时放进 system）
-SYSTEM_KEYS = tuple(key for key in _DEFAULT_CONFIG if key != "plugins")
+# 内核自己的系统配置键；Provider 还可以声明自己的系统配置段（如 115 存储的 p115），见 system_keys
+CORE_SYSTEM_KEYS = tuple(key for key in _DEFAULT_CONFIG if key != "plugins")
+
+
+def _provider_sections() -> dict[str, tuple[dict[str, Any], Any]]:
+    from .registry import provider_sections  # Provider 的设置模块由注册表按包查找
+    return provider_sections()
+
+
+def system_keys() -> tuple[str, ...]:
+    """写文件时放进 system 的键：内核的系统配置加上各 Provider 声明的配置段。"""
+    return (*CORE_SYSTEM_KEYS, *(name for name in _provider_sections() if name not in CORE_SYSTEM_KEYS))
 
 
 def from_file(data: dict) -> dict:
@@ -86,7 +93,7 @@ def from_file(data: dict) -> dict:
 
 def to_file(cfg: dict) -> dict:
     """内部表示 → 文件结构。"""
-    return {"system": {key: copy.deepcopy(cfg[key]) for key in SYSTEM_KEYS if key in cfg},
+    return {"system": {key: copy.deepcopy(cfg[key]) for key in system_keys() if key in cfg},
             "plugins": copy.deepcopy(cfg.get("plugins", {}))}
 
 
@@ -184,15 +191,16 @@ def normalize_config(data: Any) -> dict[str, Any]:
     if any(type(key) is not str for key in data):
         raise ValueError("配置根节点的键必须是字符串")
     data = from_file(data)
-    unknown = set(data) - set(SYSTEM_KEYS) - {"plugins"}
+    sections = _provider_sections()
+    unknown = set(data) - set(system_keys()) - {"plugins"}
     if unknown:
         raise ValueError(f"无法识别的配置项：{'、'.join(sorted(unknown))}（插件的设置放在 plugins.<插件名> 下）")
-    cfg = merge_config(_DEFAULT_CONFIG, data)
+    cfg = merge_config({**_DEFAULT_CONFIG, **{name: spec[0] for name, spec in sections.items()}}, data)
     # 目录列表是完整映射；不偷偷补回已删除的 CID=0 占位目录。
     if "save_dirs" in data:
         cfg["save_dirs"] = copy.deepcopy(data["save_dirs"])
     for key in ("save_dirs", "defaults", "forward", "providers", "plugins", "approval", "schedule", "ai", "release",
-                "llm", "tmdb", "telegram", "runtime", "p115", "proxy"):
+                "llm", "tmdb", "telegram", "runtime", "proxy", *sections):
         if not isinstance(cfg[key], dict):
             raise ValueError(f"{key} 必须是对象")
     dirs = cfg["save_dirs"]
@@ -266,6 +274,8 @@ def normalize_config(data: Any) -> dict[str, Any]:
     from .release import validate_preferences
     validate_preferences(cfg["release"])
     _validate_services(cfg)
+    for name, (_, normalize) in sections.items():
+        normalize(cfg[name])
     try:
         json.dumps(cfg, sort_keys=True, allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -296,7 +306,7 @@ def _number(section: dict, key: str, label: str, low: float, high: float, *, int
 
 
 def _validate_services(cfg: dict) -> None:
-    """AI 服务、TMDB、Telegram、主进程、115 与网络代理的设置（密钥另存，不在这里）。"""
+    """AI 服务、TMDB、Telegram、主进程与网络代理的设置（密钥另存，不在这里）。"""
     for section, keys in (("llm", ("base_url", "model")), ("tmdb", ("base_url", "language"))):
         for key in keys:
             if type(cfg[section].get(key)) is not str:
@@ -326,10 +336,6 @@ def _validate_services(cfg: dict) -> None:
         raise ValueError("runtime.task_retention_days 必须是 0（一直保留）或 30 到 3650 的整数")
     if cfg["runtime"].get("log_level") not in LOG_LEVELS:
         raise ValueError(f"runtime.log_level 必须为 {'、'.join(LOG_LEVELS)} 之一")
-    for key in ("open_qps", "cookie_qps", "share_qps"):
-        _number(cfg["p115"], key, "p115", 0.1, 20)
-    _number(cfg["p115"], "risk_cooldown_sec", "p115", 60, 86400, integer=True)
-    _number(cfg["p115"], "task_interval_sec", "p115", 0, 3600)
     from .proxy import validate as validate_proxy
     validate_proxy(cfg["proxy"])
 

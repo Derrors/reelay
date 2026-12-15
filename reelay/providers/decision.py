@@ -21,6 +21,7 @@ from ..core import ai, rules, runtime, subscriptions, works
 from ..core.contracts import ApprovalMode, Decision, PipelineContext
 from ..core.media import pairs_label, pairs_text, planned_pairs
 from ..core.registry import register
+from .parser import missing_link_text, storage_for
 
 
 CONFIDENCE_ASK_THRESHOLD = 0.5   # 低于此值即便命中，也转人工
@@ -50,8 +51,7 @@ class DefaultDecision:
             ctx.log("过滤：非影视 / 广告")
             return Decision.SKIP
         if not p.has_link():
-            storage_name = rule.get("storage") or runtime.get("defaults.storage", "p115")
-            ctx.log("过滤：无 115 链接或电驴链接" if storage_name in ("p115", "dryrun") else "过滤：无可用分享链接")
+            ctx.log(f"过滤：{missing_link_text(storage_for(ctx))}")
             return Decision.SKIP
 
         filters = rule.get("filters", {}) or {}

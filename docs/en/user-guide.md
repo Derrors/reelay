@@ -20,19 +20,21 @@ This guide is for users who already have Reelay running. It covers everyday sour
 
 ## Get to know the console
 
+On desktop, the top bar lists Screening desk, Tasks, Media library, Series subscriptions, 115 directories, and Settings; the remaining pages are in the “More” (「更多」) menu on the right. On phones, the bottom navigation holds Screening desk, Tasks, Media library, and Subscriptions; tap “More” (「更多」) for everything else. On desktop, the status button on the right of the top bar (“服务在线” (Service online) or “后台未运行” (Background not running)) opens “运行状态与连接” (Runtime status and connections), which shows the Worker heartbeat, each connection, whether the latest configuration has been adopted, and notification delivery.
+
 | Page | Main purpose | Tips |
 | --- | --- | --- |
-| Overview (「总览」) | Check the background service, connections, pending items, and warnings | Being able to open the page does not mean the Worker and 115 are healthy |
-| Pending approval (「待审批」) | Handle items awaiting confirmation (「待确认」) or needing attention (「待人工」) | The former asks whether to save; the latter usually requires resolving a transfer or organization issue |
+| Screening desk (「检片台」) | Handle items awaiting confirmation (「待确认」) or needing attention (「待人工」) one at a time, and see warnings, transfers in progress, and recent additions | Being able to open the page does not mean the Worker and 115 are healthy; watch the warnings at the top of the page and the runtime status in the top bar |
 | Tasks (「任务」) | Inspect each message's state, processing trace, and available actions | Check here when no card arrives instead of assuming the message was not received |
 | Media library (「媒体库」) | Summarize titles, seasons, episodes, and paths added by Reelay | It neither scans your entire 115 drive nor plays media |
 | Series subscriptions (「追剧订阅」) | Manage followed titles and seasons, view missing episodes, and resume or cancel subscriptions | Each subscription covers one season; the next season is not subscribed automatically |
-| Statistics (「统计」) | View processing results, source performance, and AI usage | Helps you decide whether a source is suitable for gradually increasing automation |
+| 115 directories (「115 目录」) | Browse folders, locate directories, and copy directory IDs | Not a full cloud-drive file manager |
 | Settings (「设置」) | Manage accounts, sources, save directories, default processing modes, and more | Most settings take effect after saving; a few require restarting the background service |
-| Plugins (「插件」) | Manage TMDB enrichment, share inspection, organization, episode tracking, daily reports, and more | Disabling a plugin affects the capabilities that depend on it |
-| Tools → 115 directories (「工具 → 115 目录」) | Browse folders, locate directories, and copy directory IDs | Not a full cloud-drive file manager |
-| Tools → Runtime logs (「工具 → 运行日志」) | Read logs, search errors, and pause refresh | Redact logs before sharing; clearing logs deletes their history |
-| Updates (「版本更新」) | See the current version, release notes, and how to upgrade | Open it from the bottom of the sidebar; Docker deployments pull a new image, source deployments can upgrade in one click |
+| More → Batch approval (「更多 → 批量待审批」) | Handle items awaiting confirmation (「待确认」) or needing attention (「待人工」) as a list, in bulk | The former asks whether to save; the latter usually requires resolving a transfer or organization issue |
+| More → Statistics (「更多 → 数据统计」) | View processing results, source performance, and AI usage | Helps you decide whether a source is suitable for gradually increasing automation |
+| More → Extensions (「更多 → 扩展插件」) | Manage TMDB enrichment, share inspection, organization, episode tracking, daily reports, and more | Disabling a plugin affects the capabilities that depend on it |
+| More → Runtime logs (「更多 → 运行日志」) | Read logs, search errors, and pause refresh | Redact logs before sharing; clearing logs deletes their history |
+| More → Updates (「更多 → 版本更新」) | See the current version, release notes, and how to upgrade | When a new version is available, the desktop top bar also shows its version number; Docker deployments pull a new image, source deployments can upgrade in one click |
 
 Press ⌘K (Ctrl+K on Windows / Linux) for command search: jump to a page or search tasks by title. “Settings → Appearance” (「设置 → 外观」) switches the theme and the frosted-glass effect.
 
@@ -131,7 +133,7 @@ Regardless of the combination, advertisement detection, filters, deduplication, 
 
 ### Review items awaiting confirmation
 
-Open “Pending approval → Awaiting confirmation” (「待审批 → 待确认」), and check these in order:
+Handle them one at a time on the Screening desk (「检片台」), or in bulk under “More → Batch approval → Awaiting confirmation” (「更多 → 批量待审批 → 待确认」). Check these in order:
 
 1. **Correct title**: pay particular attention to the year and TMDB information when titles share a name.
 2. **Correct season and episodes**: do not rely only on “complete series” or an episode range in the title.
@@ -321,7 +323,7 @@ For setup, the full command list, and permissions, see [Telegram and agents](age
 
 ### Day to day
 
-- Check Worker, Telegram, and 115 status on the overview.
+- Check Worker, Telegram, and 115 status in “运行状态与连接” (Runtime status and connections) in the top bar (on phones, the screening desk also shows it once its queue is empty).
 - Regularly handle “Needs attention” (「待人工」), not just “Awaiting confirmation” (「待确认」).
 - Review whether subscriptions and sources are still needed, and remove unused sources.
 - Monitor AI usage and source identification errors before expanding automatic processing.

@@ -13,10 +13,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from urllib.error import HTTPError
+
+from p115client import check_response as sdk_check_response
+from urllib3_future.exceptions import MaxRetryError, ReadTimeoutError
+
 from reelay.core import works
 from reelay.providers.storage.auth115 import CredentialStore
 from reelay.core.config import normalize_config
-from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, StorageBusy, TaskState
+from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, StorageBrowseError, StorageBusy, TaskState
 from reelay.core.pipeline import Pipeline
 from reelay.core.registry import Registry, discover
 from reelay.core.service import ConflictError, ManagementService
@@ -24,8 +29,20 @@ from reelay.core.store import Store
 from reelay.core.worker import Worker
 from reelay.plugins.organizer import Organizer
 from reelay.providers import dryrun
-from reelay.providers.storage import (DirectoryMissing, P115Storage, StorageBrowseError, _select_video_items,
-                                     browse_dirs, list_dir)
+from reelay.providers.storage import drive, p115
+from reelay.providers.storage.drive import DirectoryMissing, ListingIncomplete, browse_dirs, list_dir
+from reelay.providers.storage.p115 import P115Storage
+from reelay.providers.storage.selection import _select_video_items
+from tests.fakes import deliver_all
+
+
+def sdk_error(resp):
+    """真实 SDK 对这份失败回应抛出的异常。"""
+    try:
+        sdk_check_response(dict(resp))
+    except Exception as exc:  # noqa: BLE001
+        return exc
+    raise AssertionError(f'不是失败的回应：{resp}')
 
 
 class Cloud:
@@ -50,6 +67,11 @@ class Cloud:
         self.cloud_tasks = {}  # 云下载任务：哈希 -> 任务（与 115 返回的字段一致）
         self.cloud_mode = {}   # 哈希 -> 'instant'（115 已有，马上到）/'slow'（下载中）/'fail'（下载失败）
         self.before_listing = None  # 列目录前的回调 (cid, offset)，模拟列目录期间网盘被别的程序改动
+        self.share_page_cap = None  # 列分享时 115 每页最多返回几条（None 不截）
+        self.share_snap_failure = None  # 查分享时 115 的失败回应（如登录失效、风控），None 正常回应
+        self.task_list_failure = None   # 查云下载任务时 115 的失败回应
+        self.task_del_failure = None    # 删云下载任务记录时 115 的失败回应
+        self.filesystems = 0  # 建过几个 P115FileSystem
 
     @staticmethod
     def directory(fid, pid, name):
@@ -94,90 +116,78 @@ class Cloud:
         module.P115Client = lambda cookies: cloud
 
         class FS:
+            # 只用来取属性：Reelay 自己逐页列目录（drive.list_dir），建目录、改名、移动走凭证中心
             def __init__(self, client):
-                assert client is cloud
-
-            # 没有 iterdir：Reelay 自己逐页列目录（storage.list_dir），SDK 的 iterdir 会无限重试、多线程预取时重复计数
+                assert getattr(client, 'target', client) is cloud
+                cloud.filesystems += 1
 
             # 与已核对的 p115client SDK 一致：第一个参数是必需的位置参数。
-            def mkdir(self, id_or_path, /, name, pid=None):
-                if not isinstance(id_or_path, int):
-                    raise AssertionError('mkdir 必须传入父目录 ID')
-                return cloud.add(Cloud.directory(0, id_or_path, name), id_or_path)
-
             def get_attr(self, id_or_path, /, *, refresh=False):
                 assert isinstance(id_or_path, int) and refresh
                 with cloud.lock:
                     return dict(cloud.items[id_or_path])
 
-            def rename(self, id_or_path, /, name):
-                cloud.fs_rename((id_or_path, name))
-
-            def move(self, id_or_path, /, to_dir=''):
-                cloud.fs_move(id_or_path, pid=to_dir)
-
-        class ShareFS:
-            def __init__(self, client, share_code, receive_code=None):
-                assert client is cloud
-                self.code = share_code
-
-            def iterdir(self, id_or_path=0, /):
-                return iter([dict(x) for x in cloud.shares[self.code]])
-
-            def receive(self, ids, /, to_pid=0):
-                if cloud.before_receive:
-                    cloud.before_receive(self.code, to_pid)
-                if cloud.barrier:
-                    cloud.barrier.wait(timeout=5)
-                with cloud.lock:
-                    cloud.calls.append(('receive', self.code, to_pid, list(ids)))
-                    selected = [x for x in cloud.shares[self.code] if x['id'] in ids]
-                    mode = cloud.receive_mode.get(self.code)
-                    if mode == 'partial':
-                        selected = selected[:1]
-                    if mode == 'background':
-                        cloud.landing[to_pid] = [3, selected, []]
-                        return {'state': True}
-                    if mode == 'not_landed':  # 115 接受了请求，文件却一直没到
-                        return {'state': True, 'errno': 0, 'error': ''}
-                    if mode == 'unsettled':  # 文件已到齐，但列表里暂时多一个临时目录
-                        for item in selected:
-                            cloud.add(item, to_pid)
-                        temp = cloud.add(Cloud.directory(0, to_pid, '.receiving'), to_pid)
-                        cloud.landing[to_pid] = [2, [], [temp['id']]]
-                        return {'state': True}
-                    for item in selected:
-                        copied = cloud.add(item, to_pid)
-                        if mode == 'corrupt':
-                            cloud.items[copied['id']]['sha1'] = 'wrong-hash'
-                    if mode == 'timeout':
-                        raise TimeoutError('转存成功，但响应中断')
-                    if mode == 'lost':
-                        for item in list(cloud.items.values()):
-                            if item['parent_id'] == to_pid:
-                                cloud.items.pop(item['id'])
-                        raise TimeoutError('请求超时，结果不明')
-                    if mode in ('busy', 'expired', 'rejected_after_landing'):
-                        error = '链接已过期' if mode == 'expired' else '操作太频繁，请稍后再试'
-                        if mode == 'expired':
-                            cloud.share_gone[self.code] = error
-                        if mode != 'rejected_after_landing':
-                            for item in list(cloud.items.values()):
-                                if item['parent_id'] == to_pid:
-                                    cloud.items.pop(item['id'])
-                        # 与 p115client 一致：业务错误以 P115OSError(errno, 响应) 抛出
-                        raise OSError(5, {'state': False, 'error': error, 'errno': 4100018})
-                    return {'state': True}
-
-        def check_response(resp):  # 与 p115client 一致：业务失败抛 P115OSError(errno, 响应)
-            if isinstance(resp, dict) and resp.get('state') is False:
-                raise OSError(5, resp)
-            return resp
-
         module.P115FileSystem = FS
-        module.P115ShareFileSystem = ShareFS
-        module.check_response = check_response
+        module.check_response = sdk_check_response  # 真实 SDK 的回应检查：state 为 false 或 0 都抛 P115OSError
         return module
+
+    def share_info(self, share_code, **kwargs):
+        """链接没带访问码时查分享的访问码（与 115 webapi /share/shareinfo 的返回结构一致）。"""
+        return {'state': True, 'data': {'share_code': share_code, 'receive_code': 'code'}}
+
+    def share_receive(self, payload, **kwargs):
+        """转存（与 115 webapi /share/receive 的参数一致：file_id 是逗号分隔的分享文件 ID）。"""
+        code, to_pid = payload['share_code'], payload['cid']
+        ids = str(payload['file_id']).split(',')
+        if self.before_receive:
+            self.before_receive(code, to_pid)
+        if self.barrier:
+            self.barrier.wait(timeout=5)
+        with self.lock:
+            self.calls.append(('receive', code, to_pid, ids))
+            selected = [x for x in self.shares[code] if x['id'] in ids]
+            mode = self.receive_mode.get(code)
+            if mode == 'partial':
+                selected = selected[:1]
+            if mode == 'background':
+                self.landing[to_pid] = [3, selected, []]
+                return {'state': True}
+            if mode == 'refused':  # 115 明确拒绝（回应 state 为 0，与开放平台一样），什么都没转存
+                return {'state': 0, 'errno': 4100018, 'error': '接收失败，请稍后再试'}
+            if mode == 'risk':  # 风控：请求没有执行
+                return {'state': False, 'errno': 990009, 'error': '操作太频繁，请稍后再试'}
+            if mode == 'login_expired':  # cookie 已失效：没登录的请求不会转存
+                return {'state': False, 'errno': 99, 'error': '请重新登录'}
+            if mode == 'not_landed':  # 115 接受了请求，文件却一直没到
+                return {'state': True, 'errno': 0, 'error': ''}
+            if mode == 'unsettled':  # 文件已到齐，但列表里暂时多一个临时目录
+                for item in selected:
+                    self.add(item, to_pid)
+                temp = self.add(Cloud.directory(0, to_pid, '.receiving'), to_pid)
+                self.landing[to_pid] = [2, [], [temp['id']]]
+                return {'state': True}
+            for item in selected:
+                copied = self.add(item, to_pid)
+                if mode == 'corrupt':
+                    self.items[copied['id']]['sha1'] = 'wrong-hash'
+            if mode == 'timeout':
+                raise TimeoutError('转存成功，但响应中断')
+            if mode == 'lost':
+                for item in list(self.items.values()):
+                    if item['parent_id'] == to_pid:
+                        self.items.pop(item['id'])
+                raise TimeoutError('请求超时，结果不明')
+            if mode in ('busy', 'expired', 'rejected_after_landing'):
+                error = '链接已过期' if mode == 'expired' else '接收失败，请稍后再试'
+                if mode == 'expired':
+                    self.share_gone[code] = error
+                if mode != 'rejected_after_landing':
+                    for item in list(self.items.values()):
+                        if item['parent_id'] == to_pid:
+                            self.items.pop(item['id'])
+                # 与 p115client 一致：业务错误以 P115OSError(errno, 响应) 抛出
+                raise OSError(5, {'state': False, 'error': error, 'errno': 4100018})
+            return {'state': True}
 
     def fs_files(self, payload, **kwargs):
         """与 115 webapi /files 的返回一致，包括两个坑：目录不存在（或这个 ID 不是目录）时不报错，
@@ -206,6 +216,8 @@ class Cloud:
         pid = payload['pid']
         if not isinstance(pid, int):
             raise AssertionError('mkdir 必须传入父目录 ID')
+        if pid and not (pid in self.items and self.items[pid].get('is_dir')):
+            return {'state': False, 'errno': 20009, 'error': '父目录不存在。'}
         made = self.add(Cloud.directory(0, pid, payload['cname']), pid)
         return {'state': True, 'file_id': made['id']}
 
@@ -245,11 +257,21 @@ class Cloud:
                 raise TimeoutError('删除成功，但响应中断')
         return {'state': True}
 
-    def share_snap(self, payload):
-        """只读查询分享状态（与 115 webapi 返回结构一致）。"""
-        reason = self.share_gone.get(payload['share_code'])
+    def share_snap(self, payload, **kwargs):
+        """分享状态与一页条目（与 115 webapi /share/snap 的返回结构一致：文件有 fid，count 是这个目录的总条目数）。
+        share_page_cap 模拟 115 把一页截得比请求的更短。"""
+        code = payload['share_code']
+        if self.share_snap_failure is not None:
+            return self.share_snap_failure
+        reason = self.share_gone.get(code)
         info = {'share_state': 7, 'forbid_reason': reason} if reason else {'share_state': 1, 'forbid_reason': ''}
-        return {'state': True, 'data': {'shareinfo': info}}
+        self.calls.append(('share_snap', code, payload.get('offset', 0)))
+        items = self.shares.get(code, []) if not payload.get('cid') else []
+        offset = payload.get('offset', 0)
+        limit = min(payload['limit'], self.share_page_cap or payload['limit'])
+        page = [{'fid': x['id'], 'cid': '0', 'n': x['name'], 's': x['size'], 'sha': x['sha1']}
+                for x in items[offset:offset + limit]]
+        return {'state': True, 'data': {'shareinfo': info, 'count': len(items), 'list': page}}
 
     def receives(self):
         return [x for x in self.calls if x[0] == 'receive']
@@ -277,10 +299,14 @@ class Cloud:
         return {'state': ok, 'data': {'state': ok, 'result': results}}
 
     def clouddownload_task_list(self, payload):
+        if self.task_list_failure is not None:
+            return self.task_list_failure
         with self.lock:
             return {'state': True, 'page': 1, 'page_count': 1, 'tasks': [dict(t) for t in self.cloud_tasks.values()]}
 
     def clouddownload_task_del(self, payload):
+        if self.task_del_failure is not None:
+            return self.task_del_failure
         with self.lock:
             hashes = [v for k, v in payload.items() if k.startswith('hash[')]
             self.calls.append(('cloud_del', sorted(hashes), payload['flag']))
@@ -297,19 +323,47 @@ class Cloud:
                      int(task['wp_path_id']))
 
 
+class NoWaitGate:
+    """限流器不真的等（风控冷却照常检查，见 rate._TrafficMixin._wait_for_request）。"""
+
+    def acquire(self, qps):
+        pass
+
+
+class GovernedCloud:
+    """像托管客户端（rate._TrafficMixin._managed_client_class）一样：每次调用 115 接口都经过凭证中心的请求治理——
+    冷却期间不发，回应是风控时进入全局冷却并抛 RiskRefused。"""
+
+    def __init__(self, cloud, store):
+        self.target, self._store = cloud, store
+
+    def __getattr__(self, name):
+        attr = getattr(self.target, name)
+        if not name.startswith(('share_', 'fs_', 'clouddownload_')):
+            return attr
+        lane = 'share' if name.startswith('share_') else 'cookie'
+        return lambda *args, **kwargs: self._store._governed(lane, lambda: attr(*args, **kwargs))
+
+
 class CloudCredentials(CredentialStore):
-    """真实凭证中心的 cookie 读写路径，只把 SDK 客户端换成内存网盘。"""
+    """真实凭证中心的 cookie 读写路径与请求治理，只把 SDK 客户端换成内存网盘。"""
 
     def __init__(self, cloud, path):
         super().__init__(path)
-        self._cloud = cloud
+        self._gates = {lane: NoWaitGate() for lane in self._gates}
+        self._client = GovernedCloud(cloud, self)
 
     @property
     def has_cookie(self):
         return True
 
     def cookie_client(self):
-        return self._cloud
+        return self._client
+
+    def end_cooldown(self):
+        """风控冷却结束（模拟时间过去）。"""
+        with self._cooldown_lock:
+            self._cooldown_until = 0.0
 
 
 class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
@@ -319,16 +373,14 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.cloud = Cloud()
         self.sdk = patch.dict('sys.modules', {'p115client': self.cloud.sdk()})
         self.sdk.start()
-        self.no_wait = patch('reelay.providers.storage.LANDING_WAIT', 0)  # 部分落地的用例不真的等待
+        self.no_wait = patch.object(p115, 'LANDING_WAIT', 0)  # 部分落地的用例不真的等待
         self.no_wait.start()
         self.tempdir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tempdir.name) / 'tasks.db'
         self.store = Store(self.db_path)
         self.credentials = CloudCredentials(self.cloud, Path(self.tempdir.name) / 'credentials.json')
-        self.storage = P115Storage()
-        self.storage._auth = self.credentials
+        self.storage = P115Storage(auth=self.credentials)
         self.organizer = Organizer()
-        self.organizer._auth = self.credentials
         self.reg = Registry()
         self.reg.add_provider('storage', self.storage)
         self.reg.add_hook(self.organizer)
@@ -460,7 +512,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(self.path_of(int(x['id'])) for x in done.ns('storage')['landed']), [
             '剧集 (2026)/Season 01/剧集 - S01E01 - 第 1 集.mkv', '剧集 (2026)/Season 01/剧集 - S01E02 - 第 2 集.mkv',
             '剧集 (2026)/Season 02/剧集 - S02E01 - 第 1 集.mkv', '剧集 (2026)/Season 02/剧集 - S02E02 - 第 2 集.mkv'])
-        self.assertEqual(self.store.stored_episode_pairs(works.identity('剧集'), '1'), [[1, 1], [1, 2], [2, 1], [2, 2]])
+        self.assertEqual(self.store.stored_episode_pairs(works.identity('剧集'), '1', 'p115'), [[1, 1], [1, 2], [2, 1], [2, 2]])
         self.assertTrue(any('按季分别转存与整理' in line for line in done.trail))
 
         # 另一个分享里 S02E02 已入库，只转存 S03E01；占位同样按（季, 集）
@@ -526,7 +578,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed.state, TaskState.FAILED)
         self.assertFalse(failed.ns('task').get('no_auto_retry'))
         self.assertEqual(failed.ns('storage')['phase'], 'ready')  # 没有发生转存，重试时重新发送
-        self.assertIn('115 拒绝转存：操作太频繁', self.store.get_task_record(failed.task_id)['error'])
+        self.assertIn('接收失败，请稍后再试', self.store.get_task_record(failed.task_id)['error'])
         self.cloud.receive_mode.pop('share')
         await self.service.retry(failed.task_id)
         done = await self.execute(failed)
@@ -542,6 +594,399 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.cloud.receives()), 1)
         self.assertTrue(any('改为只读核验，不重发' in line for line in done.trail))
 
+    async def test_rejection_with_state_zero_is_a_retryable_failure_not_an_unknown_result(self):
+        """115 以 state 0 明确拒绝转存（SDK 同样当作失败）：确定没有转存，稍后重新发送，不是「结果不明待人工」。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'refused'
+        failed = await self.execute(self.task())
+        self.assertEqual(failed.state, TaskState.FAILED)
+        self.assertEqual(failed.ns('storage')['phase'], 'ready')
+        self.assertIn('115 拒绝转存：接收失败，请稍后再试（errno: 4100018）', self.store.get_task_record(failed.task_id)['error'])
+
+    def row(self, ctx):
+        return self.store._conn.execute("SELECT state, retries, not_before FROM tasks WHERE task_id=?",
+                                        (ctx.task_id,)).fetchone()
+
+    async def test_risk_rejection_of_a_transfer_is_verified_after_the_cooldown_before_resending(self):
+        """115 以风控拒绝转存：请求到过 115、冷却随即开始，读不回暂存目录，不能当作没发出而回到发送前；
+        保持 receiving 等冷却结束，只读核验确认暂存目录仍为空后才按拒绝记录重发。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'risk'
+        ctx = self.task()
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        row = self.row(ctx)
+        self.assertEqual((row['state'], row['retries']), ('queued', 0))
+        self.assertGreater(row['not_before'], time.time() + 600)  # 冷却结束后再核验
+        deferred = self.store.get_task(ctx.task_id)
+        self.assertEqual(deferred.ns('storage')['phase'], 'receiving')  # 只核验，不重发
+        self.assertIn('风控', deferred.ns('storage')['manifest']['refused'])
+        self.assertIsNotNone(self.credentials.cooldown())  # 触发风控的这一次就进入了全局冷却
+        self.assertTrue(deferred.ns('storage')['manifest']['refused_busy'])
+        deferred.ns('storage')['auto_recheck'] = {'since': time.time() - 86000, 'count': 30, 'notified': True}
+        self.store.defer_task(deferred, until=0)  # 上一轮待核验留下的复查记录
+        self.credentials.end_cooldown()
+        self.cloud.receive_mode.pop('share')
+        # 暂存目录仍为空、115 以风控拒绝过：确认没有转存，回到发送前直接重发；与冷却一样不算失败、不消耗重试次数
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        row = self.row(ctx)
+        self.assertEqual((row['state'], row['retries'], row['not_before']), ('queued', 0, 0))
+        resend = self.store.get_task(ctx.task_id)
+        self.assertEqual(resend.ns('storage')['phase'], 'ready')
+        # 回到发送前落库的快照里没有上一次的拒绝记录与复查记录
+        self.assertEqual([k for k in ('refused', 'refused_busy') if k in resend.ns('storage')['manifest']], [])
+        self.assertNotIn('auto_recheck', resend.ns('storage'))
+        self.assertEqual(len(self.cloud.receives()), 1)
+        done = await self.execute(resend)
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertNotIn('refused', done.ns('storage')['manifest'])
+        self.assertEqual(len(self.cloud.receives()), 2)
+
+    async def reject_once(self, code, mode):
+        """第一次发送被 115 拒绝（风控或普通拒绝），确认没有转存后回到发送前，可以领取。"""
+        self.cloud.receive_mode[code] = mode
+        ctx = self.task(code, title=f'剧集{mode}')
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        if mode == 'risk':  # 冷却结束后读回暂存目录为空，回到发送前
+            self.credentials.end_cooldown()
+            await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        else:
+            self.store.set_state(ctx.task_id, TaskState.QUEUED, expected=TaskState.FAILED)
+        ready = self.store.get_task(ctx.task_id)
+        self.assertEqual((ready.state, ready.ns('storage')['phase']), (TaskState.QUEUED, 'ready'))
+        self.cloud.receive_mode.pop(code)
+        return ready
+
+    async def test_second_send_interrupted_by_a_restart_is_only_verified_not_resent(self):
+        """第一次转存被拒、回到发送前；第二次 115 接受了、文件还在落地途中进程重启。恢复后暂存目录暂时为空，
+        只能核验：发送前落库的快照里不能带着第一次的拒绝记录，否则会据它再转存一份。"""
+        class Crash(BaseException):
+            """进程在这里被杀掉：没有任何异常处理、落库。"""
+
+        def arm_crash(stage):
+            def crash(cid, offset):
+                if cid == stage:
+                    raise Crash()
+            return crash
+
+        for mode in ('risk', 'refused'):
+            with self.subTest(mode):
+                code = f'share-{mode}'
+                self.cloud.add_share(code, 'S01E01.mkv')
+                ready = await self.reject_once(code, mode)
+                stage = ready.ns('storage')['manifest']['staging_cid']
+                snapshots = []
+
+                def before_receive(share, to_pid, ready=ready, snapshots=snapshots, crash=arm_crash(stage)):
+                    stored = self.store.get_task(ready.task_id).ns('storage')
+                    snapshots.append((stored['phase'], {k for k in ('refused', 'refused_busy') if k in stored['manifest']}))
+                    self.cloud.before_listing = crash  # 115 接受了转存，读回之前进程被杀
+
+                self.cloud.receive_mode[code] = 'background'  # 接受了，文件过一会儿才到
+                self.cloud.before_receive = before_receive
+                with self.assertRaises(Crash):
+                    await self.execute(ready)
+                self.cloud.before_receive = self.cloud.before_listing = None
+                self.assertEqual(snapshots, [('receiving', set())])
+                self.reopen()
+                for _ in range(5):
+                    checked = await self.execute(ready)
+                    if checked.state == TaskState.DONE:
+                        break
+                    self.assertEqual((checked.state, checked.ns('storage')['phase']),
+                                     (TaskState.NEED_MANUAL, 'receiving'))  # 只核验，等文件落地
+                    await self.service.reconcile_transfer(checked.task_id)
+                self.assertEqual(checked.state, TaskState.DONE)
+                self.assertEqual(len([r for r in self.cloud.receives() if r[1] == code]), 2)
+
+    async def test_a_failed_listing_before_the_next_send_does_not_replay_the_old_refusal(self):
+        """回到发送前后，下一次发送前读暂存目录失败：改为只读核验时不能拿上一次的风控拒绝当作「可以直接重发」，
+        否则不退避、不计次数地一直循环。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        ready = await self.reject_once('share', 'risk')
+        stage = ready.ns('storage')['manifest']['staging_cid']
+        failures = []
+
+        def unreachable_once(cid, offset):
+            if cid == stage and not failures:
+                failures.append(cid)
+                raise RuntimeError('读暂存目录失败')
+        self.cloud.before_listing = unreachable_once
+        await Worker(self.pipeline, self.store)._handle(ready.task_id, TaskState.QUEUED)
+        checked = self.store.get_task(ready.task_id)
+        # 什么都没发出：按可重试的失败退避（计入次数），不是结果不明、也不按旧的拒绝立刻重发
+        self.assertEqual((checked.state, checked.ns('storage')['phase']), (TaskState.QUEUED, 'ready'))
+        row = self.store._conn.execute("SELECT retries, not_before FROM tasks WHERE task_id=?",
+                                       (ready.task_id,)).fetchone()
+        self.assertEqual(row['retries'], 1)
+        self.assertGreater(row['not_before'], time.time())
+        self.assertIn('发送前读不了暂存目录', self.store.get_task_record(ready.task_id)['error'])
+        self.assertEqual(len(self.cloud.receives()), 1)
+        self.cloud.before_listing = None
+        self.store._conn.execute("UPDATE tasks SET not_before=0 WHERE task_id=?", (ready.task_id,))
+        self.store._conn.commit()
+        done = await self.execute(self.store.get_task(ready.task_id))  # 读得到了：照常发送
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertEqual(len(self.cloud.receives()), 2)
+
+    async def test_refusal_whose_readback_fails_is_remembered_and_resent_later(self):
+        """115 明确拒绝了转存，读回暂存目录却失败（超时、列不全）：记下拒绝，下一次读回为空时据它重发，
+        不能卡在「结果待核验」里永远不重发。"""
+        failures = {'超时': (TimeoutError('read timed out'), drive.DIR_ATTEMPTS),
+                    '列不全': (ListingIncomplete('列目录期间条目总数变了'), 1)}
+        for label, (error, times) in failures.items():
+            with self.subTest(label):
+                code = f'share-{label}'
+                self.cloud.add_share(code, 'S01E01.mkv')
+                self.cloud.receive_mode[code] = 'refused'
+                failed_reads = []
+
+                def readback_fails(share, stage, error=error, times=times, failed_reads=failed_reads):
+                    def listing(cid, offset):
+                        if cid == stage and len(failed_reads) < times:
+                            failed_reads.append(cid)
+                            raise error
+                    self.cloud.before_listing = listing
+                self.cloud.before_receive = readback_fails
+                resend = await self.execute(self.task(code, title=f'剧集{label}'))
+                self.cloud.before_receive = self.cloud.before_listing = None
+                self.assertEqual(len(failed_reads), times)
+                # 紧接着的只读核验读回为空：按记下的拒绝回到发送前，退避后重发
+                self.assertEqual((resend.state, resend.ns('storage')['phase']), (TaskState.FAILED, 'ready'))
+                self.assertIn('接收失败，请稍后再试', self.store.get_task_record(resend.task_id)['error'])
+                self.assertNotIn('refused', resend.ns('storage')['manifest'])
+                self.cloud.receive_mode.pop(code)
+
+    async def test_refusal_whose_readback_hits_an_expired_login_pauses_then_resends(self):
+        """115 明确拒绝了转存，读回暂存目录时 cookie 已失效：记下拒绝、保持 receiving，Worker 暂停存储、不消耗重试次数；
+        重新登录后读回为空，据拒绝记录回到发送前。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'refused'
+        expired = sdk_error({'state': False, 'errno': 99, 'error': '请重新登录'})
+        logged_out = []
+
+        def listing(cid, offset):
+            if logged_out:
+                raise expired
+        self.cloud.before_receive = lambda code, stage: logged_out.append(True)
+        self.cloud.before_listing = listing
+        ctx = self.task()
+        worker = Worker(self.pipeline, self.store)
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        paused = self.store.get_task(ctx.task_id)
+        self.assertEqual((self.row(ctx)['state'], self.row(ctx)['retries']), ('queued', 0))
+        self.assertEqual(paused.ns('storage')['phase'], 'receiving')
+        self.assertEqual(paused.ns('storage')['manifest']['refused'], '接收失败，请稍后再试（errno: 4100018）')
+        self.assertTrue(worker.storage_paused)
+        logged_out.clear()  # 重新登录
+        self.cloud.before_receive = self.cloud.before_listing = None
+        self.cloud.receive_mode.pop('share')
+        resend = await self.execute(paused)
+        self.assertEqual((resend.state, resend.ns('storage')['phase']), (TaskState.FAILED, 'ready'))
+        self.assertEqual(len(self.cloud.receives()), 1)
+
+    async def test_staging_deleted_before_sending_prepares_the_transfer_again(self):
+        """回到发送前之后，暂存目录在网盘里被删了：什么都没发出，丢掉指着它的清单，下次重试从准备开始，
+        新建的暂存目录先落库再发送；不会一直拿着失效的清单失败。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        ready = await self.reject_once('share', 'refused')
+        old_stage = ready.ns('storage')['manifest']['staging_cid']
+        self.cloud.items.pop(old_stage)  # 用户在网盘里删掉了暂存目录
+        await Worker(self.pipeline, self.store)._handle(ready.task_id, TaskState.QUEUED)
+        failed = self.store.get_task(ready.task_id)
+        self.assertEqual(failed.state, TaskState.QUEUED)  # 退避后重试
+        self.assertEqual([k for k in ('manifest', 'phase', 'identity', 'content_keys') if k in failed.ns('storage')], [])
+        self.assertEqual(self.claims(), 0)
+        self.assertIn('暂存目录已不在网盘里', self.store.get_task_record(ready.task_id)['error'])
+        sent_to = []
+
+        def before_receive(code, stage):
+            stored = self.store.get_task(ready.task_id).ns('storage')
+            sent_to.append((stage, stored['phase'], stored['manifest']['staging_cid']))
+        self.cloud.before_receive = before_receive
+        done = await self.execute(failed)
+        self.assertEqual(done.state, TaskState.DONE)
+        [(stage, phase, persisted)] = sent_to
+        self.assertNotEqual(stage, old_stage)
+        self.assertEqual((phase, persisted), ('receiving', stage))  # 新暂存目录先落库再发送
+        self.assertEqual(len(self.cloud.receives()), 2)
+
+    async def test_preparing_again_starts_from_what_the_message_said(self):
+        """清单会把识别出的季与集改成分享里的实际情况；丢掉清单重新准备时要还原成消息原本的写法。
+        否则跨多季的合集（消息没写季与集、只按消息选集）重新准备时，会把上一份清单的集号当成「消息只写了集数」，
+        永久卡在需人工处理。"""
+        self.cloud.add_share('share', 'S01E01.mkv', 'S02E01.mkv')
+        self.cloud.receive_mode['share'] = 'refused'
+        ctx = self.task(episodes=())
+        ctx.parsed.season = None
+        ctx.source_rule = {'episodes_from': 'message'}
+        self.store.save_task(ctx)
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        self.store.set_state(ctx.task_id, TaskState.QUEUED, expected=TaskState.FAILED)
+        ready = self.store.get_task(ctx.task_id)
+        self.assertEqual((ready.parsed.season, ready.ns('storage')['phase']), (None, 'ready'))
+        self.assertEqual(ready.parsed.episodes, [1])  # 清单改写的：两季的集号并集
+        self.cloud.receive_mode.pop('share')
+        self.cloud.items.pop(ready.ns('storage')['manifest']['staging_cid'])
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        again = self.store.get_task(ctx.task_id)
+        self.assertEqual((again.parsed.season, again.parsed.episodes), (None, []))  # 消息原本的写法
+        self.assertNotIn('message_hints', again.ns('storage'))
+        done = await self.execute(again)
+        self.assertEqual(done.state, TaskState.DONE, self.store.get_task_record(ctx.task_id)['error'])
+        self.assertEqual(sorted(map(tuple, done.ns('storage')['manifest']['pairs'])), [(1, 1), (2, 1)])
+
+    async def test_refusal_with_files_landed_drops_the_refusal_record(self):
+        """拒绝记录还在时核验发现已有文件落地：拒绝不再说明什么，清掉，之后不会据它重发。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'rejected_after_landing'
+        self.cloud.before_receive = lambda code, stage: self.credentials._enter_cooldown('别的请求触发了风控')
+        ctx = self.task()
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        deferred = self.store.get_task(ctx.task_id)
+        self.assertIn('refused', deferred.ns('storage')['manifest'])  # 读回被冷却挡下，记着拒绝
+        self.cloud.before_receive = None
+        self.credentials.end_cooldown()
+        done = await self.execute(deferred)
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertEqual([k for k in ('refused', 'refused_busy') if k in done.ns('storage')['manifest']], [])
+        self.assertEqual(len(self.cloud.receives()), 1)
+
+    async def test_refusal_whose_share_check_is_blocked_is_verified_later(self):
+        """转存被拒、暂存目录为空，查分享状态却撞上风控或登录失效：说不清是分享不可用还是可以重试，
+        保持 receiving、记着拒绝，冷却结束或重新登录后读回再决定（这里分享仍可用：重发）。"""
+        failures = {'风控': {'state': False, 'errno': 990009, 'error': '操作太频繁，请稍后再试'},
+                    '登录失效': {'state': False, 'errno': 99, 'error': '请重新登录'}}
+        for label, failure in failures.items():
+            with self.subTest(label):
+                code = f'share-{label}'
+                self.cloud.add_share(code, 'S01E01.mkv')
+                self.cloud.receive_mode[code] = 'refused'
+
+                def blocked(share, stage, failure=failure):
+                    self.cloud.share_snap_failure = failure
+                self.cloud.before_receive = blocked
+                ctx = self.task(code, title=f'剧集{label}')
+                await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+                held = self.store.get_task(ctx.task_id)
+                self.assertEqual((held.state, held.ns('storage')['phase'], self.row(ctx)['retries']),
+                                 (TaskState.QUEUED, 'receiving', 0))
+                self.assertEqual(held.ns('storage')['manifest']['refused'], '接收失败，请稍后再试（errno: 4100018）')
+                self.cloud.before_receive = self.cloud.share_snap_failure = None
+                self.cloud.receive_mode.pop(code)
+                self.credentials.end_cooldown()
+                resend = await self.execute(held)  # 读回仍为空、分享可用：按拒绝回到发送前
+                self.assertEqual((resend.state, resend.ns('storage')['phase']), (TaskState.FAILED, 'ready'))
+                self.assertNotIn('refused', resend.ns('storage')['manifest'])
+                self.assertEqual(len([r for r in self.cloud.receives() if r[1] == code]), 1)
+
+    async def test_cooldown_while_verifying_a_sent_transfer_keeps_it_receiving(self):
+        """转存请求发出后结果不明（超时），改为只读核验时撞上风控冷却：请求已经发出，不能回到发送前，冷却后只核验。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'timeout'  # 文件已落地，响应中断
+        self.cloud.before_receive = lambda code, stage: self.credentials._enter_cooldown('别的请求触发了风控')
+        ctx = self.task()
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        deferred = self.store.get_task(ctx.task_id)
+        self.assertEqual((self.row(ctx)['state'], self.row(ctx)['retries']), ('queued', 0))
+        self.assertEqual(deferred.ns('storage')['phase'], 'receiving')
+        self.cloud.before_receive = None
+        self.credentials.end_cooldown()
+        done = await self.execute(deferred)
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertEqual(len(self.cloud.receives()), 1)  # 没有重发
+
+    async def test_refusal_whose_readback_hits_the_cooldown_is_verified_before_resending(self):
+        """115 明确拒绝了转存，读回暂存目录时被风控冷却挡下：确认不了什么都没转存，冷却后只读核验再决定重发。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'refused'
+        self.cloud.before_receive = lambda code, stage: self.credentials._enter_cooldown('别的请求触发了风控')
+        ctx = self.task()
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        deferred = self.store.get_task(ctx.task_id)
+        self.assertEqual(deferred.ns('storage')['phase'], 'receiving')
+        self.assertEqual(deferred.ns('storage')['manifest']['refused'], '接收失败，请稍后再试（errno: 4100018）')
+        self.cloud.before_receive = None
+        self.credentials.end_cooldown()
+        resend = await self.execute(deferred)
+        self.assertEqual((resend.state, resend.ns('storage')['phase']), (TaskState.FAILED, 'ready'))
+        self.assertIn('接收失败，请稍后再试', self.store.get_task_record(ctx.task_id)['error'])
+        self.assertEqual(len(self.cloud.receives()), 1)
+
+    async def test_refusal_with_unclear_share_status_is_still_a_retryable_rejection(self):
+        """转存被拒、暂存目录为空，查分享状态却说不清（115 的其他错误）：仍按可以重试的拒绝处理，不落进待人工。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'refused'
+
+        def unclear(code, stage):  # 列分享、选集时正常，转存时查分享状态失败
+            self.cloud.share_snap_failure = {'state': False, 'errno': 50028, 'error': '服务器开小差了'}
+        self.cloud.before_receive = unclear
+        failed = await self.execute(self.task())
+        self.assertEqual((failed.state, failed.ns('storage')['phase']), (TaskState.FAILED, 'ready'))
+        self.assertFalse(failed.ns('task').get('no_auto_retry'))
+        self.assertFalse(any('改为只读核验' in line for line in failed.trail))  # 转存当时就判定为被拒，不是结果不明
+        self.assertIn('接收失败，请稍后再试', self.store.get_task_record(failed.task_id)['error'])
+
+    async def test_expired_login_on_transfer_pauses_storage_and_resends_after_relogin(self):
+        """转存时 cookie 已失效：没登录的请求不会转存，回到发送前；Worker 暂停存储，不消耗重试次数，重新登录后重发。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        self.cloud.receive_mode['share'] = 'login_expired'
+        ctx = self.task()
+        worker = Worker(self.pipeline, self.store)
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        paused = self.store.get_task(ctx.task_id)
+        self.assertEqual((self.row(ctx)['state'], self.row(ctx)['retries']), ('queued', 0))
+        self.assertEqual(paused.ns('storage')['phase'], 'ready')
+        self.assertIn('需要重新登录', worker.storage_paused)
+        self.assertEqual(len(self.cloud.receives()), 1)
+        self.cloud.receive_mode.pop('share')
+        self.assertEqual((await self.execute(paused)).state, TaskState.DONE)
+        self.assertEqual(len(self.cloud.receives()), 2)
+
+    async def test_expired_login_before_sending_pauses_storage(self):
+        """发出转存前读暂存目录就发现 cookie 失效：什么都没发出，同样暂停存储、回到发送前，不是「结果不明待人工」。"""
+        self.cloud.add_share('share', 'S01E01.mkv')
+        ctx = self.task()
+        expired = sdk_error({'state': False, 'errno': 99, 'error': '请重新登录'})
+
+        def before_listing(cid, offset):
+            stored = self.store.get_task(ctx.task_id)
+            if stored.ns('storage').get('phase') == 'receiving':
+                raise expired
+        self.cloud.before_listing = before_listing
+        worker = Worker(self.pipeline, self.store)
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        paused = self.store.get_task(ctx.task_id)
+        self.assertEqual((self.row(ctx)['state'], self.row(ctx)['retries']), ('queued', 0))
+        self.assertEqual(paused.ns('storage')['phase'], 'ready')
+        self.assertTrue(worker.storage_paused)
+        self.assertEqual(self.cloud.receives(), [])
+
+    async def test_verifying_while_115_restricts_the_share_api_keeps_the_manifest(self):
+        """暂存目录为空时核验要查分享还在不在：查分享遇到风控或登录失效时说不清分享状态，不能判定转存永久失败、丢掉清单。"""
+        for label, failure in {'风控': {'state': False, 'errno': 990009, 'error': '操作太频繁，请稍后再试'},
+                               '登录失效': {'state': False, 'errno': 99, 'error': '请重新登录'}}.items():
+            with self.subTest(label):
+                code = f'share-{label}'
+                self.cloud.add_share(code, 'S01E01.mkv')
+                self.cloud.receive_mode[code] = 'lost'
+                uncertain = await self.execute(self.task(code, title=f'剧集{label}'))
+                self.assertEqual(uncertain.state, TaskState.NEED_MANUAL)
+                self.cloud.share_snap_failure = failure
+                await self.service.reconcile_transfer(uncertain.task_id)
+                worker = Worker(self.pipeline, self.store)
+                await worker._handle(uncertain.task_id, TaskState.QUEUED)
+                checked = self.store.get_task(uncertain.task_id)
+                # 风控：到冷却结束再核验；登录失效：暂停存储，重新登录后再核验。都不消耗重试次数、不丢清单、不重发
+                self.assertEqual((self.row(checked)['state'], self.row(checked)['retries']), ('queued', 0))
+                self.assertEqual(checked.ns('storage')['phase'], 'receiving')
+                self.assertIn('manifest', checked.ns('storage'))
+                if label == '登录失效':
+                    self.assertTrue(self.storage.is_auth_failure(self.store.get_task_record(checked.task_id)['error']))
+                    self.assertTrue(worker.storage_paused)
+                self.cloud.share_snap_failure = None
+                self.credentials.end_cooldown()
+                self.assertEqual(len([r for r in self.cloud.receives() if r[1] == code]), 1)
+
     async def test_verifying_an_empty_staging_after_the_share_expired_concludes_failure(self):
         self.cloud.add_share('share', 'S01E01.mkv')
         self.cloud.receive_mode['share'] = 'lost'
@@ -551,9 +996,14 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.execute(uncertain)).state, TaskState.NEED_MANUAL)
         self.cloud.share_gone['share'] = '链接已过期'
         await self.service.reconcile_transfer(uncertain.task_id)
+        checking = self.store.get_task(uncertain.task_id)
+        checking.ns('storage')['auto_recheck'] = {'since': time.time() - 600, 'count': 3}
+        checking.ns('storage')['partial'] = {'landed': 0}
+        self.store.save_task(checking)
         failed = await self.execute(uncertain)
         self.assertEqual(failed.state, TaskState.FAILED)
         self.assertTrue(failed.ns('task')['no_auto_retry'])
+        self.assertEqual([k for k in ('auto_recheck', 'partial') if k in failed.ns('storage')], [])  # 复查记录一并作废
         self.assertEqual((len(self.cloud.receives()), self.cloud.children(1), self.claims()), (1, [], 0))
 
     async def test_failed_or_manual_tasks_can_be_ignored_only_without_files_left_on_the_drive(self):
@@ -620,7 +1070,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((done.state, done.parsed.episodes), (TaskState.DONE, [2]))
         self.assertEqual([x[3] for x in self.cloud.receives()], [['500'], ['600']])
 
-    def existing_library_file(self, name='剧集 - S01E01.mkv', size=10):
+    def existing_library_file(self, name='剧集 - S01E01 - 第 1 集.mkv', size=10):
         show = self.cloud.add(Cloud.directory(0, 1, '剧集 (2026)'), 1)
         season = self.cloud.add(Cloud.directory(0, show['id'], 'Season 01'), show['id'])
         return self.cloud.add({'name': name, 'size': size, 'is_dir': False}, season['id']), season['id']
@@ -678,8 +1128,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
     async def test_conflict_upgrade_replaces_lower_quality_file(self):
         self.use_conflict('upgrade')
         self.cloud.add_share('share', 'Show.S01E01.2160p.mkv')
-        existing, season = self.existing_library_file(size=500)
-        self.store.state_set('organizer', f"file:{existing['id']}", {'rank': 3, 'size': 500})  # 曾入库 1080p
+        existing, season = self.existing_library_file(name='剧集 - S01E01 - 第 1 集 - 1080p.mkv', size=500)
         done = await self.execute(self.task())
         self.assertEqual(done.state, TaskState.DONE)
         self.assertNotIn(existing['id'], self.cloud.items)
@@ -690,8 +1139,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
     async def test_conflict_upgrade_keeps_better_existing_file(self):
         self.use_conflict('upgrade')
         self.cloud.add_share('share', 'Show.S01E01.720p.mkv')
-        existing, season = self.existing_library_file(name='剧集 - S01E01.mkv', size=10**9)
-        self.store.state_set('organizer', f"file:{existing['id']}", {'rank': 4})
+        existing, season = self.existing_library_file(name='剧集 - S01E01 - 第 1 集 - 2160p.mkv', size=10**9)
         done = await self.execute(self.task())
         self.assertEqual(done.state, TaskState.DONE)
         self.assertEqual([x['id'] for x in self.cloud.children(season)], [existing['id']])
@@ -737,7 +1185,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(persisted.state, TaskState.SAVING)
         self.assertEqual(persisted.ns('storage')['phase'], 'receiving')
         self.assertIsNone(persisted.result)
-        self.assertFalse(self.store.saved_share('share', '1'))
+        self.assertFalse(self.store.saved_share('share', '1', 'p115'))
         self.assertGreater(self.store._conn.execute('SELECT COUNT(*) FROM resource_claims').fetchone()[0], 0)
         self.store._conn.execute('DROP TRIGGER fail_receipt')
         self.reopen()
@@ -749,8 +1197,8 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
             self.cloud.add_share(code, 'S01E01.mkv', 'S01E02.mkv')
             self.cloud.receive_mode[code] = mode
             sleeps = []
-            with patch('reelay.providers.storage.LANDING_WAIT', 60), \
-                    patch('reelay.providers.storage._sleep', sleeps.append):
+            with patch.object(p115, 'LANDING_WAIT', 60), \
+                    patch.object(p115, 'wait_cancel', lambda delay, sleeps=sleeps: sleeps.append(delay) or False):
                 done = await self.execute(self.task(code, title=f'剧集{code}', episodes=(1, 2)))
             self.assertEqual(done.state, TaskState.DONE)
             self.assertEqual(len(sleeps), waits)
@@ -762,6 +1210,31 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         manual = await self.execute(self.task('c', title='剧集c', episodes=(1, 2)))
         self.assertEqual(manual.state, TaskState.NEED_MANUAL)
         self.assertIn('暂存目录已到 1/2 个文件，还差 1 个：S01E02.mkv', manual.trail[-1])
+
+    async def test_share_truncated_into_short_pages_is_still_listed_and_received_completely(self):
+        """115 把分享列表一页截成 1 条：照样按实际条数翻页列全，转存与核验用的是完整清单。"""
+        self.cloud.add_share('share', 'S01E01.mkv', 'S01E02.mkv', 'S01E03.mkv')
+        self.cloud.share_page_cap = 1
+        done = await self.execute(self.task(episodes=(1, 2, 3)))
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertEqual(len(done.result['landed']), 3)
+        self.assertEqual(self.cloud.receives()[0][3], ['500', '501', '502'])
+
+    async def test_share_count_mismatch_stops_before_receiving(self):
+        """列出的条目数与 115 回报的总数对不上：不能确认分享完整，不转存（以前会按半份清单转存并「核验通过」）。"""
+        self.cloud.add_share('share', 'S01E01.mkv', 'S01E02.mkv')
+        original = self.cloud.share_snap
+
+        def short_listing(payload, **kwargs):
+            resp = original(payload, **kwargs)
+            resp['data']['count'] += 1  # 115 说还有一条，却怎么翻也拿不到
+            return resp
+
+        self.cloud.share_snap = short_listing
+        failed = await self.execute(self.task(episodes=(1, 2)))
+        self.assertNotEqual(failed.state, TaskState.DONE)
+        self.assertEqual(self.cloud.receives(), [])
+        self.assertIn('不能确认分享内容完整', self.store.get_task_record(failed.task_id)['error'])
 
     async def test_partial_transfer_retains_claim_and_manual_recheck_never_resends(self):
         self.cloud.add_share('share', 'S01E01.mkv', 'S01E02.mkv')
@@ -896,7 +1369,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         manual = self.store.get_task(ctx.task_id)
         self.assertEqual((manual.state, manual.ns('storage')['auto_recheck']['notified']), (TaskState.NEED_MANUAL, True))
         self.assertEqual(notices(), 1)
-        await self.pipeline.dispatch_deliveries()
+        await deliver_all(self.pipeline)
         self.assertIn('需要处理</b>：转存只到了 1/2 个文件，多次复查都没有变化\n<blockquote>缺 1 个文件：\nS01E02.mkv</blockquote>',
                       sent[-1]['text'])
         self.assertIn(('✅ 按已到的 1 个继续', f'ap:{ctx.task_id}'), sent[-1]['buttons'][0])
@@ -941,7 +1414,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         now += 3600
         self.assertEqual(await worker.recheck_transfers(now), 0)  # 第 3 次核验结果仍一样：提前提醒，这一轮不复查
         self.assertEqual(notices(), 1)
-        await self.pipeline.dispatch_deliveries()
+        await deliver_all(self.pipeline)
         self.assertIn('需要处理</b>：转存请求发出后，多次复查结果都没有变化\n'
                       '<blockquote>暂存目录有 0 项，与转存清单的 1 个文件不一致</blockquote>', sent[-1]['text'])
         self.assertIn(('🔍 核验转存', f'rc:{ctx.task_id}'), sent[-1]['buttons'][0])
@@ -1019,7 +1492,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.cloud.receive_mode['share'] = 'corrupt'
         manual = await self.execute(self.task())
         self.assertEqual(manual.state, TaskState.NEED_MANUAL)
-        self.assertFalse(self.store.saved_share('share', '1'))
+        self.assertFalse(self.store.saved_share('share', '1', 'p115'))
         self.assertFalse(any(x[0] == 'rename' for x in self.cloud.calls))
 
     async def test_restart_with_persisted_organizing_plan_does_not_receive_again(self):
@@ -1078,7 +1551,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.cloud.add_share('share', 'S01E01.mkv')
         folder = self.cloud.add(Cloud.directory(0, 1, '剧集 (2026)'), 1)
         season = self.cloud.add(Cloud.directory(0, folder['id'], 'Season 01'), folder['id'])
-        existing = self.cloud.add({'name': '剧集 - S01E01.mkv', 'is_dir': False, 'size': 9}, season['id'])
+        existing = self.cloud.add({'name': '剧集 - S01E01 - 第 1 集.mkv', 'is_dir': False, 'size': 9}, season['id'])
         manual = await self.execute(self.task())
         self.assertEqual(manual.state, TaskState.NEED_MANUAL)
         fid = int(manual.result['landed'][0]['id'])
@@ -1087,7 +1560,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cloud.items[existing['id']]['size'], 9)
 
     async def conflict_task(self):
-        """库里已有 S01E01（旧模板命名），本次转存同一集：默认策略转人工，记下两份文件。"""
+        """库里已有 S01E01（名称不带版本信息），本次转存同一集：默认策略转人工，记下两份文件。"""
         self.cloud.add_share('share', 'Show.S01E01.2160p.mkv')
         existing, season = self.existing_library_file(size=9)
         ctx = self.task()
@@ -1096,7 +1569,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         conflict = manual.ns('organize')['pending_conflict']
         landed = int(manual.ns('storage')['landed'][0]['id'])
         self.assertEqual((conflict['existing']['id'], conflict['existing']['name'], conflict['incoming']['id']),
-                         (str(existing['id']), '剧集 - S01E01.mkv', str(landed)))
+                         (str(existing['id']), '剧集 - S01E01 - 第 1 集.mkv', str(landed)))
         self.assertNotIn(('delete', [landed]), self.cloud.calls)
         return ctx, existing, season, landed
 
@@ -1256,7 +1729,6 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         """停机取消时，转存后的轮询等待应立即结束，不卡满 180 秒。"""
         from reelay.core.contracts import TransferUncertain
         from reelay.core.io import run_blocking
-        from reelay.providers.storage import _await_landing
 
         started = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -1265,7 +1737,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
             loop.call_soon_threadsafe(started.set)
             raise TransferUncertain('还没落地')
 
-        task = asyncio.create_task(run_blocking(_await_landing, never_ready, 180.0))
+        task = asyncio.create_task(run_blocking(p115._await_landing, never_ready, 180.0))
         await asyncio.wait_for(started.wait(), timeout=2)
         await asyncio.sleep(0.05)  # 已进入 wait_cancel 等待
         t0 = time.monotonic()
@@ -1379,9 +1851,39 @@ class TestCloudDownload(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已在 115 云下载里下载中", self.store.get_task_record(failed.task_id)["error"])
         self.assertNotIn("cloud_del", [c[0] for c in self.cloud.calls])  # 别处还在下的任务不动
 
+    async def test_failure_after_some_links_were_accepted_is_verified_not_resent(self):
+        """两个链接：一个加上了（已在往暂存目录下载），另一个已有旧任务，删旧记录时 115 触发风控。
+        已经有下载发生，不能当作什么都没发出而回到发送前：只读核验，冷却后按下载进度复查。"""
+        other, digest = "Other.S01E178.mkv", "6cb8d06865e9eec6fec50acf81818cde"
+        self.cloud.cloud_mode[digest] = "slow"
+        self.cloud.cloud_tasks[self.HASH] = {"info_hash": self.HASH, "status": 2, "percentDone": 100,
+                                             "name": self.DOULUO, "size": 1412118844, "wp_path_id": "2"}
+        self.cloud.task_del_failure = {"state": False, "errno": 911, "error": "请验证账号"}
+        ctx = self.task(episodes=(177, 178), links=[ed2k(self.DOULUO), ed2k(other, 1000, digest)])
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        deferred = self.store.get_task(ctx.task_id)
+        self.assertEqual(deferred.state, TaskState.QUEUED)  # 冷却结束后只读核验
+        self.assertEqual(deferred.ns("storage")["phase"], "receiving")
+        self.assertIn("改为只读核验，不重发", "\n".join(deferred.trail))
+        self.assertEqual(len(self.cloud_calls("cloud_add")), 2)  # 第一次添加的两个链接，没有再加
+
+    async def test_expired_login_when_adding_links_pauses_storage(self):
+        """添加云下载时 cookie 已失效：一个都没加上，回到发送前，Worker 暂停存储、不消耗重试次数。"""
+        original = self.cloud.clouddownload_task_add_urls
+        self.cloud.clouddownload_task_add_urls = lambda payload: {"state": False, "errno": 99, "error": "请重新登录"}
+        ctx = self.task()
+        worker = Worker(self.pipeline, self.store)
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        paused = self.store.get_task(ctx.task_id)
+        retries = self.store._conn.execute("SELECT retries FROM tasks WHERE task_id=?", (ctx.task_id,)).fetchone()[0]
+        self.assertEqual((paused.state, paused.ns("storage")["phase"], retries), (TaskState.QUEUED, "ready", 0))
+        self.assertTrue(worker.storage_paused)
+        self.cloud.clouddownload_task_add_urls = original
+        self.assertEqual((await self.execute(paused)).state, TaskState.DONE)
+
     async def test_slow_download_waits_with_progress_then_lands_on_recheck(self):
         self.cloud.cloud_mode[self.HASH] = "slow"
-        with patch("reelay.providers.storage.CLOUD_WAIT", 0):
+        with patch.object(p115, 'CLOUD_WAIT', 0):
             manual = await self.execute(self.task())
         self.assertEqual(manual.state, TaskState.NEED_MANUAL)
         error = self.store.get_task_record(manual.task_id)["error"]
@@ -1395,7 +1897,7 @@ class TestCloudDownload(unittest.IsolatedAsyncioTestCase):
     async def waiting_task(self, links=None, *, title='示例剧集'):
         links = links or [ed2k('Example.S01E18.2160p.mkv')]
         self.cloud.cloud_mode.update({f['hash']: 'slow' for f in links})
-        with patch('reelay.providers.storage.CLOUD_WAIT', 0):
+        with patch.object(p115, 'CLOUD_WAIT', 0):
             return await self.execute(self.task(title=title, episodes=(18,), links=links))
 
     async def test_completed_download_waits_for_files_without_saying_still_downloading(self):
@@ -1536,9 +2038,29 @@ class TestCloudDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.cloud_calls('cloud_add')), 5)
         self.assertEqual(self.cloud_calls('cloud_del'), [])
 
+    async def test_cloud_task_list_failure_is_not_read_as_missing_tasks(self):
+        """查云下载任务时 cookie 失效：不能当成「云下载里没有这次的任务」（那样会重新发送），而是报登录失效让 Worker 暂停。"""
+        self.cloud.cloud_mode[self.HASH] = "slow"
+        with patch.object(p115, 'CLOUD_WAIT', 0):
+            manual = await self.execute(self.task())
+        self.cloud.task_list_failure = {"state": False, "errno": 99, "error": "请重新登录"}
+        await self.service.reconcile_transfer(manual.task_id)
+        worker = Worker(self.pipeline, self.store)
+        await worker._handle(manual.task_id, TaskState.QUEUED)
+        checked = self.store.get_task(manual.task_id)
+        error = self.store.get_task_record(checked.task_id)["error"]
+        self.assertTrue(self.storage.is_auth_failure(error), error)
+        self.assertNotIn("没有这次的任务", error)
+        self.assertTrue(worker.storage_paused)  # 暂停存储，重新登录后继续核验
+        self.assertEqual((checked.state, checked.ns("storage")["phase"]), (TaskState.QUEUED, "receiving"))  # 只核验
+        self.cloud.task_list_failure = None
+        self.cloud.cloud_finish(self.HASH)
+        self.assertEqual((await self.execute(checked)).state, TaskState.DONE)
+        self.assertEqual(len(self.cloud_calls("cloud_add")), 1)
+
     async def test_failed_download_fails_the_task_without_retry(self):
         self.cloud.cloud_mode[self.HASH] = "fail"
-        with patch("reelay.providers.storage.CLOUD_WAIT", 0):
+        with patch.object(p115, 'CLOUD_WAIT', 0):
             failed = await self.execute(self.task())
         self.assertEqual(failed.state, TaskState.FAILED)
         self.assertIn("无法转存：115 云下载失败", self.store.get_task_record(failed.task_id)["error"])
@@ -1546,7 +2068,7 @@ class TestCloudDownload(unittest.IsolatedAsyncioTestCase):
 
     async def test_abandoning_a_slow_download_removes_the_cloud_task(self):
         self.cloud.cloud_mode[self.HASH] = "slow"
-        with patch("reelay.providers.storage.CLOUD_WAIT", 0):
+        with patch.object(p115, 'CLOUD_WAIT', 0):
             manual = await self.execute(self.task())
         stage = manual.ns("storage")["manifest"]["staging_cid"]
         await self.service.abandon_transfer(manual.task_id)
@@ -1702,7 +2224,7 @@ class TestListDir(unittest.TestCase):
 
     def test_pages_are_read_in_order_without_counting_a_file_twice(self):
         made = self.files(5)
-        with patch('reelay.providers.storage.DIR_PAGE_SIZE', 2):
+        with patch.object(drive, 'DIR_PAGE_SIZE', 2):
             self.assertEqual([x['id'] for x in list_dir(self.cloud, 1)], [x['id'] for x in made])
             self.assertEqual(self.listings, [(1, 0), (1, 2), (1, 4)])
             self.listings.clear()
@@ -1710,17 +2232,18 @@ class TestListDir(unittest.TestCase):
             self.assertEqual(len(list_dir(self.cloud, 1)), 6)
             self.assertEqual(self.listings, [(1, 0), (1, 2), (1, 4)])
 
-    def test_page_past_the_end_is_not_read_as_more_files(self):
-        """列表期间文件变少，下一页超过末尾时 115 退回第一页：停止，不把第一页再算一遍。"""
-        first, second = self.files(2)
+    def test_directory_changing_while_paging_raises_instead_of_returning_part_of_it(self):
+        """列表期间文件变少，下一页超过末尾时 115 退回第一页：不把第一页再算一遍，也不悄悄返回半份列表
+        （放弃转存据列表判断暂存目录还在不在，半份列表会让它以为已经删掉了）。"""
+        _, second = self.files(2)
 
         def file_moved_away(cid, offset):
             if offset == 1:
                 self.cloud.items.pop(second['id'])
 
         self.cloud.before_listing = file_moved_away
-        with patch('reelay.providers.storage.DIR_PAGE_SIZE', 1):
-            self.assertEqual([x['id'] for x in list_dir(self.cloud, 1)], [first['id']])
+        with patch.object(drive, 'DIR_PAGE_SIZE', 1), self.assertRaises(ListingIncomplete):
+            list_dir(self.cloud, 1)
 
     def test_timeouts_are_retried_a_few_times_and_other_errors_not_at_all(self):
         client = Mock()
@@ -1732,6 +2255,12 @@ class TestListDir(unittest.TestCase):
         client.fs_files.side_effect = [TimeoutError('read timed out'),
                                        {'state': True, 'cid': '1', 'count': 0, 'offset': 0, 'data': []}]
         self.assertEqual(list_dir(client, 1), [])
+        # urllib3 把读超时包在 MaxRetryError 里：同样按超时重试
+        client.fs_files.reset_mock()
+        client.fs_files.side_effect = [MaxRetryError(None, '/files', ReadTimeoutError(None, '/files', 'read timed out')),
+                                       {'state': True, 'cid': '1', 'count': 0, 'offset': 0, 'data': []}]
+        self.assertEqual(list_dir(client, 1), [])
+        self.assertEqual(client.fs_files.call_count, 2)
         for error in (StorageBusy('115 触发风控，冷却中', time.time() + 60),
                       OSError(5, {'state': False, 'error': '请重新登录'})):
             client.fs_files.reset_mock()
@@ -1740,9 +2269,34 @@ class TestListDir(unittest.TestCase):
                 list_dir(client, 1)
             self.assertEqual(client.fs_files.call_count, 1)
 
+    def test_listing_that_cannot_be_confirmed_complete_raises(self):
+        client = Mock()
+        pages = {
+            '没有回报总数': [{'state': True, 'cid': '1', 'offset': 0, 'data': [{'fid': '5', 'cid': '1', 'n': 'a.mkv'}]}],
+            '没到总数就给了空页': [{'state': True, 'cid': '1', 'offset': 0, 'count': 3,
+                             'data': [{'fid': '5', 'cid': '1', 'n': 'a.mkv'}]},
+                            {'state': True, 'cid': '1', 'offset': 1, 'count': 3, 'data': []}],
+            # 翻页期间一删一增，总数不变：第一页的文件挪到了第二页（被列两次），另一个文件一次也没列到
+            '翻页期间一删一增': [{'state': True, 'cid': '1', 'offset': 0, 'count': 2,
+                          'data': [{'fid': '5', 'cid': '1', 'n': 'a.mkv'}]},
+                         {'state': True, 'cid': '1', 'offset': 1, 'count': 2,
+                          'data': [{'fid': '5', 'cid': '1', 'n': 'a.mkv'}]}],
+        }
+        for label, answers in pages.items():
+            with self.subTest(label):
+                client.fs_files.side_effect = answers
+                with self.assertRaises(ListingIncomplete):
+                    list_dir(client, 1)
+
+    def test_making_a_directory_under_a_missing_parent_is_file_not_found(self):
+        """整理在目录被移走时靠 FileNotFoundError 重新找或建目录（library() 的契约），建目录也要遵守。"""
+        storage = P115Storage(auth=CloudCredentials(self.cloud, None))
+        with self.assertRaises(FileNotFoundError):
+            storage.library().mkdir(424242, 'Season 01')
+        self.assertEqual(storage.library().mkdir(1, 'Season 01'), max(self.cloud.items))
+
     def test_discarding_a_staging_folder_that_is_already_gone_is_a_no_op(self):
-        storage = P115Storage()
-        storage._auth = CloudCredentials(self.cloud, None)
+        storage = P115Storage(auth=CloudCredentials(self.cloud, None))
         self.cloud.items.pop(2)
         storage._discard_sync(2)
         self.assertEqual(self.cloud.calls, [])
@@ -1763,7 +2317,7 @@ class TestDirectoryReads(unittest.TestCase):
     def test_open_list_response(self):
         client=Mock()
         client.fs_files_open.return_value={'state':True,'count':1,'path':[{'file_id':'9876543210987654301','file_name':'电影'}],'data':[{'file_id':'9876543210987654301','file_name':'电影','file_category':'0','parent_id':'0'}]}
-        result=browse_dirs(SimpleNamespace(has_oauth=True,open_client=lambda:client),'9876543210987654301')
+        result=browse_dirs(SimpleNamespace(has_oauth=True,open_client=lambda:client,cookie_client=lambda:None),'9876543210987654301')
         self.assertEqual(result['items'][0]['id'],'9876543210987654301')
         self.assertEqual(result['path'][-1]['name'],'电影')
         self.assertEqual(result['via'],'oauth')
@@ -1774,7 +2328,7 @@ class TestDirectoryReads(unittest.TestCase):
         client.fs_files_open.return_value={'state':True,'count':3,'path':[{'cid':'0','name':'根目录'},{'cid':'42','name':'电影'}],'data':[
             {'fid':'101','fn':'国产电影','fc':'0','pid':'42'},{'fid':'102','fn':'欧美电影','fc':'0','pid':'42'},
             {'fid':'103','fn':'a.mkv','fc':'1','pid':'42'}]}
-        result=browse_dirs(SimpleNamespace(has_oauth=True,open_client=lambda:client),'42')
+        result=browse_dirs(SimpleNamespace(has_oauth=True,open_client=lambda:client,cookie_client=lambda:None),'42')
         self.assertEqual([(i['id'],i['name'],i['pid']) for i in result['items']],[('101','国产电影','42'),('102','欧美电影','42')])
         self.assertEqual(result['path'],[{'id':'0','name':'根目录'},{'id':'42','name':'电影'}])
 
@@ -1789,6 +2343,42 @@ class TestDirectoryReads(unittest.TestCase):
         with self.assertRaises(StorageBrowseError) as caught:
             browse_dirs(credentials,'12')
         self.assertEqual(caught.exception.code,'directory_missing')
+
+    WEB_LISTING = {'state': True, 'cid': '42', 'count': 1, 'path': [{'cid': '0', 'name': '根目录'}, {'cid': '42', 'name': '电影'}],
+                   'data': [{'cid': '101', 'pid': '42', 'n': '国产电影'}]}
+
+    def test_oauth_that_cannot_be_used_falls_back_to_a_working_cookie(self):
+        failures = {
+            'access_token 失效（state 0）': lambda: Mock(fs_files_open=Mock(return_value={
+                'state': 0, 'code': 40140125, 'message': 'access_token 无效（已过期或者已解除授权）'})),
+            'HTTP 401': lambda: Mock(fs_files_open=Mock(side_effect=HTTPError(
+                'https://proapi.115.com/open/ufile/files', 401, 'Unauthorized', {}, None))),
+            '刷新令牌失败': Mock(side_effect=sdk_error({'state': 0, 'code': 40140119, 'message': 'refresh_token 已过期'})),
+        }
+        for label, open_client in failures.items():
+            with self.subTest(label):
+                cookie = Mock(fs_files=Mock(return_value=dict(self.WEB_LISTING)))
+                result = browse_dirs(SimpleNamespace(has_oauth=True, open_client=open_client,
+                                                     cookie_client=lambda cookie=cookie: cookie), '42')
+                self.assertEqual((result['via'], [i['id'] for i in result['items']]), ('cookie', ['101']))
+        expired = Mock(fs_files=Mock(return_value={'state': False, 'errno': 99, 'error': '请重新登录'}))
+        with self.assertRaises(StorageBrowseError) as caught:
+            browse_dirs(SimpleNamespace(has_oauth=True, open_client=failures['HTTP 401'],
+                                        cookie_client=lambda: expired), '42')
+        self.assertEqual(caught.exception.code, 'credentials_expired')
+
+    def test_missing_directory_is_detected_without_a_path_and_count_may_be_absent(self):
+        def credentials(client):
+            return SimpleNamespace(has_oauth=True, open_client=lambda: client, cookie_client=lambda: None)
+
+        client = Mock(fs_files_open=Mock(return_value={'state': 1, 'data': [], 'path': []}))
+        with self.assertRaises(StorageBrowseError) as caught:
+            browse_dirs(credentials(client), '12')
+        self.assertEqual(caught.exception.code, 'directory_missing')
+        client.fs_files_open.return_value = {'state': 1, 'count': None, 'path': [{'cid': '12', 'name': '剧集'}],
+                                             'data': [{'fid': '7', 'fn': 'S1', 'fc': '0', 'pid': '12'}]}
+        result = browse_dirs(credentials(client), '12', 0, 1)
+        self.assertEqual((result['next_offset'], result['total_entries']), (1, 1))  # 没回报总数：这一页满了就再翻
 
     def test_invalid_templates_rejected(self):
         for template in [

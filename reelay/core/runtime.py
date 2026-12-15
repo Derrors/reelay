@@ -8,7 +8,8 @@ Pipeline 用 ContextVar 注入当前任务的配置和内核服务，协程和 t
 
 - ``notify(text)``：给所有通知渠道发一条系统通知（经 Outbox 持久化投递）；
 - ``state(name)``：按扩展名称隔离的持久化 KV；
-- ``storage(name)``：存储 Provider（如读取分享、整理用的网盘接口，见 contracts.StorageProvider）；
+- ``storage(name)`` / ``storage_for(ctx)``：存储 Provider（如读取分享、整理用的网盘接口，见 contracts.StorageProvider）；
+- ``health_status()`` / ``heartbeat(component, ...)``：读组件状态、回报自己的状态（如存储凭证）；
 - ``query(capability, ...)``：调用其他扩展声明的能力（``provides``），没有扩展提供或已关闭时返回 None；
 - 只读数据：``subscriptions()``、``ignored_works()``、``stored_series()``、``task(task_id)``、
   ``task_record(task_id)``、``title_media_types()``、``titles_since(since)``、``recent_feedback(...)``；
@@ -68,6 +69,18 @@ class Services:
             raise KeyError(f"未找到 provider storage/{name}")
         return self._registry.get_provider("storage", name)
 
+    def storage_for(self, ctx):
+        """这个任务使用的存储 Provider（见 ``storage_name``）；没有注册时抛 KeyError。"""
+        return self.storage(storage_name(ctx))
+
+    def health_status(self) -> dict[str, Any]:
+        """各组件最近的心跳与调用结果（只读），如存储 Provider 的路由回报凭证状态时使用。"""
+        return self.store.health_status()
+
+    def heartbeat(self, component: str, **payload: Any) -> None:
+        """写入组件心跳（管理台检片台的「运行状态与连接」读取）；内容不变时最多 10 秒写一次库。"""
+        self.store.heartbeat(component, **payload)
+
     def query(self, capability: str, *args: Any, **kwargs: Any) -> Any:
         """调用某个已启用的扩展声明的能力（``provides = {能力名: 方法名}``）；没有扩展提供时返回 None。"""
         method = self._registry.capability(capability, get_config()) if self._registry is not None else None
@@ -102,7 +115,7 @@ class Services:
         return self.store.get_task_record(task_id)
 
     def title_media_types(self) -> dict[str, str]:
-        return self.store.title_media_types()
+        return dict(self.store.title_media_types())  # 缓存结果共享，给扩展一份副本
 
     def titles_since(self, since: float) -> list[dict[str, Any]]:
         return self.store.titles_since(since)
@@ -133,13 +146,27 @@ def services() -> Services:
 
 
 def observe(component: str, status: str, error: str = "") -> None:
-    """记录一次真实调用的结果（如 LLM、TMDB），管理台「总览 → 运行状态」显示最近一次结果。
+    """记录一次真实调用的结果（如 LLM、TMDB），管理台「运行状态与连接」显示最近一次结果。
 
     这类观察只在实际调用时产生，不会因为一段时间没有调用而过期；不在管线作用域内时忽略。
     """
     current = _SERVICES.get()
     if current is not None:
         current.store.heartbeat(component, status=status, error=error, event_driven=True)
+
+
+def storage_name(ctx, cfg: dict[str, Any] | None = None) -> str:
+    """任务使用的存储 Provider 名：已绑定的（转存检查点里记下的）优先，其次来源规则，最后默认存储。
+
+    cfg 省略时用当前作用域的配置。内核、Worker 与扩展都按这一条规则取，不各自写默认值。
+    """
+    bound = (ctx.meta.get("storage") or {}).get("provider") if ctx is not None else None
+    if bound:
+        return str(bound)
+    rule = ctx.source_rule.get("storage") if ctx is not None else None
+    if rule:
+        return str(rule)
+    return str(((get_config() if cfg is None else cfg).get("defaults") or {}).get("storage") or "")
 
 
 def set_process_config(cfg: dict[str, Any]) -> None:

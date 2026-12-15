@@ -43,17 +43,18 @@ docker compose up -d web
 
 These commands start only the **web management console**; Telegram monitoring has not started yet. Run all subsequent `docker compose` commands from this directory.
 
-The latest stable image is used by default. To pin a version, set `REELAY_VERSION=<版本号>` in a `.env` file in the same directory, replacing `<版本号>` with a version from [Releases](https://github.com/Derrors/reelay/releases). Keep only deployment parameters in `.env`; enter accounts and secrets in the console later.
+The latest stable image is used by default. To pin a version, set `REELAY_VERSION=<version>` in a `.env` file in the same directory, replacing `<version>` with a version from [Releases](https://github.com/Derrors/reelay/releases). Keep only deployment parameters in `.env`; enter accounts and secrets in the console later.
 
 **Success check**: `docker compose ps` shows `web` running, and its health status becomes `healthy` shortly afterward.
 
 ### NAS Compose panels
 
-On graphical Docker Compose panels such as **fnOS, Synology Container Manager, UGREEN, ZSpace, 1Panel, or Portainer**, you can create a new stack and paste this minimal configuration directly. It exposes port `28080` to your LAN and uses a named volume to avoid host-directory permission issues:
+On graphical Docker Compose panels such as **fnOS, Synology Container Manager, UGREEN, ZSpace, 1Panel, or Portainer**, you can create a new stack and paste the configuration below. It matches the repository's `compose.yaml` (the health check is built into the image, so nothing extra is needed) except for three panel-specific changes: the image version is written directly in `image` (panel stacks usually have no `.env`, so `REELAY_VERSION` does not apply here); port `28080` is exposed to your LAN; and the external-extensions mount is removed. Data lives in a named volume to avoid host-directory permission issues.
 
 ```yaml
 services:
   worker:
+    # To pin a version, replace both "latest" tags with the same version (e.g. 1.6.1, see GitHub Releases)
     image: ghcr.io/derrors/reelay:latest
     init: true
     restart: unless-stopped
@@ -72,6 +73,7 @@ services:
     volumes:
       - reelay-data:/app/data
     ports:
+      # Exposed to the LAN; use "127.0.0.1:28080:28080" for local-only access
       - "28080:28080"
     stop_grace_period: 120s
 
@@ -79,10 +81,16 @@ volumes:
   reelay-data:
 ```
 
+::: warning The port is open to your LAN
+Until a login password is set, the console only allows the first-time password setup, and any device on your LAN that can reach port `28080` could set it first. Set the password **immediately** after starting the stack. Do not map or forward port `28080` to the internet, and if your LAN is not fully trusted, restrict which devices can reach it with the NAS firewall. For remote access, put the console behind a reverse proxy with HTTPS; see [Deployment and operations: Access and security](deployment.md#access-and-security).
+:::
+
+Both containers are healthy even before Telegram is configured or logged in: the main process keeps running and waits, and picks things up automatically once you finish, so there is no need to recreate containers; check setup progress in the top bar's “Runtime status and connections” (「运行状态与连接」). To upgrade, pull the image again and redeploy the stack in your panel; if you pinned a version, change the version in `image` first.
+
 1. Start the stack, then immediately open `http://<your-NAS-LAN-IP>:28080` in a browser, set the console password, and configure your proxy (if needed), Telegram, AI / TMDB, and 115 QR login under Settings.
 2. You do not need SSH to log in with your personal Telegram account: open the built-in **web terminal** of the running `worker` container in your NAS panel and run `python -m reelay.login`. Follow the prompts for your phone number and verification code. Once logged in, the running `worker` picks up the session automatically without a restart.
 
-If you prefer storing data in a host folder such as `./data` for direct backups, or need alternative image pulls when GHCR is unreachable, see [Deployment and operations: Storing data in a host directory](deployment.md#storing-data-in-a-host-directory).
+If you prefer storing data in a host folder such as `./data` for direct backups, see [Deployment and operations: Storing data in a host directory](deployment.md#storing-data-in-a-host-directory). If pulling from GHCR is slow or unreachable, see [Deployment and operations: How it runs](deployment.md#how-it-runs) for alternative image addresses.
 
 ### Run locally
 
@@ -192,7 +200,7 @@ python -m reelay.main
 
 The main background process must keep running; opening the console alone is not enough.
 
-**Success check**: “Runtime status” (「运行状态」) on the overview shows the Worker online, Telegram connected, and 115 credentials ready. The Worker may show `unhealthy` before configuration or login is complete. Do not repeatedly recreate containers based on that status alone; finish the account setup first.
+**Success check**: “Runtime status and connections” (「运行状态与连接」, opened from the status button on the right of the top bar; on phones, “链路连接状态” (Connection status) shown on the screening desk once its queue is empty) shows the Worker online, Telegram connected, and 115 credentials ready. Container health only reflects whether the processes are running normally, not whether your accounts are set up: containers are `healthy` before configuration or login too.
 
 ## 5. Set save directories
 
@@ -258,7 +266,7 @@ Save the source settings once the result looks right.
 
 Wait for a new message from this source containing content you are entitled to save:
 
-1. A record appears under “Tasks” (「任务」). If it requires manual confirmation, it appears under “Pending approval” (「待审批」).
+1. A record appears under “Tasks” (「任务」). If it requires manual confirmation, it appears on the “Screening desk” (「检片台」; also listed under “More → Batch approval” (「更多 → 批量待审批」)).
 2. Open the card and check the title, season and episodes, edition, and actual destination path. Correct identification mistakes first.
 3. Click transfer (「转存」). The task is queued, then transferred, verified, and organized.
 4. Confirm that the task finally shows “Added to library” (「已入库」), and inspect the folders, filenames, and file count in 115.
@@ -273,7 +281,7 @@ If a transfer gets stuck, follow the [FAQ](faq.md). Do not repeatedly create the
 - **Automatically collect new episodes you follow**: select “Rules + subscription approval” (「规则 + 订阅放行」) and add titles and seasons under “Series subscriptions” (「追剧订阅」).
 - **Receive only subscribed content**: use v1.5.0 or later, enable “Subscriptions only” (「仅处理订阅」), and make sure TMDB is available. See the [user guide](user-guide.md#subscriptions-only) for the boundaries.
 - **Reduce identification mistakes**: adjust source rules, test both valid resources and messages that should be ignored, then save.
-- **Organize automatically**: preview directories and naming templates on the plugins page. Understand conflict policies before enabling automatic version upgrades.
+- **Organize automatically**: preview directories and naming templates on the “More → Extensions” (「更多 → 扩展插件」) page. Understand conflict policies before enabling automatic version upgrades.
 - **Run long term**: back up data before upgrading. See [Deployment and operations](deployment.md).
 
 ## Recommended source

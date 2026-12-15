@@ -15,9 +15,9 @@ import re
 import threading
 from typing import Any, Awaitable, Callable
 
-from ..core.contracts import PipelineContext, RawMessage, TransferUncertain
+from ..core.contracts import PipelineContext, RawMessage
 from ..core.media import resolution_name
-from .storage import ShareStorage, _file_record, _landing_progress, _verified_files, describe_ed2k, describe_share
+from .storage.selection import ShareStorage, describe_ed2k, describe_share, file_record
 
 EmitFn = Callable[[RawMessage], Awaitable[None]]
 
@@ -193,7 +193,7 @@ class DryRunStorage(ShareStorage):
         return {"to_cid": parent, "staging_cid": stage or self.drive.mkdir(parent, name), **selection}
 
     def _landed(self, manifest: dict) -> list[dict]:
-        return [_file_record(x) for x in self.drive.iterdir(manifest["staging_cid"])]
+        return [file_record(x) for x in self.drive.iterdir(manifest["staging_cid"])]
 
     async def save(self, ctx: PipelineContext) -> dict[str, Any]:
         manifest = ctx.ns("storage")["manifest"]
@@ -204,14 +204,11 @@ class DryRunStorage(ShareStorage):
 
     async def reconcile(self, ctx: PipelineContext) -> dict[str, Any]:
         manifest = ctx.ns("storage")["manifest"]
-        return self._receipt(manifest, _verified_files(manifest["files"], self._landed(manifest)))
+        return self._full_receipt(manifest, self._landed(manifest))
 
     async def reconcile_partial(self, ctx: PipelineContext) -> dict[str, Any]:
         manifest = ctx.ns("storage")["manifest"]
-        progress = _landing_progress(manifest["files"], self._landed(manifest))
-        if not progress:
-            raise TransferUncertain("暂存目录里的文件与转存清单对不上，不能按已到的文件继续")
-        return {**self._receipt(manifest, progress["landed"]), "missing": progress["missing"]}
+        return self._partial_receipt(manifest, self._landed(manifest))
 
     async def abandon(self, ctx: PipelineContext) -> None:
         self.drive.delete([int(ctx.ns("storage")["manifest"]["staging_cid"])])

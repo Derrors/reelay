@@ -5,9 +5,10 @@ import time
 
 from .. import messages
 from ..contracts import PipelineContext, RawMessage, TaskState
+from .hooks import _DeliveryMixin
 
 
-class _ScheduleMixin:
+class _ScheduleMixin(_DeliveryMixin):
     """审批超时提醒/忽略与每日巡检/清理。"""
 
     # ------------------------------------------------------------------ #
@@ -33,7 +34,8 @@ class _ScheduleMixin:
             if not ctx or ctx.state != TaskState.PENDING_APPROVAL:
                 continue
             if action == "skip":
-                if not self.store.set_state(ctx.task_id, TaskState.SKIPPED, expected=TaskState.PENDING_APPROVAL):
+                if not self.store.set_state(ctx.task_id, TaskState.SKIPPED, expected=TaskState.PENDING_APPROVAL,
+                                            version=ctx.version):  # 读出后刚被修正或处理过的不跳过
                     continue
                 handled += 1
                 continue
@@ -118,4 +120,8 @@ class _ScheduleMixin:
         if retention:
             self.store.prune_tasks(now - retention * 86400)
         self.store.prune_orphans()
+        self.store.prune_config_snapshots(self.revision, now - 86400)
+        # 消息级去重只需覆盖补拉窗口；留出余量，且任务还在的记录不删
+        window = max(30.0, float(self.cfg["telegram"]["backfill_max_days"]) + 7)
+        self.store.prune_message_keys(now - window * 86400)
         return True

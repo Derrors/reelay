@@ -27,7 +27,7 @@ const fetchSuggestions = (): Promise<State> => Promise.all([
   usage,
 }));
 
-/** 总览的 AI 建议：可以改为 AI 处理的来源、值得订阅的剧，以及近 30 天的 AI 调用概况。建议都要你点了才生效。 */
+/** 检片台的 AI 建议：可以改为 AI 处理的来源、值得订阅的剧，以及近 30 天的 AI 调用概况。建议都要你点了才生效。 */
 export function AiSuggestions({ className }: { className?: string }) {
   const { data: state, reload } = useAsync(fetchSuggestions, []);
   const [busy, setBusy] = useState(false);

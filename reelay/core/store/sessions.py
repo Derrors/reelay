@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import time
 
-from .base import _locked
+from .base import Database, _locked
 
 
-class SessionRepository:
+class SessionRepository(Database):
     """管理台登录会话。"""
 
     def web_session_add(self, token_hash: str, expires_at: float) -> None:

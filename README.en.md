@@ -109,7 +109,7 @@ Read the guides in [English](https://derrors.github.io/reelay/en/) or [简体中
 
 | Goal | Guide |
 | --- | --- |
-| Deploy on a NAS Compose panel (fnOS / Synology / UGREEN) | [NAS Compose panels](https://derrors.github.io/reelay/en/quickstart.html#nas-compose-panels) · [Quick start](https://derrors.github.io/reelay/en/quickstart.html) |
+| Deploy on a NAS Compose panel (fnOS / Synology / UGREEN / ZSpace) | [NAS Compose panels](https://derrors.github.io/reelay/en/quickstart.html#nas-compose-panels) · [Quick start](https://derrors.github.io/reelay/en/quickstart.html) |
 | Configure sources, approvals, subscriptions and organizing | [User guide](https://derrors.github.io/reelay/en/user-guide.html) |
 | Pair with CloudDrive2 / STRM tools and Emby / Jellyfin | [Connecting Emby / Jellyfin](https://derrors.github.io/reelay/en/deployment.html#connecting-emby--jellyfin) |
 | Troubleshoot access, messages or transfers | [FAQ](https://derrors.github.io/reelay/en/faq.html) |

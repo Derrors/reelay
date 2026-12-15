@@ -1,4 +1,4 @@
-"""运行概况：健康检查、检查更新、总览、实时推送、运行日志与通知投递。"""
+"""运行概况：健康检查、检查更新、检片台概况、实时推送、运行日志与通知投递。"""
 from __future__ import annotations
 
 from pathlib import Path

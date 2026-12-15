@@ -5,7 +5,7 @@ import asyncio
 import logging
 import time
 
-from .. import works
+from .. import runtime, works
 from ..contracts import (
     AlreadyStored,
     NeedsManual,
@@ -17,31 +17,26 @@ from ..contracts import (
     TransferUncertain,
 )
 from ..media import pairs_label, summarize_pairs
+from .hooks import _DeliveryMixin
 
 log = logging.getLogger("reelay.pipeline")
 
 
-class _TransferMixin:
+class _TransferMixin(_DeliveryMixin):
     """转存检查点、只读核验、去重占位与串行整理。"""
 
     def _resolve_directory(self, ctx: PipelineContext, storage=None, provider_name: str | None = None) -> None:
         alias = ctx.save_dir_alias or ctx.source_rule.get("save_to") or self.cfg["defaults"]["save_to"]
         if alias not in self.save_dirs:
             raise ValueError(f"目标目录别名不存在：{alias}")
-        cid = str(self.save_dirs[alias])
-        if not cid or cid != cid.strip() or any(ord(ch) < 32 for ch in cid) or ":" in cid:
-            raise ValueError(f"目标目录 CID 无效：{alias}")
-        provider = (provider_name or ctx.ns("storage").get("provider")
-                    or ctx.source_rule.get("storage", self.cfg["defaults"]["storage"]))
+        cid = str(self.save_dirs[alias])  # 配置校验已保证非空、不含冒号与控制字符
         if storage is None:
-            storage = self.reg.providers.get("storage", {}).get(provider)
+            storage = self.reg.providers.get("storage", {}).get(provider_name or runtime.storage_name(ctx, self.task_config(ctx)))
         if storage is not None and hasattr(storage, "validate_dir_id"):
             try:
                 cid = storage.validate_dir_id(cid)
             except ValueError as exc:
                 raise ValueError(f"目标目录 CID 无效：{alias}") from exc
-        elif provider == "p115" and not cid.isdecimal():
-            raise ValueError(f"目标目录 CID 无效：{alias}")
         ctx.save_dir_alias, ctx.save_dir_cid = alias, cid
 
     async def execute_save(self, ctx: PipelineContext) -> None:
@@ -61,7 +56,7 @@ class _TransferMixin:
             await self._organize(ctx)
             return
 
-        provider_name = ns.get("provider") or ctx.source_rule.get("storage", self.cfg["defaults"]["storage"])
+        provider_name = runtime.storage_name(ctx, self.task_config(ctx))
         storage = self.reg.get_provider("storage", provider_name)
         ns["provider"] = provider_name
         if ns.get("abandon") and ns.get("phase") == "receiving":
@@ -147,6 +142,9 @@ class _TransferMixin:
             return False
         finally:
             ns.pop("stored_episodes", None)
+        # 清单会改写识别出的季与集；记下消息原本的写法，丢掉清单重新准备时据此还原（见 _drop_transfer_plan）
+        p = ctx.parsed
+        ns["message_hints"] = {"season": p.season, "episodes": list(p.episodes), "media_type": p.media_type}
         self._adopt_manifest(ctx, manifest)
         ns["manifest"] = manifest
         ns["phase"] = "ready"
@@ -185,7 +183,10 @@ class _TransferMixin:
                 try:
                     with self.scope(ctx):
                         receipt = await storage.save(ctx)
-                except (TransferRejected, StorageBusy):
+                except StorageBusy:
+                    ns["phase"] = "ready"  # 只有 save() 自己抛 StorageBusy 才表示转存请求没有发出，回到发送前
+                    raise
+                except TransferRejected:
                     raise
                 except Exception as error:
                     ctx.log(f"转存请求没有确认结果（{type(error).__name__}），改为只读核验，不重发")
@@ -205,13 +206,17 @@ class _TransferMixin:
             if receipt.get("storage_verified") is not True or not receipt.get("landed"):
                 raise TransferUncertain("转存回执未确认全部文件落地")
         except StorageBusy:
-            if sending:
-                ns["phase"] = "ready"  # save() 抛 StorageBusy 表示转存请求没有发出，回到发送前
+            # 转存已经发出（或是恢复后的核验），只是核验被挡下：保持 receiving，到点只核验，绝不重发
             raise
         except TransferRejected as rejected:
             await self._transfer_rejected(ctx, storage, rejected)
             return None
         except Exception as exc:
+            if getattr(storage, "is_auth_failure", None) and storage.is_auth_failure(str(exc)):
+                # 凭证失效（如 cookie 过期）读不了网盘，与转存结果无关：保持检查点，Worker 暂停存储，
+                # 重新登录后从这里继续只读核验，不消耗重试次数
+                await self._fail(ctx, f"转存核验暂停：{exc}", retry_from=TaskState.QUEUED)
+                return None
             ctx.state = TaskState.NEED_MANUAL
             # 只到了一部分（到的都对得上）：记下进度，管理台可选「按已到的文件继续」
             partial = getattr(exc, "partial", None)
@@ -403,26 +408,54 @@ class _TransferMixin:
         return False
 
     async def _transfer_rejected(self, ctx: PipelineContext, storage, exc: TransferRejected) -> None:
-        """网盘明确拒绝且暂存目录为空：没有发生转存。分享已不可用时清掉暂存目录、不再重试；
-        其他原因（如请求过于频繁）回到发送前，退避后重新发送。"""
+        """网盘明确拒绝且暂存目录为空：没有发生转存。分享已不可用时清掉暂存目录、不再重试；暂存目录已不在了
+        （``exc.restage``）时丢掉清单，下次从准备开始；其他原因（如请求过于频繁）回到发送前，退避后重新发送。"""
         ns = ctx.ns("storage")
-        label = getattr(storage, "display_name", None) or ("115" if storage.name == "p115" else storage.name)
+        label = getattr(storage, "display_name", None) or storage.name
         has_share = bool(ctx.parsed.share_code or ctx.parsed.links)
-        if not exc.permanent:
-            ns["phase"] = "ready"
-            await self._fail(ctx, f"{label} 拒绝转存：{exc}，稍后重试" if has_share else f"{exc}，稍后重试",
-                             retry_from=TaskState.QUEUED)
+        # 上一轮「结果待核验」的复查记录与部分到达的进度说的是上一次发送，不论接下来怎么处理都作废
+        for key in ("auto_recheck", "partial", "accept_partial"):
+            ns.pop(key, None)
+        if exc.permanent:
+            if hasattr(storage, "discard"):
+                try:
+                    with self.scope(ctx):
+                        await storage.discard(ctx)
+                except Exception as error:  # noqa: BLE001 - 空暂存目录残留不影响结果
+                    log.warning("清理未使用的暂存目录失败：%s", error)
+            self._drop_transfer_plan(ctx)
+            await self._fail(ctx, f"分享不可用，无法转存：{exc}" if has_share else f"无法转存：{exc}",
+                             retry_from=TaskState.QUEUED, auto_retry=False)
             return
-        if hasattr(storage, "discard"):
-            try:
-                with self.scope(ctx):
-                    await storage.discard(ctx)
-            except Exception as error:  # noqa: BLE001 - 空暂存目录残留不影响结果
-                log.warning("清理未使用的暂存目录失败：%s", error)
+        if exc.restage:
+            # 清单指着的暂存目录已经不在了（转存没有发出）：丢掉清单，下次重试从准备开始，重新列分享、
+            # 建暂存目录，新清单先落库再发送。占位随失败状态在同一事务里释放（见 store.save_task）
+            self._drop_transfer_plan(ctx)
+            await self._fail(ctx, f"{exc}", retry_from=TaskState.QUEUED)
+            return
+        # 回到发送前
+        ns["phase"] = "ready"
+        if exc.busy:
+            # 风控拒绝、冷却结束后确认什么都没转存：与冷却一样不算失败、不消耗重试次数，回到发送前直接重发
+            ctx.state = TaskState.QUEUED
+            ctx.log(f"{exc}；已确认没有转存，重新发送")
+            self.store.defer_task(ctx, until=0)
+            return
+        await self._fail(ctx, f"{label} 拒绝转存：{exc}，稍后重试" if has_share else f"{exc}，稍后重试",
+                         retry_from=TaskState.QUEUED)
+
+    @staticmethod
+    def _drop_transfer_plan(ctx: PipelineContext) -> None:
+        """丢掉这次转存的清单与检查点：任务回到准备之前。清单改写过的季与集还原成消息原本的写法，
+        否则重新准备时会把上一份清单的结果当成消息的提示（如跨多季的合集被当成「消息只写了集数」）。"""
+        ns = ctx.ns("storage")
         for key in ("manifest", "phase", "identity", "content_keys"):
             ns.pop(key, None)
-        await self._fail(ctx, f"分享不可用，无法转存：{exc}" if has_share else f"无法转存：{exc}",
-                         retry_from=TaskState.QUEUED, auto_retry=False)
+        hints = ns.pop("message_hints", None)
+        if hints is not None:
+            ctx.parsed.season = hints["season"]
+            ctx.parsed.episodes = list(hints["episodes"])
+            ctx.parsed.media_type = hints["media_type"]
 
     async def _fail(self, ctx: PipelineContext, message: str, *, retry_from: TaskState,
                     auto_retry: bool = True) -> None:

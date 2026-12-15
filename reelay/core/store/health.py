@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from .base import _locked
+from .outbox import OutboxRepository
 
 
 # 内容不变的心跳最多这么久写一次库：各组件每秒都在报告，每次都落盘（synchronous=FULL）会让磁盘无法休眠。
@@ -13,27 +14,36 @@ from .base import _locked
 HEARTBEAT_INTERVAL = 10.0
 
 
-class HealthRepository:
+class HealthRepository(OutboxRepository):
     """心跳与告警。"""
 
     def heartbeat(self, component: str, **payload: Any) -> None:
         """记录组件状态；内容与上次相同且不到 HEARTBEAT_INTERVAL 秒时不重复写库，状态变化立即写入。"""
         data, now = json.dumps(payload, ensure_ascii=False, sort_keys=True), time.time()
-        last = self._heartbeats.get(component)
-        if last and last[0] == data and now - last[1] < HEARTBEAT_INTERVAL:
-            return
-        with self._lock, self._conn:
-            self._conn.execute("INSERT INTO runtime_health VALUES (?,?,?) ON CONFLICT(component) DO UPDATE SET "
-                               "payload=excluded.payload, updated_at=excluded.updated_at", (component, data, now))
-        self._heartbeats[component] = (data, now)
+        with self._lock:
+            last = self._heartbeats.get(component)
+            if last and last[0] == data and now - last[1] < HEARTBEAT_INTERVAL:
+                return
+            with self._conn:
+                self._conn.execute("INSERT INTO runtime_health VALUES (?,?,?) ON CONFLICT(component) DO UPDATE SET "
+                                   "payload=excluded.payload, updated_at=excluded.updated_at", (component, data, now))
+            self._heartbeats[component] = (data, now)
 
     @_locked
     def health_status(self, *, stale_after: float = 30) -> dict[str, dict]:
+        """各组件最近的心跳。stale 表示结果已过期：常驻组件超过 stale_after 秒没有心跳；定时探活的（带
+        check_interval）超过两个探活周期没有新结果；只在真实调用时记录的（event_driven）显示最近一次结果，不过期。
+        管理台的连接状态与实时推送都按这一个规则判断。"""
         now = time.time()
         result = {}
         for row in self._conn.execute("SELECT * FROM runtime_health"):
             payload = json.loads(row["payload"])
-            payload.update(updated_at=row["updated_at"], stale=now - row["updated_at"] > stale_after)
+            age = now - row["updated_at"]
+            if payload.get("check_interval"):
+                stale = age > 2 * float(payload["check_interval"])
+            else:
+                stale = not payload.get("event_driven") and age > stale_after
+            payload.update(updated_at=row["updated_at"], stale=stale)
             result[row["component"]] = payload
         return result
 

@@ -14,7 +14,7 @@ import re
 from typing import Any
 
 from . import release
-from .contracts import PipelineContext
+from .contracts import PipelineContext, trail_message
 from .rules import COUNTRIES, GENRES
 from .media import format_episodes, is_video, pairs_label, planned_pairs, resolution_label, size_text
 
@@ -344,7 +344,7 @@ def problem_reason(ctx: PipelineContext, event: str | None = None) -> tuple[str,
                     "选择删除本次转存的文件，或覆盖保存")
         error = organize.get("error")
         return "文件已经转存，整理没有完成", [error] if error else [], "识别结果有误时先点「修正」，再点「重新整理」"
-    last = ctx.trail[-1].split(" ", 1)[-1] if ctx.trail else ""
+    last = trail_message(ctx.trail[-1]) if ctx.trail else ""
     if correctable(ctx):  # 转存前停下的（如认不出集号、分享跨多季）多半要先改识别结果，直接重试结果不变
         return "任务执行失败", [last] if last else [], "识别结果有误时先点「修正」，再重试；不需要了就忽略"
     return "任务执行失败", [last] if last else [], "可以重试，不需要了就忽略"

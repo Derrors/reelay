@@ -27,7 +27,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { UPDATE_PATH, useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { fullTime } from '@/lib/format';
-import { connectionMeta, REALTIME_LABELS } from '@/lib/status';
+import { connectionMeta, REALTIME_LABELS, workerStatus as workerStatusOf } from '@/lib/status';
 import type { IDashboard, IUpdateStatus } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 
@@ -80,6 +80,10 @@ function useShellStatus() {
     mode,
     badges,
     workerOnline: Boolean(worker && worker.status === 'running' && !worker.stale),
+    // 执行超时后仍停不下来的任务（见 core/worker.py 的 stalled）：进程在，但处理可能被拖住
+    stalled: worker && !worker.stale ? worker.stalled ?? null : null,
+    // 配置文件改坏了、后台仍按上一份有效配置运行（心跳过期时这条也是旧的，不显示）
+    configError: worker && !worker.stale ? worker.config_error ?? null : null,
     loaded: dashboard !== null,
     version: dashboard?.version ?? '',
     backdrop: dashboard?.backdrop ?? null,
@@ -138,9 +142,12 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
   const boxRef = useDismissable(open, close);
 
   const worker = dashboard?.runtime.worker;
-  const workerStatus = !worker ? 'stopped' : worker.stale ? 'stale' : worker.status;
+  const stalled = worker && !worker.stale ? worker.stalled ?? null : null;
+  const configError = worker && !worker.stale ? worker.config_error ?? null : null;
+  const workerStatus = workerStatusOf(worker);
   const failedDeliveries = dashboard?.deliveries.failed ?? 0;
-  const hasIssue = loaded && (!workerOnline || failedDeliveries > 0 || (dashboard?.alerts?.length ?? 0) > 0);
+  const hasIssue = loaded && (!workerOnline || Boolean(stalled) || Boolean(configError) || failedDeliveries > 0
+    || (dashboard?.alerts?.length ?? 0) > 0);
 
   const retryDeliveries = async () => {
     setRetrying(true);
@@ -181,7 +188,7 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
                 : 'bg-success shadow-[0_0_8px_color-mix(in_srgb,var(--success)_65%,transparent)]',
           )} />
           <span className="font-medium text-foreground/90">
-            {!loaded ? '连接中' : workerOnline ? '服务在线' : '后台未运行'}
+            {!loaded ? '连接中' : !workerOnline ? '后台未运行' : stalled ? '任务卡住' : '服务在线'}
           </span>
         </span>
         {loaded ? (
@@ -195,7 +202,7 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
         <div className="animate-popover-in origin-top-right absolute right-0 top-[calc(100%+8px)] z-50 w-80 rounded-lg bg-popover p-4 ring-1 ring-line-strong shadow-overlay">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
-              <Activity className={cn('size-3.5', workerOnline ? 'text-success-ink' : 'text-warning-ink')} />
+              <Activity className={cn('size-3.5', hasIssue ? 'text-warning-ink' : 'text-success-ink')} />
               运行状态与连接
             </div>
             <div className="flex items-center gap-1.5">
@@ -239,8 +246,13 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
                 })}
               </div>
 
-              {worker?.config_error ? (
-                <p className="mt-2.5 rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">{worker.config_error}</p>
+              {stalled ? (
+                <p className="mt-2.5 rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
+                  任务 {stalled} 执行超时后仍未结束，请重启主进程（转存已发出的任务重启后只核验、不重发）。
+                </p>
+              ) : null}
+              {configError ? (
+                <p className="mt-2.5 rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">{configError}</p>
               ) : worker && worker.config_revision !== dashboard.config_revision && !worker.stale ? (
                 <p className="mt-2.5 rounded-md bg-info/12 px-2.5 py-1.5 text-xs text-info-ink">配置已保存，等待后台采用新版本…</p>
               ) : null}
@@ -373,9 +385,11 @@ function MoreMenu({ badges, version, update, authRequired, onLogout }: {
 }
 
 /** 移动端「更多」抽屉里的完整导航清单。 */
-function MobileDrawerContent({ badges, workerOnline, loaded, version, update, authRequired, onLogout, onNavigate }: {
+function MobileDrawerContent({ badges, workerOnline, stalled, configError, loaded, version, update, authRequired, onLogout, onNavigate }: {
   badges: Record<BadgeKey, number>;
   workerOnline: boolean;
+  stalled: string | null;
+  configError: string | null;
   loaded: boolean;
   version: string;
   update?: IUpdateStatus;
@@ -431,11 +445,19 @@ function MobileDrawerContent({ badges, workerOnline, loaded, version, update, au
         ) : null}
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-2">
-            <span className={cn('size-2 rounded-full', !loaded ? 'bg-faint' : workerOnline ? 'bg-success' : 'bg-warning')} />
-            <span>{!loaded ? '连接中' : workerOnline ? '后台运行中' : '后台未运行'}</span>
+            <span className={cn('size-2 rounded-full', !loaded ? 'bg-faint' : workerOnline && !stalled && !configError ? 'bg-success' : 'bg-warning')} />
+            <span>{!loaded ? '连接中' : !workerOnline ? '后台未运行' : stalled ? '有任务卡住' : configError ? '配置文件有误' : '后台运行中'}</span>
           </span>
           {version ? <span className="font-mono text-[11px] text-faint">v{version.replace(/^v/, '')}</span> : null}
         </div>
+        {stalled ? (
+          <p className="rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
+            任务 {stalled} 执行超时后仍未结束，请重启主进程（转存已发出的任务重启后只核验、不重发）。
+          </p>
+        ) : null}
+        {configError ? (
+          <p className="rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">{configError}</p>
+        ) : null}
         <ThemeToggle fill />
         {authRequired ? (
           <button
@@ -561,10 +583,10 @@ export const Layout = () => {
         </NavLink>
         <div className="flex items-center gap-1.5">
           <span
-            aria-label={status.workerOnline ? '后台运行中' : '后台未运行'}
+            aria-label={!status.workerOnline ? '后台未运行' : status.stalled ? '有任务卡住' : status.configError ? '配置文件有误' : '后台运行中'}
             className={cn(
               'mr-1 size-2 rounded-full',
-              !status.loaded ? 'bg-faint' : status.workerOnline ? 'bg-success' : 'bg-warning',
+              !status.loaded ? 'bg-faint' : status.workerOnline && !status.stalled && !status.configError ? 'bg-success' : 'bg-warning',
             )}
           />
           <button
@@ -582,6 +604,8 @@ export const Layout = () => {
         <MobileDrawerContent
           badges={status.badges}
           workerOnline={status.workerOnline}
+          stalled={status.stalled}
+          configError={status.configError}
           loaded={status.loaded}
           version={status.version}
           update={update.data}

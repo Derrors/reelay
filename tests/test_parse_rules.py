@@ -14,7 +14,7 @@ from reelay.core.service import ConflictError
 from reelay.main import _serve_fetch
 from reelay.providers.parser import _regex_parse
 
-from tests.fakes import FakeAI, SHARE, ServiceCase, media, message
+from tests.fakes import FakeAI, SHARE, ServiceCase, media, message, ingest
 
 
 # 这个来源的消息格式：第一行是频道名，片名在「作品：」后面，集数写成「第5、6期」，通用规则都认不出
@@ -155,14 +155,14 @@ class TestParsers(ServiceCase):
     async def test_llm_gets_the_rule_result_as_a_hint_and_falls_back_to_the_rules(self):
         self.configure_rules()
         ctx = message(POST)
-        await self.pl.process_new(ctx)
+        await ingest(self.pl, ctx)
         request = self.parser._client.calls[-1]["messages"]
         self.assertIn("rule_hint", request[0]["content"])
         hint = json.loads(request[-1]["content"])["rule_hint"]
         self.assertEqual((hint["title"], hint["episodes"]), ("小城良方", [5, 6]))
         self.parser._client = None  # AI 不可用：按来源规则识别兜底
         ctx = message(POST, msg_id="2")
-        await self.pl.process_new(ctx)
+        await ingest(self.pl, ctx)
         parsed = self.store.get_task(ctx.task_id).parsed
         self.assertEqual((parsed.title, parsed.episodes), ("小城良方", [5, 6]))
 

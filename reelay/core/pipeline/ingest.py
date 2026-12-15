@@ -4,9 +4,10 @@ from __future__ import annotations
 from .. import confidence, ignored, subscriptions
 from ..contracts import Decision, PipelineContext, TaskState
 from ..media import planned_pairs
+from .hooks import _DeliveryMixin
 
 
-class _IngestMixin:
+class _IngestMixin(_DeliveryMixin):
     """消息接收、识别决策与审批状态流转。"""
 
     # ------------------------------------------------------------------ #
@@ -26,12 +27,6 @@ class _IngestMixin:
     # ------------------------------------------------------------------ #
     # 阶段 2：识别（由 Worker 消费 RECEIVED）
     # ------------------------------------------------------------------ #
-    async def process_new(self, ctx: PipelineContext) -> None:
-        """接收后立即解析（不经 Worker 队列）；dry-run 与单元测试使用。"""
-        accepted = await self.accept(ctx)
-        if accepted:
-            await self.process_received(accepted)
-
     async def process_received(self, ctx: PipelineContext) -> None:
         """从 RECEIVED 推进到 rejected / pending_approval / queued。"""
         if ctx.state != TaskState.RECEIVED:
@@ -122,18 +117,3 @@ class _IngestMixin:
         if decision == Decision.SAVE and ctx.meta.get("parse", {}).get("fallback"):
             return Decision.ASK
         return decision
-
-    # ------------------------------------------------------------------ #
-    # 审批回调（控制 bot / 收藏夹点击后调用）
-    # ------------------------------------------------------------------ #
-    async def approve(self, task_id: str) -> bool:
-        ctx = self.store.get_task(task_id)
-        if not ctx or ctx.state != TaskState.PENDING_APPROVAL:
-            return False
-        return self.store.set_state(task_id, TaskState.QUEUED, expected=TaskState.PENDING_APPROVAL)
-
-    async def reject(self, task_id: str) -> bool:
-        ctx = self.store.get_task(task_id)
-        if not ctx or ctx.state != TaskState.PENDING_APPROVAL:
-            return False
-        return self.store.set_state(task_id, TaskState.SKIPPED, expected=TaskState.PENDING_APPROVAL)

@@ -11,7 +11,7 @@
 
 ## 控制 Bot
 
-在「设置 → Telegram」填好控制 Bot 的 Token 与你的 Telegram 数字 ID，先在 Telegram 打开自己的 Bot 并发送 `/start`，再重启主进程。控制 Bot 只回应这个 ID；它与用于监听来源的个人 Telegram 账号不同。
+在「设置 → Telegram」填好控制 Bot 的 Token 与你的 Telegram 数字 ID，再在 Telegram 打开自己的 Bot 并发送 `/start`。主进程会自动连上控制 Bot，不用重启；点管理台顶栏右侧的状态按钮打开「运行状态与连接」，能看到它是否已连上。控制 Bot 只回应这个 ID；它与用于监听来源的个人 Telegram 账号不同。
 
 **卡片与按钮**（不需要 AI）：
 

@@ -33,16 +33,15 @@ Set the initial password through a LAN IP address or secure tunnel first, then c
 
 ### 3. Why does the Worker show unhealthy when the console works?
 
-`web` and `worker` are separate processes. A healthy web service only means the management API can answer requests; it does not mean Telegram is connected or the background service can transfer files.
+`web` and `worker` are separate processes. A healthy web service only means the management API can answer requests, not that the background service is running. Worker health only reflects whether the main process is running normally and has nothing to do with whether your accounts are set up: it is healthy before Telegram is configured or logged in too. Unhealthy means the main process is not running or is stuck.
 
 Check these in order:
 
 1. Did you start only `web` without running `docker compose up -d` afterward?
-2. Have you entered the Telegram API ID / API Hash and logged in to your personal account in a terminal?
-3. Does the overview report not logged in, connection failed, or a missing Worker heartbeat?
-4. What specific reason appears in `docker compose logs --tail=100 worker`?
+2. Is `worker` restarting repeatedly in `docker compose ps`? What specific reason appears in `docker compose logs --tail=100 worker` (for example, a database version newer than the program, or no write permission on the data directory)?
+3. Does “运行状态与连接” (Runtime status and connections) in the top bar show a missing Worker heartbeat, or a task that is still running after its time limit? (You also get a notification when this happens.) If a task is stuck, `docker compose restart worker` is enough: transfers that were already sent are only verified after the restart, never resent.
 
-The Worker can run while failing its health check if Telegram configuration or login is incomplete. It will usually connect automatically once the missing setup is completed.
+Account problems such as Telegram not connecting or expired 115 credentials do not affect health status; check “Runtime status and connections” and the control Bot alerts.
 
 ### 4. What should I do about Permission denied in the data directory?
 
@@ -78,7 +77,7 @@ Not necessarily. Possible reasons include:
 - Bot notifications are disabled for the source.
 - The item was automatically approved or ignored, so it is not awaiting approval.
 - It is a historical message fetched during disconnection catch-up, which does not send individual approval cards.
-- Sending the notification failed temporarily; check the overview or logs.
+- Sending the notification failed temporarily; check “通知投递” (Notification delivery) in “运行状态与连接” (Runtime status and connections) in the top bar, or “More → Runtime logs” (「更多 → 运行日志」).
 
 Check the task state in the console first. **Resending a notification only sends the message again; it does not transfer the files again.**
 

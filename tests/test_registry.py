@@ -31,6 +31,28 @@ class TestExternalPlugins(unittest.TestCase):
 
 
 
+class TestReimportedModules(unittest.TestCase):
+    def test_a_builtin_module_imported_again_does_not_register_twice(self):
+        """测试替换 sys.modules（patch.dict）后，恢复时会删掉期间才导入的模块，下次 discover 再导入一遍：
+        新导入的类替换原来那份声明，不能注册出两个同样的扩展（事件会处理两遍）。"""
+        import importlib
+        import sys
+
+        from reelay.core import registry as registry_module
+        discover(plugin_dirs=[])
+        name = "reelay.plugins.tmdb_enrich"
+        original, declarations = sys.modules.pop(name), list(registry_module._DECLARATIONS)
+        try:
+            importlib.import_module(name)
+            registry = discover(plugin_dirs=[])
+        finally:
+            # 模块与声明一起还原：声明里留着这次新导入的类，之后 patch 原模块的测试会对不上
+            sys.modules[name] = original
+            registry_module._DECLARATIONS[:] = declarations
+        enrich = [h for hooks in registry.hooks.values() for h in hooks if h.name == "tmdb_enrich"]
+        self.assertEqual(len(enrich), 1)
+
+
 class TestBuiltinCatalog(unittest.TestCase):
     def test_dry_run_providers_are_not_selectable_in_normal_runs(self):
         # 模拟存储的「转存」只写内存：正式运行的注册目录里没有它，管理台选不到

@@ -22,55 +22,60 @@ import time
 from collections import OrderedDict
 
 from ..core import ai, parse_rules, release, runtime
-from ..core.parse_rules import AD_KEYWORDS, parse_115_url, parse_ed2k, prefilter_reason, regex_fields
+from ..core.parse_rules import AD_KEYWORDS, keyword_filter_reason, parse_115_url, parse_ed2k, regex_fields
 from ..core.ai import response_format
 from ..core.contracts import ParsedResource, PipelineContext
 from ..core.registry import register
 from ..core.validation import MEDIA_SCHEMA, validate_resource
 
 
-def _storage_for(ctx: PipelineContext):
-    """取本任务配置的存储 Provider；不在管线作用域或未注册时返回 None。"""
-    name = (ctx.source_rule or {}).get("storage") or runtime.get("defaults.storage", "p115")
+DEFAULT_LINK_LABEL = "115 链接或电驴链接"  # 内置提取规则认的链接（见 _builtin_links）
+
+
+def storage_for(ctx: PipelineContext):
+    """本任务使用的存储 Provider（按 runtime.storage_name 的规则）；不在管线作用域或没有注册时返回 None。"""
     try:
-        return runtime.services().storage(name)
+        return runtime.services().storage_for(ctx)
     except (RuntimeError, KeyError):
         return None
+
+
+def missing_link_text(storage) -> str:
+    """消息里没有可转存的链接时的说明：存储自己提取链接时是「无可用分享链接」，否则是「无 115 链接或电驴链接」
+    （内置规则认的链接）。叫法以数字或字母开头时与「无」之间留空格。"""
+    label = "可用分享链接" if hasattr(storage, "extract_links") else DEFAULT_LINK_LABEL
+    return f"无 {label}" if label[:1].isascii() else f"无{label}"
+
+
+def _builtin_links(text: str, urls: list[str]) -> dict:
+    """内置提取规则：115 分享链接，没有分享时再找电驴链接（有分享时只转存分享）。"""
+    share_url, share_code, recv = parse_115_url(text, urls)
+    return {"share_url": share_url, "share_code": share_code, "receive_code": recv,
+            "ed2k": [] if share_code else parse_ed2k(text, urls)}
 
 
 def _extract_links(ctx: PipelineContext) -> tuple[str | None, str | None, str | None, list[dict], dict]:
     """从消息提取存储链接，返回 (share_url, share_code, receive_code, ed2k, links)。
 
-    若当前存储 Provider 实现了 ``extract_links(text, urls)``，优先交给它提取，以便扩展夸克/阿里云盘/GDrive 等；
-    否则回退到内置的 115 分享与电驴链接解析。
+    任务所用的存储 Provider 实现了 ``extract_links(text, urls)`` 时由它提取，结果一律放进 ``links``：
+    返回值里有 ``links`` 时用它，否则整个返回值记在 ``links[存储名]`` 下（去重键因此带存储名前缀，见
+    ParsedResource.link_code）。share_code / receive_code / ed2k 这几个字段只由内置规则（115 分享与电驴链接，
+    见 _builtin_links）填写，第三方的分享码不会被当成 115 分享；share_url 只是通知里展示的原链接，两种都有。
     """
     text = ctx.raw.text or ""
     urls = ctx.raw.urls
-    storage = _storage_for(ctx)
-    if storage is not None and hasattr(storage, "extract_links"):
-        extracted = storage.extract_links(text, urls) or {}
-        if not isinstance(extracted, dict):
-            extracted = {}
-        share_url = extracted.get("share_url") or extracted.get("url")
-        share_code = extracted.get("share_code")
-        recv = extracted.get("receive_code")
-        ed2k = list(extracted.get("ed2k") or [])
-        links = {k: v for k, v in (extracted.get("links") or {}).items()
-                 if v and (not isinstance(v, dict) or any(v.values()))}
-        if not share_code and not ed2k and not links:
-            custom = {k: v for k, v in extracted.items()
-                      if k not in {"share_url", "share_code", "receive_code", "ed2k", "links"} and v}
-            if custom:
-                links = {storage.name: custom}
-        return share_url, share_code, recv, ed2k, links
-    share_url, share_code, recv = parse_115_url(text, urls)
-    ed2k = [] if share_code else parse_ed2k(text, urls)  # 有 115 分享时只转存分享
-    return share_url, share_code, recv, ed2k, {}
-
-
-def _link_label(ctx: PipelineContext) -> str:
-    name = (ctx.source_rule or {}).get("storage") or runtime.get("defaults.storage", "p115")
-    return "115 链接或电驴链接" if name in ("p115", "dryrun") else "可用分享链接"
+    storage = storage_for(ctx)
+    if not hasattr(storage, "extract_links"):
+        found = _builtin_links(text, urls)
+        return found["share_url"], found["share_code"], found["receive_code"], list(found["ed2k"]), {}
+    extracted = storage.extract_links(text, urls) or {}
+    if not isinstance(extracted, dict):
+        return None, None, None, [], {}
+    own = extracted.get("links")
+    if not isinstance(own, dict):
+        own = {storage.name: {k: v for k, v in extracted.items() if k != "links" and v}}
+    links = {k: v for k, v in own.items() if v and (not isinstance(v, dict) or any(v.values()))}
+    return extracted.get("share_url") or extracted.get("url"), None, None, [], links
 
 
 def _regex_parse(ctx: PipelineContext) -> ParsedResource:
@@ -226,7 +231,8 @@ class LLMParser(ai.UsesAI):
         ctx.ns("parse").clear()
         request = ctx.meta.pop("parse_request", {})
         bypass_cache = bool(request.get("bypass_cache"))
-        reason = prefilter_reason(ctx, share_code or ed2k or any(links.values()), link_label=_link_label(ctx))
+        has_link = share_code or ed2k or any(links.values())
+        reason = keyword_filter_reason(ctx) if has_link else missing_link_text(storage_for(ctx))
         if reason:
             ctx.ns("parse")["prefilter"] = reason
             resource = _regex_parse(ctx)

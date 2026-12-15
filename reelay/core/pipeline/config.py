@@ -4,17 +4,17 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-import sys
 from typing import Any
 
 from .. import confidence, runtime
-from ..config import config_revision, find_source, merge_config, normalize_config
+from ..config import config_revision, find_source, load_config, merge_config, normalize_config
 from ..contracts import PipelineContext, TaskState
+from .base import _PipelineState
 
 log = logging.getLogger("reelay.pipeline")
 
 
-class _ConfigMixin:
+class _ConfigMixin(_PipelineState):
     """配置快照、热加载、元数据补跑与来源规则合并。"""
 
     def notify_targets(self) -> list[str]:
@@ -52,8 +52,7 @@ class _ConfigMixin:
             if stamp == self._config_stamp:
                 return False
             self._config_stamp = stamp
-            loader = sys.modules[__package__].load_config
-            cfg = loader(self.config_path)
+            cfg = load_config(self.config_path)
             revision = config_revision(cfg)
             if revision == self.revision:
                 self.config_error = None
@@ -85,22 +84,22 @@ class _ConfigMixin:
         """
         refreshed = 0
         for state in (TaskState.PENDING_APPROVAL, TaskState.DONE):
-            for row in self.store.list_by_state(state, 100_000):
-                if await self._refresh_task(row["task_id"], state, row["updated_at"]):
+            for _, ctx in self.store.iter_task_contexts(state):
+                if await self._refresh_task(ctx, state):
                     refreshed += 1
                 await asyncio.sleep(0)  # 已入库的任务可能很多，逐条让出事件循环，不拖住监听与投递
         return refreshed
 
     async def refresh_task(self, task_id: str) -> bool:
         """人工修正识别结果后为待审批任务补跑元数据补全：修正后的片名同样要经过 TMDB 等事实源核对。"""
-        record = self.store.get_task_record(task_id)
-        if not record or record["state"] != TaskState.PENDING_APPROVAL.value:
-            return False
-        return await self._refresh_task(task_id, TaskState.PENDING_APPROVAL, record["updated_at"])
-
-    async def _refresh_task(self, task_id: str, state: TaskState, updated_at: float) -> bool:
         ctx = self.store.get_task(task_id)
-        if not ctx or not ctx.parsed:
+        if not ctx or ctx.state != TaskState.PENDING_APPROVAL:
+            return False
+        return await self._refresh_task(ctx, TaskState.PENDING_APPROVAL)
+
+    async def _refresh_task(self, ctx: PipelineContext, state: TaskState) -> bool:
+        """ctx 是刚从库里读出的任务（带版本号）；期间任务被改过时放弃，返回 False。"""
+        if not ctx.parsed:
             return False
         with self.scope(ctx):
             hooks = [hook for hook in self.reg.hooks_for("after_parse", self.cfg)
@@ -125,7 +124,7 @@ class _ConfigMixin:
                     if fresh.parsed.raw_fields.get(key):
                         ctx.parsed.raw_fields[key] = fresh.parsed.raw_fields[key]
             ctx.meta, ctx.trail = fresh.meta, fresh.trail
-        return self.store.refresh_snapshot(ctx, updated_at=updated_at)
+        return self.store.refresh_snapshot(ctx)
 
     def dir_paths(self) -> dict[str, str]:
         """各目录别名在网盘中的路径（Worker 读取后记录）；目录 CID 已改过的记录不用。"""

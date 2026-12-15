@@ -12,9 +12,9 @@ from reelay.core.pipeline import Pipeline
 from reelay.core.registry import discover
 from reelay.core.store.base import _dump_ctx
 from reelay.core.worker import Worker
-from reelay.providers.storage import ShareStorage
+from reelay.providers.storage.selection import ShareStorage
 
-from tests.fakes import PipelineCase, WebCase, message
+from tests.fakes import PipelineCase, WebCase, message, ingest
 
 
 class StringIdDrive:
@@ -99,12 +99,11 @@ class FakeCloudDriveStorage(ShareStorage):
             return self._cooldown
         return None
 
-    def restore_cooldown(self, until: float, reason: str) -> None:
-        self._cooldown = (until, reason)
-
     def sync_cooldown(self, saved: dict | None) -> None:
-        if isinstance(saved, dict) and float(saved.get("until") or 0) > time.time():
-            self.restore_cooldown(float(saved["until"]), str(saved.get("reason") or ""))
+        """采用库里记下的、比自己结束得晚的冷却（另一个进程触发的，或重启前没结束的）。"""
+        until = float((saved or {}).get("until") or 0)
+        if until > max(time.time(), self._cooldown[0] if self._cooldown else 0):
+            self._cooldown = (until, str(saved.get("reason") or ""))
 
     async def probe_auth(self) -> dict:
         self.auth_probes += 1
@@ -211,6 +210,28 @@ class TestMultiStorageDecoupling(PipelineCase):
         self.assertEqual(len(series), 1)
         self.assertEqual((series[0]["name"], series[0]["season"], series[0]["episodes"]), ("云盘剧", 1, {1}))
 
+    async def test_codes_a_custom_storage_extracts_stay_under_its_own_name(self):
+        """第三方存储返回 share_code 等字段也不会填进 115 专用字段：去重键带存储名前缀，不会与 115 分享码撞上。"""
+        class SharesWithCodes(FakeCloudDriveStorage):
+            @staticmethod
+            def extract_links(text, urls):
+                return {"share_url": urls[0], "share_code": "abc", "receive_code": "pw"}
+
+        reg = discover()
+        reg.add_provider("storage", SharesWithCodes("folder_media_root"))
+        cfg = normalize_config({
+            "save_dirs": {"默认": "folder_media_root"},
+            "defaults": {"storage": "cloudx", "save_to": "默认", "parser": "regex", "approval_mode": "manual"},
+            "plugins": {"tmdb_enrich": {"enabled": False}, "share_probe": {"enabled": False}},
+        })
+        ctx = message("《星际旅人》(2026) S01E01 1080p https://cloudx.example/s/abc", urls=["https://cloudx.example/s/abc"])
+        await ingest(Pipeline(reg, self.store, cfg), ctx)
+        parsed = ctx.parsed
+        self.assertEqual((parsed.share_code, parsed.receive_code, parsed.ed2k), (None, None, []))
+        self.assertEqual(parsed.links["cloudx"]["share_code"], "abc")
+        self.assertEqual(parsed.link_code(), "cloudx:abc")
+        self.assertEqual(parsed.raw_fields["share_url"], "https://cloudx.example/s/abc")  # 通知里展示的原链接
+
     async def test_end_to_end_pipeline_organize_and_worker_with_string_id_storage(self):
         reg = discover()
         storage = FakeCloudDriveStorage("folder_media_root")
@@ -224,7 +245,7 @@ class TestMultiStorageDecoupling(PipelineCase):
         pipeline = Pipeline(reg, self.store, cfg)
         ctx = message("《星际旅人》(2026) S01E01 1080p https://cloudx.example/s/cx_ep01",
                       urls=["https://cloudx.example/s/cx_ep01"])
-        await pipeline.process_new(ctx)
+        await ingest(pipeline, ctx)
         self.assertEqual(ctx.state, TaskState.QUEUED)
         self.assertEqual(ctx.parsed.link_code(), "cloudx:cx_ep01")
 
@@ -240,12 +261,14 @@ class TestMultiStorageDecoupling(PipelineCase):
         await worker.check_auth()
         self.assertEqual(storage.auth_probes, 1)
         self.assertIn("cloudx_auth", self.store.health_status())
-        storage.restore_cooldown(time.time() + 600, "rate limited")
+        storage._cooldown = (time.time() + 600, "rate limited")  # 这个进程触发了风控
         worker.check_cooldown()
         self.assertIn("CloudX 触发风控", self.store.active_alerts()[0]["text"])
         self.assertEqual(self.store.active_alerts()[0]["key"], "cloudx_cooldown")
         self.assertIsNotNone(self.store.state_get("kernel", "cloudx_cooldown"))
+        # 冷却到点：Provider 与库里的记录都已结束（库里的记录不删，只是过了时间）
         storage._cooldown = None
+        self.store.state_set("kernel", "cloudx_cooldown", {"until": time.time() - 1, "reason": "rate limited"})
         worker.check_cooldown()
         recovered = [json.loads(r[0])["text"] for r in self.store._conn.execute(
             "SELECT snapshot FROM outbox WHERE event='recovered'")]
@@ -254,18 +277,29 @@ class TestMultiStorageDecoupling(PipelineCase):
 
 class TestMultiStorageWebBrowse(WebCase):
     def test_storage_dirs_supports_string_cid_for_custom_provider(self):
-        storage = FakeCloudDriveStorage("root_folder")
+        from reelay.core import runtime
+        from reelay.core.config import write_config
+        seen = []
+
+        class Recording(FakeCloudDriveStorage):
+            def browse(self, cid, offset=0, limit=100):
+                # 线程里在这次请求的作用域内：配置是重新加载后的，内核服务（代理、限流、冷却等）也可用
+                seen.append((runtime.get_config()["defaults"]["storage"], runtime.services() is services))
+                return super().browse(cid, offset, limit)
+
+        storage = Recording("root_folder")
         storage.drive.mkdir("root_folder", "剧集")
+        services = self.app.state.pipeline.services
         self.app.state.pipeline.reg.add_provider("storage", storage)
-        self.app.state.pipeline.apply_config({
-            "save_dirs": {"默认": "root_folder"},
-            "defaults": {"storage": "cloudx", "save_to": "默认"},
-        })
+        # 另一个进程（Worker 或另一个页面）保存了新的默认存储：浏览前先按文件重新加载，不用这个进程内存里的旧配置
+        write_config(self.config_path, {"save_dirs": {"默认": "root_folder"},
+                                        "defaults": {"storage": "cloudx", "save_to": "默认"}})
         resp = self.client.get("/api/storage/dirs")
         self.assertEqual(resp.status_code, 200, resp.text)
         body = resp.json()
         self.assertEqual(body["cid"], "root_folder")
         self.assertEqual([item["name"] for item in body["items"]], ["剧集"])
+        self.assertEqual(seen, [("cloudx", True)])
         # 非法格式由该 storage 的 validate_dir_id 返回 422
         self.assertEqual(self.client.get("/api/storage/dirs?cid=!bad!").status_code, 422)
         # 总览连接状态自动切到当前默认存储
@@ -327,8 +361,9 @@ class TestProviderRoutes(unittest.TestCase):
             mount_provider_routes(FastAPI(), registry, "svc")
 
     def test_the_115_routes_come_from_its_provider(self):
-        from reelay.providers.storage import P115Storage
-        api = P115Storage.web_router(object())
+        from reelay.providers.storage.auth115 import CredentialStore
+        from reelay.providers.storage.p115 import P115Storage
+        api = P115Storage(auth=CredentialStore(None)).web_router(type("Service", (), {"services": None})())
         paths = {route.path for route in api.routes}
         self.assertIn("/api/auth115/status", paths)
         self.assertIn("/api/auth115/cookie/qr", paths)

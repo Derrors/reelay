@@ -77,11 +77,12 @@ export const MEDIA_TYPE_LABELS: Record<string, string> = { movie: '电影', tv: 
 
 /* ---------------- 连接与运行 ---------------- */
 
-/** 连接、凭证与后台进程的状态：总览、设置页「其他连接」与 115 连接卡片共用一套文案和色调。 */
+/** 连接、凭证与后台进程的状态：检片台、设置页「其他连接」与 115 连接卡片共用一套文案和色调。 */
 const CONNECTION_META: Record<string, { label: string; tone: Tone }> = {
   connected: { label: '已连接', tone: 'success' },
   active: { label: '连接正常', tone: 'success' },
   running: { label: '运行中', tone: 'success' },
+  stalled: { label: '任务卡住', tone: 'danger' },
   connecting: { label: '连接中', tone: 'info' },
   unverified: { label: '已填写，待验证', tone: 'info' },
   unknown: { label: '等待检测', tone: 'info' },
@@ -95,6 +96,13 @@ const CONNECTION_META: Record<string, { label: string; tone: Tone }> = {
   expired: { label: '凭证已失效', tone: 'danger' },
   error: { label: '连接异常', tone: 'danger' },
 };
+
+/** Worker 在顶栏与检片台显示的状态：没有心跳为 stopped，心跳过期为 stale，有执行超时后停不下来的任务为 stalled。 */
+export function workerStatus(worker?: { status: string; stale: boolean; stalled?: string | null } | null): string {
+  if (!worker) return 'stopped';
+  if (worker.stale) return 'stale';
+  return worker.stalled ? 'stalled' : worker.status;
+}
 
 export function connectionMeta(status: string): { label: string; tone: Tone } {
   return CONNECTION_META[status] ?? { label: '状态未知', tone: 'warning' };

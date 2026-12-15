@@ -1,5 +1,5 @@
 /** 系统配置里的服务与运行参数：AI 与 TMDB、Telegram、115 请求限速、运行与安全。 */
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Bot, CircleAlert, CircleCheck, Film, Gauge, Info, Loader2, PlugZap, RefreshCw, Send, ServerCog, ShieldCheck, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { aiApi, type ILlmEfforts, type ILlmTest } from '@/api/ai';
@@ -54,9 +54,19 @@ function ModelFields({ llm, savedUrl, setField, keySet, apiKey, moved }: {
   const usable = moved ? Boolean(apiKey.trim()) : keySet;
   const unusable = moved ? '先填写这个地址的密钥' : '请先保存 AI 接口密钥';
 
-  const load = (url: string, key = '') => aiApi.models({ base_url: url, api_key: key })
-    .then(r => setList({ url, models: r.models }))
-    .catch((e: unknown) => setList({ url, models: [], error: errorText(e) }));
+  // 请求都是异步的：卸载后不再写状态；模型列表只认最后一次请求，慢的旧结果不会盖掉新的
+  const alive = useRef(false);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const listSeq = useRef(0);
+  const load = (url: string, key = '') => {
+    const seq = ++listSeq.current;
+    const apply = (next: { url: string; models: string[]; error?: string }) => {
+      if (alive.current && seq === listSeq.current) setList(next);
+    };
+    return aiApi.models({ base_url: url, api_key: key })
+      .then(r => apply({ url, models: r.models }))
+      .catch((e: unknown) => apply({ url, models: [], error: errorText(e) }));
+  };
 
   // 已保存的地址与密钥：打开页面、保存了新地址的密钥后各取一次
   const loadSaved = useEffectEvent(() => { if (keySet) void load(savedUrl); });
@@ -65,40 +75,64 @@ function ModelFields({ llm, savedUrl, setField, keySet, apiKey, moved }: {
   const refresh = async () => {
     setLoading('models');
     await load(form.base_url, form.api_key);
-    setLoading(null);
+    if (alive.current) setLoading(null);
   };
   // 推理强度：每个模型检测一次（结果由后端记住），不支持的选项不能选
-  const [efforts, setEfforts] = useState<(ILlmEfforts & { probing?: boolean }) | null>(null);
+  // 查询与检测同样只认最后一次：换了模型或重新检测后，还在路上的旧结果不能盖掉新的。
+  // 结果记下是哪个地址、哪个模型的：只对表单里当前的地址与模型生效
+  const [efforts, setEfforts] = useState<(ILlmEfforts & { url: string; probing?: boolean }) | null>(null);
+  const effortSeq = useRef(0);
   const probe = (model: string, url: string, key = '') => {
-    setEfforts({ model, efforts: null, probing: true });
+    const seq = ++effortSeq.current;
+    const apply = (next: ILlmEfforts) => {
+      if (alive.current && seq === effortSeq.current) setEfforts({ ...next, model, url });
+    };
+    setEfforts({ model, url, efforts: null, probing: true });
     return aiApi.probeEfforts({ base_url: url, model, api_key: key })
-      .then(r => setEfforts(r))
-      .catch((e: unknown) => setEfforts({ model, efforts: null, note: errorText(e) }));
+      .then(apply)
+      .catch((e: unknown) => apply({ model, efforts: null, note: errorText(e) }));
   };
   const probeSaved = useEffectEvent((model: string) => probe(model, savedUrl));
   useEffect(() => {
-    if (!keySet || !current) return;
+    // 先作废还在路上的请求：之后即使不再自动查询（地址改了、没有密钥），旧结果也不会回来
+    const seq = ++effortSeq.current;
     let active = true;
-    aiApi.efforts({ base_url: savedUrl, model: current })
-      .then(r => { if (active) { if (r.efforts) setEfforts(r); else void probeSaved(current); } })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, [keySet, current, savedUrl]);
-  const known = efforts?.model === current ? efforts.efforts : null;
+    // 地址改了时已保存的密钥不属于它，不自动查询；填好这个地址的密钥后点「重新检测」
+    if (keySet && current && !moved) {
+      aiApi.efforts({ base_url: savedUrl, model: current })
+        .then(r => {
+          if (!active || seq !== effortSeq.current) return;
+          if (r.efforts) setEfforts({ ...r, model: current, url: savedUrl }); else void probeSaved(current);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      active = false;
+      // 被作废的检测不会再回来：不能让「检测中」一直留着（切走再切回同一个模型时按钮会一直转圈）
+      setEfforts(prev => (prev?.probing ? null : prev));
+    };
+  }, [keySet, current, savedUrl, moved]);
+  const mine = efforts?.model === current && normalizeUrl(efforts.url) === normalizeUrl(form.base_url) ? efforts : null;
+  const probing = Boolean(mine?.probing);
+  const known = mine?.efforts ?? null;
   const effort = text(llm.reasoning_effort);
   const effortOptions = REASONING_EFFORTS.map(o => {
     const state = o.value ? known?.[o.value] : 'supported';
     return { ...o, disabled: state === 'unsupported' && o.value !== effort,
              label: state === 'unsupported' ? `${o.label} · 此模型不支持` : state === 'unknown' ? `${o.label} · 未能确认` : o.label };
   });
-  const effortHint = efforts?.probing && efforts.model === current ? '正在检测这个模型支持哪些推理强度…'
+  const effortHint = probing ? '正在检测这个模型支持哪些推理强度…'
+    : mine?.note && !known ? `没能检测出支持哪些推理强度：${mine.note}`
     : known?.[effort] === 'unsupported' ? `这个模型不支持「${effort}」：请求时会自动不传这个参数，请改选其他强度后保存。`
     : known ? '只列出这个模型能用的强度；强度越高越慢、输出 token 越多。'
     : '对支持推理的模型生效：强度越高越慢、输出 token 越多。';
 
   const test = async () => {
     setLoading('test'); setResult(null);
-    try { setResult(await aiApi.test(form)); } catch (e) { toast.error(errorText(e)); } finally { setLoading(null); }
+    try {
+      const r = await aiApi.test(form);
+      if (alive.current) setResult(r);
+    } catch (e) { if (alive.current) toast.error(errorText(e)); } finally { if (alive.current) setLoading(null); }
   };
 
   const models = list?.models ?? [];
@@ -148,10 +182,10 @@ function ModelFields({ llm, savedUrl, setField, keySet, apiKey, moved }: {
         <div className="flex gap-2">
           <Select className="min-w-0 flex-1" value={effort} options={effortOptions}
             onValueChange={v => { setField('llm', 'reasoning_effort', v); setResult(null); }} />
-          <Button variant="outline" disabled={!usable || !current || Boolean(efforts?.probing)}
+          <Button variant="outline" disabled={!usable || !current || probing}
             title={usable ? undefined : unusable}
             onClick={() => void probe(current, form.base_url, form.api_key)}>
-            {efforts?.probing ? <Loader2 className="animate-spin" /> : <RefreshCw />}重新检测
+            {probing ? <Loader2 className="animate-spin" /> : <RefreshCw />}重新检测
           </Button>
         </div>
       </Field>

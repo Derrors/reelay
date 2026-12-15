@@ -21,7 +21,7 @@ from reelay.providers.decision import DefaultDecision
 from reelay.providers.parser import RegexParser
 from reelay.providers.source import TelegramUserbotSource
 
-from tests.fakes import FakeTelegram, PipelineCase, message, tg_message
+from tests.fakes import FakeTelegram, PipelineCase, message, tg_message, ingest
 
 
 class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
@@ -212,7 +212,48 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
         self.assertEqual([raw.msg_id for raw in emitted], ["6"])  # 重新连上后补拉了断开期间的消息
-        self.assertTrue(all(client.disconnects for client in clients))
+        self.assertEqual([client.disconnects for client in clients], [1, 1, 1])  # 每个客户端只断开一次，退出时不重复
+        self.assertIsNone(source._client)
+        await source.close()
+        self.assertEqual(clients[-1].disconnects, 1)
+
+    async def test_waiting_after_a_drop_notices_changed_settings(self):
+        """断开后的重连等待与 _connect 一样：其间在管理台改了代理或 API ID / Hash 就立即重连，不等满退避时间。"""
+        clients = []
+
+        def factory(*args, **kwargs):
+            clients.append(self.FakeClient())
+            return clients[-1]
+
+        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 30), \
+                patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.005), \
+                secret_store.override(telegram_api_id="1", telegram_api_hash="dummy") as store:
+            source = TelegramUserbotSource()
+            listener = asyncio.create_task(source.listen(lambda raw: None))
+            await self.until(lambda: clients and clients[0].gone is not None)
+            clients[0].drop()  # 下一次要等 30 秒
+            await self.until(lambda: "down_for" in source.health())
+            self.assertIsNone(source._client)  # 等待期间不留着断开的客户端
+            store.update({"telegram_api_hash": "changed"})
+            await self.until(lambda: len(clients) == 2 and source.health()["status"] == "connected", timeout=1)
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
+    async def test_numeric_sources_are_looked_up_by_id(self):
+        refs = []
+
+        class Recording(FakeTelegram):
+            async def get_entity(self, ref):
+                refs.append(ref)
+                return await super().get_entity(ref)
+
+        source = TelegramUserbotSource()
+        source.configure(["-1001234567890", "@Bot"])
+        source.bind_watermark(lambda name: 5)
+        source._client, source._authorized = Recording([tg_message(3)]), True
+        await source._watermarks()
+        await source.recent("-1001234567890")
+        self.assertEqual(refs, [-1001234567890, "@bot", -1001234567890])  # 数字字符串会被 Telethon 当成电话号码
 
     async def test_slow_or_rate_limited_connects_are_retried(self):
         outcomes = ["hang", InvalidBufferError(struct.pack("<i", -429)), None]
@@ -242,6 +283,86 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(listener, return_exceptions=True)
         self.assertTrue(problems[0].startswith("连不上 Telegram：连接超时"))
         self.assertTrue(problems[1].startswith("连不上 Telegram：Invalid response buffer (HTTP code 429)"))
+
+    async def test_rejected_api_hash_is_reported_and_fixed_without_restart(self):
+        """API Hash 填错：监听不退出，health 写明原因并逐次拉长重试间隔；在管理台改好后不用等满间隔就接上。"""
+        from telethon.errors import ApiIdInvalidError
+        attempts = []
+
+        async def connect(client):
+            attempts.append(time.monotonic())
+            if secret_store.get("telegram_api_hash") == "wrong":
+                raise ApiIdInvalidError(request=None)
+
+        with self.fake_telethon(lambda *args, **kwargs: self.FakeClient(on_connect=connect)), \
+                patch("reelay.providers.source.RETRY_SECONDS", 0.1), \
+                patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.005), \
+                secret_store.override(telegram_api_id="1", telegram_api_hash="wrong") as store:
+            source = TelegramUserbotSource()
+            listener = asyncio.create_task(source.listen(lambda raw: None))
+            health = await self.wait_for_status(source, "error")
+            self.assertIn("API ID / API Hash 不可用", health["error"])
+            self.assertIn("设置 → Telegram", health["error"])
+            await self.until(lambda: len(attempts) >= 3)
+            self.assertGreater(attempts[2] - attempts[1], (attempts[1] - attempts[0]) * 1.5)  # 被拒绝时间隔逐次加倍
+            self.assertFalse(listener.done())  # 只会被取消，不会自己结束
+            store.update({"telegram_api_hash": "right"})  # 下一次本该等 0.4 秒
+            await self.wait_for_status(source, "connected", timeout=0.2)
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
+    async def test_session_revoked_at_runtime_waits_for_login(self):
+        """监听会话在别处被注销：断开后重新连接时发现没登录，报告「未登录」并等待，不退出。"""
+        from telethon.errors import AuthKeyUnregisteredError
+        clients = []
+
+        def factory(*args, **kwargs):
+            clients.append(self.FakeClient(authorized=not clients))
+            return clients[-1]
+
+        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 0.01), \
+                patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+                secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+            source = TelegramUserbotSource()
+            listener = asyncio.create_task(source.listen(lambda raw: None))
+            await self.until(lambda: clients and clients[0].gone is not None)
+            clients[0].drop(AuthKeyUnregisteredError(request=None))
+            health = await self.wait_for_status(source, "not_logged_in")
+            self.assertIn("reelay.login", health["error"])
+            await self.until(lambda: len(clients) >= 3)  # 照常定时再查
+            self.assertFalse(listener.done())
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
+    async def test_unexpected_errors_after_connecting_reconnect_instead_of_exiting(self):
+        """连上之后读水位等步骤意外出错：当作断开、稍后重新连接，监听不结束。"""
+        clients = []
+
+        def factory(*args, **kwargs):
+            client = self.FakeClient()
+            backlog = FakeTelegram([])
+            client.get_entity, client.iter_messages = backlog.get_entity, backlog.iter_messages
+            clients.append(client)
+            return client
+
+        calls = []
+
+        def watermark(name):
+            calls.append(name)
+            if len(calls) == 1:
+                raise RuntimeError("database is locked")
+            return None
+
+        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 0.01), \
+                secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+            source = TelegramUserbotSource()
+            source.configure(["@bot"])
+            source.bind_watermark(watermark)
+            listener = asyncio.create_task(source.listen(lambda raw: None))
+            await self.until(lambda: len(clients) >= 2 and clients[-1].listened)
+            self.assertFalse(listener.done())
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
 
     def test_telethons_own_reconnect_error_is_not_logged(self):
         logger = logging.getLogger("telethon.network.mtprotosender")
@@ -444,7 +565,7 @@ class TestSourceBackfillAndAlerts(PipelineCase):
         live, old = message(msg_id="1"), message(msg_id="2")
         old.raw.extra["backfill"] = True
         for ctx in (live, old):
-            await pipeline.process_new(ctx)
+            await ingest(pipeline, ctx)
             self.assertEqual(self.store.get_task(ctx.task_id).state, TaskState.PENDING_APPROVAL)
         cards = [r["task_id"] for r in self.store._conn.execute(
             "SELECT task_id FROM outbox WHERE event='pending_approval'")]

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from collections import deque
@@ -19,6 +20,8 @@ from .. import agent_tools
 from ..agent_tools import AgentTools
 from ..core import ai
 from ..core.service import ManagementService
+
+log = logging.getLogger("reelay.control.assistant")
 
 MAX_ROUNDS = 6
 PLAN_TTL = 600
@@ -130,8 +133,9 @@ class Assistant:
             return Reply(answer[:3800] or "（没有可回复的内容）")
         self._expire()
         plan_id = uuid.uuid4().hex[:12]
-        self._plans[plan_id] = {"actions": planned, "chat": chat, "expires": time.time() + PLAN_TTL}
-        lines = "\n".join(f"• {self.describe(action)}" for action in planned)
+        labels = [self.describe(action) for action in planned]  # 执行结果按用户确认时看到的写法回报
+        self._plans[plan_id] = {"actions": planned, "labels": labels, "chat": chat, "expires": time.time() + PLAN_TTL}
+        lines = "\n".join(f"• {label}" for label in labels)
         return Reply(f"{answer[:3000]}\n\n待确认的操作：\n{lines}".strip(), plan_id)
 
     def _expire(self) -> None:
@@ -143,31 +147,33 @@ class Assistant:
         return self._plans.pop(plan_id, None) is not None
 
     async def execute(self, plan_id: str) -> str:
+        """执行用户确认的一组操作，逐项回报结果。
+
+        计划先取出再执行，重复点「执行」不会做两遍；某一项出错（含意外的异常）只记这一项失败、写日志，
+        其余照常执行，用户总能收到哪些成功、哪些失败。
+        """
         self._expire()
         plan = self._plans.pop(plan_id, None)
         if not plan:
             return "这组操作已过期或已处理，请重新说一遍。"
         lines = []
-        for action in plan["actions"]:
-            name = action["tool"]
-            kwargs = {key: value for key, value in action.items() if key != "tool"}
-            if name == "subscribe":
-                try:
-                    result = await self.tools.run(name, kwargs)
-                    extra = f"，待审批里还有 {len(result['pending'])} 条属于这部剧" if result["pending"] else ""
-                    lines.append(f"✅ 已订阅《{action['title']}》第 {action['season']} 季{extra}")
-                except Exception as exc:  # noqa: BLE001
-                    lines.append(f"❌ 订阅《{action['title']}》失败：{exc}")
-                continue
-            if name in ("unsubscribe", "resume_subscription", "unignore", "correct"):
-                try:
-                    await self.tools.run(name, kwargs)
-                    lines.append(f"✅ 已{self.describe(action)}")
-                except Exception as exc:  # noqa: BLE001
-                    lines.append(f"❌ {self.describe(action)}失败：{exc}")
-                continue
-            results = (await self.tools.run(name, kwargs))["results"]
-            failed = [f"{item['task_id']}：{item['error']}" for item in results if not item["ok"]]
-            verb = agent_tools.TOOL_MAP[name].verb
-            lines.append(f"✅ 已{verb} {len(results) - len(failed)} 条" + (f"；{len(failed)} 条失败：{failed[0]}" if failed else ""))
+        for action, label in zip(plan["actions"], plan["labels"], strict=True):
+            try:
+                lines.append(await self._run(action, label))
+            except Exception as exc:  # noqa: BLE001 - 一项失败不影响其余各项，也要给用户回复
+                log.warning("对话助手执行失败（%s）：%s", label, exc, exc_info=True)
+                lines.append(f"❌ 没有完成：{label}（{agent_tools.scrub(str(exc))[:200] or type(exc).__name__}）")
         return "\n".join(lines)
+
+    async def _run(self, action: dict, label: str) -> str:
+        name = action["tool"]
+        result = await self.tools.run(name, {key: value for key, value in action.items() if key != "tool"})
+        if name == "subscribe":
+            extra = f"，待审批里还有 {len(result['pending'])} 条属于这部剧" if result["pending"] else ""
+            return f"✅ 已订阅《{action['title']}》第 {action['season']} 季{extra}"
+        if name in ("unsubscribe", "resume_subscription", "unignore", "correct"):
+            return f"✅ 已{label}"
+        results = result["results"]  # 批量操作：逐条的结果
+        failed = [f"{item['task_id']}：{item['error']}" for item in results if not item["ok"]]
+        verb = agent_tools.TOOL_MAP[name].verb
+        return f"✅ 已{verb} {len(results) - len(failed)} 条" + (f"；{len(failed)} 条失败：{failed[0]}" if failed else "")

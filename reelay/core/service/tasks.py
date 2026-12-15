@@ -28,7 +28,7 @@ class TaskOpsMixin(ServiceBase):
         advice = self.advice_action(ctx, context=_advice_context)
         target = self.pipeline.target_preview(ctx)
         if save_dir_alias:
-            self._validate_alias(save_dir_alias)
+            self._validate_alias(save_dir_alias, ctx)
             ctx.save_dir_alias = save_dir_alias
             ctx.ns("library")["pinned"] = save_dir_alias
         elif ctx.ns("library").pop("pinned", None):
@@ -116,10 +116,12 @@ class TaskOpsMixin(ServiceBase):
         if ctx.state in (TaskState.FAILED, TaskState.NEED_MANUAL):
             self.dismiss(ctx)
             return
-        advice = (self.advice_action(ctx, context=_advice_context)
-                  if ctx and ctx.state == TaskState.PENDING_APPROVAL else None)
-        if not await self.pipeline.reject(task_id):
+        if ctx.state != TaskState.PENDING_APPROVAL:
             raise ConflictError("任务不是待审批状态")
+        advice = self.advice_action(ctx, context=_advice_context)
+        if not self.store.set_state(task_id, TaskState.SKIPPED, expected=TaskState.PENDING_APPROVAL,
+                                    version=ctx.version):
+            raise ConflictError("任务已被其他操作修改，请刷新后重试")
         # 分享已失效、或消息里的集都已入库（重复）时忽略，不说明你不想要这部资源：不记为样本，
         # 以免影响偏好参考（AI 会当成你不想要这部剧）、通过率与来源质量建议
         stored = self.store.stored_series() if _stored_series is None else _stored_series
@@ -197,7 +199,7 @@ class TaskOpsMixin(ServiceBase):
             if save_dir_alias and save_dir_alias != ctx.save_dir_alias:
                 raise ConflictError("处理冲突时不能同时更换保存目录")
         if save_dir_alias and save_dir_alias != ctx.save_dir_alias:
-            self._validate_alias(save_dir_alias)
+            self._validate_alias(save_dir_alias, ctx)
             ctx.save_dir_alias = save_dir_alias
             ctx.save_dir_cid = self.pipeline.cfg["save_dirs"][save_dir_alias]
             ctx.meta.pop("library", None)  # 改到其他目录后不再套用分类子目录

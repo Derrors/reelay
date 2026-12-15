@@ -1,6 +1,8 @@
 """分享检查插件：转存前确认分享可用、读出季集。"""
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 import types
 import unittest
@@ -42,7 +44,7 @@ class TestShareProbe(PipelineCase):
         self.parsed = ParsedResource(is_media=True, title="剧", year=2026, media_type="tv", share_code="abc")
 
     def test_describe_share_reads_season_episodes_and_size(self):
-        from reelay.providers.storage import describe_share
+        from reelay.providers.storage.selection import describe_share
         fs = FakeShareFS({0: [share_dir(1), share_file("说明.txt")],
                           1: [share_file(f"Show.S01E{ep:02d}.2160p.mkv", 1024 ** 3) for ep in range(1, 11)]})
         result = describe_share(fs, self.parsed)
@@ -51,7 +53,7 @@ class TestShareProbe(PipelineCase):
         self.assertEqual(self.parsed.episodes, [])  # 不改识别结果
 
     def test_describe_share_flags_problems_before_approval(self):
-        from reelay.providers.storage import describe_share
+        from reelay.providers.storage.selection import describe_share
         multi = FakeShareFS({0: [share_dir(1), share_dir(2)], 1: [share_file("A.S01E01.mkv")], 2: [share_file("A.S02E01.mkv")]})
         result = describe_share(multi, self.parsed)  # 跨多季按季转存，不再转人工
         self.assertEqual((result["status"], result["season"], result["pairs"]), ("ok", None, [[1, 1], [2, 1]]))
@@ -67,21 +69,114 @@ class TestShareProbe(PipelineCase):
         self.assertEqual(describe_share(huge, self.parsed, max_dirs=5)["status"], "incomplete")
         self.assertEqual(huge.calls, 5)
 
-    def storage_scope(self, inspect):
-        """分享读取经存储 Provider：换成一个只读查询由 inspect(parsed, read) 决定的存储。"""
-        storage = types.SimpleNamespace(name="p115", ready=lambda: True,
+    def storage_scope(self, inspect, name="p115"):
+        """分享读取经存储 Provider：换成一个只读查询由 inspect(parsed, read) 决定的默认存储。"""
+        storage = types.SimpleNamespace(name=name, ready=lambda: True,
                                         inspect_share=lambda parsed, *, describe: inspect(parsed, describe))
         registry = Registry()
         registry.add_provider("storage", storage)
-        return runtime.scope({}, runtime.Services(self.store, lambda: [], registry))
+        return runtime.scope({"defaults": {"storage": name}}, runtime.Services(self.store, lambda: [], registry))
+
+    async def test_reads_through_the_tasks_storage_not_a_fixed_name(self):
+        """第三方存储的链接在 parsed.links 里（没有 115 分享码，也没有电驴链接）：同样在线程里读取、
+        按是否缺集数决定列不列季集、受并发上限约束，出错只记下状态，不按「没有分享码」误当电驴链接。"""
+        from reelay.plugins import share_probe
+        calls = []
+
+        def inspect(parsed, read):
+            calls.append((read, threading.current_thread() is not threading.main_thread()))
+            if parsed.media_type == "movie":
+                raise ConnectionError("timeout")
+            return {"status": "available"}
+
+        hook = share_probe.ShareProbe()
+        hook._slots = asyncio.Semaphore(1)
+        await hook._slots.acquire()  # 并发名额被占满：第三方存储的读取也要排队
+        ctx = message()
+        ctx.parsed = ParsedResource(is_media=True, title="剧", media_type="tv",
+                                    links={"other_drive": {"code": "x1", "url": "https://other.example/s/x1"}})
+        with self.storage_scope(inspect, name="other_drive"):
+            probe = asyncio.create_task(hook.run(ctx))
+            await asyncio.sleep(0.05)
+            self.assertEqual((calls, probe.done()), ([], False))
+            hook._slots.release()
+            await probe
+            movie = message(msg_id="2")
+            movie.parsed = ParsedResource(**{**ctx.parsed.__dict__, "media_type": "movie"})
+            await hook.run(movie)
+        self.assertEqual(calls, [(True, True), (False, True)])  # 在线程里读；电影只查状态，不列季集
+        self.assertEqual(ctx.meta["share"]["status"], "available")
+        self.assertEqual(movie.meta["share"]["status"], "error")  # 读取出错：记下状态，下次启动重读
+
+    async def test_correction_that_changes_what_to_read_is_reread(self):
+        """修正识别把电影改成剧集（或改了季）后，只查过状态的结果不能沿用 12 小时：补读时列出分享读季集。"""
+        from reelay.plugins import share_probe
+        reads = []
+
+        def inspect(parsed, read):
+            reads.append(read)
+            return {"status": "ok", "videos": 2, "season": 1, "episodes": [1, 2], "pairs": [[1, 1], [1, 2]]} \
+                if read else {"status": "available"}
+
+        hook = share_probe.ShareProbe()
+        ctx = message()
+        ctx.parsed = ParsedResource(**{**self.parsed.__dict__, "media_type": "movie"})
+        ctx.state = TaskState.PENDING_APPROVAL
+        with self.storage_scope(inspect):
+            await hook.run(ctx)
+            self.assertFalse(hook.needs_refresh(ctx))
+            ctx.parsed.media_type = "tv"  # 修正识别：其实是剧集，消息没写集数
+            self.assertTrue(hook.needs_refresh(ctx))
+            await hook.run(ctx)
+            self.assertEqual((ctx.meta["share"]["status"], ctx.meta["share"]["episodes"]), ("ok", [1, 2]))
+            self.assertFalse(hook.needs_refresh(ctx))
+            ctx.parsed.season = 2  # 改了季：分享里按季选集，要重读
+            self.assertTrue(hook.needs_refresh(ctx))
+        self.assertEqual(reads, [False, True])
 
     async def probe(self, ctx, describe):
         from reelay.plugins import share_probe
         hook = share_probe.ShareProbe()
         inspect = lambda parsed, read: describe(parsed) if read else {"status": "available"}  # noqa: E731
-        with patch.object(share_probe, "PROBE_INTERVAL", 0), self.storage_scope(inspect):
+        with self.storage_scope(inspect):
             self.assertTrue(await hook.run(ctx))
             return hook.needs_refresh(ctx)
+
+    async def test_backlog_is_read_concurrently_up_to_the_limit(self):
+        """停机后补拉的一批消息：同时读几个分享（请求频率由存储 Provider 限流），不再逐条排队、每条再等几秒。"""
+        from reelay.plugins import share_probe
+        hook = share_probe.ShareProbe()
+        running, peak, release = [0], [0], threading.Event()
+        lock = threading.Lock()
+
+        def inspect(parsed, read):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            release.wait(2)
+            with lock:
+                running[0] -= 1
+            return {"status": "available"}
+
+        contexts = []
+        for i in range(share_probe.PROBE_CONCURRENCY * 2):
+            ctx = message(msg_id=str(i))
+            ctx.parsed = ParsedResource(**{**self.parsed.__dict__, "episodes": [1]})
+            contexts.append(ctx)
+        with self.storage_scope(inspect):
+            probes = asyncio.gather(*(hook.run(ctx) for ctx in contexts))
+
+            async def saturated():
+                while peak[0] < share_probe.PROBE_CONCURRENCY:
+                    await asyncio.sleep(0.005)
+            await asyncio.wait_for(saturated(), 2)  # 有时限：读取没有进线程或被串行化时失败而不是挂住
+            await asyncio.sleep(0.05)
+            self.assertEqual(peak[0], share_probe.PROBE_CONCURRENCY)  # 同时读取的分享数有上限
+            release.set()
+            started = time.monotonic()
+            await asyncio.wait_for(probes, 2)
+        self.assertLess(time.monotonic() - started, 1)  # 没有固定的间隔等待
+        self.assertEqual({ctx.meta["share"]["status"] for ctx in contexts}, {"available"})
 
     async def test_hook_only_reads_series_without_episodes(self):
         calls = []
@@ -112,8 +207,7 @@ class TestShareProbe(PipelineCase):
         from reelay.providers.storage import P115Storage
 
         # 只提供凭证就绪标志，不提供客户端：电驴探测不应访问 115。
-        with patch("reelay.providers.storage.get_store", return_value=types.SimpleNamespace(has_cookie=True)):
-            storage = P115Storage()
+        storage = P115Storage(auth=types.SimpleNamespace(has_cookie=True))
         registry = Registry()
         registry.add_provider("storage", storage)
         cases = [
@@ -122,7 +216,7 @@ class TestShareProbe(PipelineCase):
             ("tv", ["Show.S01E01.mkv", "Show.S02E01.mkv"], None, [1], [[1, 1], [2, 1]],
              "读取电驴链接：2 个视频 2.0 GB，S01–S02 共 2 集"),
         ]
-        with runtime.scope({}, runtime.Services(self.store, lambda: [], registry)):
+        with runtime.scope({"defaults": {"storage": "p115"}}, runtime.Services(self.store, lambda: [], registry)):
             for media_type, names, season, episodes, pairs, summary in cases:
                 with self.subTest(media_type=media_type, names=names):
                     links = " ".join(f"ed2k://|file|{name}|1073741824|{i:032x}|/" for i, name in enumerate(names, 1))
@@ -139,7 +233,7 @@ class TestShareProbe(PipelineCase):
                     self.assertEqual(share["version"], PROBE_VERSION)
                     self.assertGreater(share["probed_at"], 0)
                     self.assertFalse(hook.needs_refresh(ctx))
-                    self.assertEqual(ctx.trail[-1].partition(" ")[2], summary)
+                    self.assertEqual(ctx.trail[-1].split(" ", 2)[2], summary)
                     self.assertEqual((ctx.parsed.season, ctx.parsed.episodes), (None, []))
 
     def test_movie_summary_omits_empty_episode_suffix(self):
@@ -202,8 +296,7 @@ class TestShareProbe(PipelineCase):
         pipeline = self.pipeline(registry=discover())
         gone = lambda self, parsed, *, describe: {"status": "unavailable", "note": "分享无法访问：访问码错误"}  # noqa: E731
         with patch("reelay.providers.storage.P115Storage.ready", lambda self: True), \
-                patch("reelay.providers.storage.P115Storage.inspect_share", gone), \
-                patch.object(share_probe, "PROBE_INTERVAL", 0):
+                patch("reelay.providers.storage.P115Storage.inspect_share", gone):
             self.assertEqual(await pipeline.refresh_metadata(), 1)
             self.assertEqual(await pipeline.refresh_metadata(), 0)
             stored = self.store.get_task(ctx.task_id)
@@ -220,10 +313,10 @@ class TestShareProbe(PipelineCase):
         client = types.SimpleNamespace(share_snap=lambda payload: snaps[payload["share_code"]])
         listed = []
         from reelay.providers.storage import P115Storage
-        storage = P115Storage()
-        storage._auth = types.SimpleNamespace(cookie_client=lambda: client)
-        with patch("reelay.providers.storage.describe_share", lambda fs, parsed: listed.append(parsed) or {"status": "ok"}), \
-                patch("p115client.P115ShareFileSystem", lambda *a: None, create=True):
+        storage = P115Storage(auth=types.SimpleNamespace(cookie_client=lambda: client))
+        with patch("reelay.providers.storage.p115.describe_share",
+                   lambda fs, parsed: listed.append(parsed) or {"status": "ok"}), \
+                patch("reelay.providers.storage.p115.P115Share", lambda *a: None):
             for code, read in (("gone", True), ("late", False)):
                 parsed = ParsedResource(**{**self.parsed.__dict__, "share_code": code})
                 self.assertEqual(storage.inspect_share(parsed, describe=read),
@@ -236,7 +329,7 @@ class TestShareProbe(PipelineCase):
         ctx = message()
         ctx.parsed, ctx.state = ParsedResource(**{**self.parsed.__dict__, "episodes": [3]}), TaskState.PENDING_APPROVAL
         with self.storage_scope(lambda parsed, read: {"status": "available"}):
-            ctx.ns("share").update(status="available", version=share_probe.PROBE_VERSION, probed_at=time.time())
+            await hook.run(ctx)
             self.assertFalse(hook.needs_refresh(ctx))
             ctx.ns("share")["probed_at"] = time.time() - share_probe.CHECK_TTL - 1  # 分享会过期：太久没查就重查
             self.assertTrue(hook.needs_refresh(ctx))
@@ -246,7 +339,7 @@ class TestShareProbe(PipelineCase):
 
 class TestShareCheck(unittest.TestCase):
     def test_one_request_returns_status_and_root_files(self):
-        from reelay.providers.storage import share_check
+        from reelay.providers.storage.drive import share_check
         snaps = []
         client = types.SimpleNamespace(share_snap=lambda payload: snaps.append(payload) or {
             "state": True, "data": {"shareinfo": {"forbid_reason": ""},
@@ -260,7 +353,7 @@ class TestShareCheck(unittest.TestCase):
 
     def test_root_videos_fill_resolution_source_and_size(self):
         """文件名没写分辨率时用 115 识别的清晰度（vdi 5 = 2160p、4 = 1080p，别的值不认）；片源按文件名。"""
-        from reelay.providers.storage import share_root_facts
+        from reelay.providers.storage.selection import share_root_facts
         plain = [{"name": f"在你灿烂的季节(2026) - S01E0{i} - 第 {i} 集.mkv", "size": 2 * 1024 ** 3, "vdi": 4}
                  for i in (7, 8)]
         self.assertEqual(share_root_facts([*plain, {"name": "封面.jpg", "size": 1, "vdi": None}], True),
@@ -288,7 +381,7 @@ class TestMultiSeasonAndShareProbe(ServiceCase):
     def stored(self, pairs, msg_id="s", title="剧"):
         ctx = tv_ctx(msg_id=msg_id, title=title, season=None, episodes=sorted({e for _, e in pairs}))
         ctx.save_dir_cid, ctx.result = "2", {"storage_verified": True}
-        ctx.ns("storage").update(manifest={"pairs": [list(p) for p in pairs]}, identity={
+        ctx.ns("storage").update(provider="p115", manifest={"pairs": [list(p) for p in pairs]}, identity={
             "cid": "2", "share_code": f"s{msg_id}", "title": title, "season": None,
             "episodes": sorted({e for _, e in pairs}), "pairs": [list(p) for p in pairs]})
         ctx.state = TaskState.STORED

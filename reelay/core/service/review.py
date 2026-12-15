@@ -108,7 +108,18 @@ class ReviewMixin(ServiceBase):
         """裁决时管理台给出的建议动作，记入样本以统计「按建议处理」的比例。"""
         if not ctx.parsed or not self.pipeline.cfg["ai"]["advice"]:
             return None
-        return self._advice_facts(ctx, self._advice_context() if context is None else context)[1]
+        return self._advice_facts(ctx, self._advice_context(self._version_siblings(ctx))
+                                  if context is None else context)[1]
+
+    def _version_siblings(self, ctx: PipelineContext) -> list[PipelineContext]:
+        """与 ctx 同一作品的待审批任务（含它自己）：单条裁决只需比较这些版本，不必加载整个收件箱。"""
+        p = ctx.parsed
+        show = inbox.show_key(p.title, p.raw_fields.get("tmdbid")) if p else None
+        if show is None:
+            return [ctx]
+        ids = [task_id for task_id, title, tmdbid in self.store.task_shows(TaskState.PENDING_APPROVAL)
+               if task_id != ctx.task_id and inbox.show_key(title, tmdbid) == show]
+        return [ctx, *self.store.task_contexts(ids)]
 
     async def phrase_advice(self, task_ids: list[str]) -> dict[str, dict]:
         """为待审批任务生成 AI 措辞的建议理由并缓存（事实变化后重新生成）；AI 不可用时返回空。"""

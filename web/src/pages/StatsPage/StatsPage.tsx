@@ -334,7 +334,7 @@ export default function StatsPage() {
   }
 
   return (
-    <Page title="统计" description="时间范围作用于每日任务、来源质量与 AI 调用；顶部指标、片名排行与状态分布为累计数据。" actions={actions}>
+    <Page title="数据统计" description="时间范围作用于每日任务、来源质量与 AI 调用；顶部指标、片名排行与状态分布为累计数据。" actions={actions}>
       {body}
     </Page>
   );

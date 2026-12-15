@@ -7,10 +7,12 @@ import os
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable
 
+from ....core import filelock
 from ....core.contracts import StorageBusy
 from .errors import (
     AUTH_ERRNOS,
@@ -19,14 +21,20 @@ from .errors import (
     OAUTH_LIFETIME_SEC,
     OAUTH_REFRESH_ADVANCE_SEC,
     OPEN_AUTH_CODES,
-    QPS_DEFAULTS,
+    OPEN_REFRESH_THROTTLED,
+    error_codes,
+    failed,
     is_auth_error,
+    rejected,
 )
 from .qr import _QrMixin
-from .rate import _RateGate, _TrafficMixin
+from .rate import LANES, _RateGate, _TrafficMixin
 from .writes import _WritesMixin
 
 log = logging.getLogger("reelay.115auth")
+
+# 开放平台说令牌换得太频繁（40140117）后，这么多秒内不再去换：写请求直接改用 cookie，不再每次先撞一次
+REFRESH_THROTTLE_SEC = 300
 
 
 class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
@@ -36,14 +44,15 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
         self.path = Path(cred_file) if cred_file is not None else None
         self._lock = threading.RLock()
         self._refresh_lock = threading.Lock()
+        self._refresh_throttled_until = 0.0  # 见 REFRESH_THROTTLE_SEC
+        self._file_sig = self._signature()  # 先取签名再读：读的期间被替换，下次热加载会再读一遍
         try:
             self._data: dict[str, Any] = self._read_file()
         except RuntimeError as exc:  # 文件坏了：先按未配置运行，修改时不覆盖它（见 _update）
             log.warning("%s", exc)
             self._data = {}
-        self._file_mtime = self.path.stat().st_mtime if self.path and self.path.is_file() else 0.0
         # MoviePilot 风格的请求治理：文件 API 与分享 API 分级限流，触发风控后全通道冷却。
-        self._gates = {lane: _RateGate(self._qps(lane)) for lane in QPS_DEFAULTS}
+        self._gates = {lane: _RateGate() for lane in LANES}
         self._cooldown_lock = threading.Lock()
         self._cooldown_until = 0.0
         self._cooldown_reason = ""
@@ -57,10 +66,8 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
         self.oauth_checked_at = 0.0
         self._cookie_client = None
         self._open_client = None
-        # 进行中的开放平台扫码会话：uid -> {sign,time,app_id,created_at}
-        self._qr_pending: dict[str, dict[str, Any]] = {}
-        # 进行中的 Cookie 扫码会话：uid -> {sign,time,app,created_at}
-        self._cookie_qr_pending: dict[str, dict[str, Any]] = {}
+        # 进行中的扫码会话：扫码种类（cookie / oauth）→ uid → 会话（见 qr.py）
+        self._qr_pending: dict[str, dict[str, dict[str, Any]]] = {}
 
     # ------------------------------------------------------------------ #
     # 持久化
@@ -79,21 +86,26 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
             raise RuntimeError(f"115 凭证文件 {self.path.name} 格式无效，请检查或删除后重新扫码")
         return data
 
-    @contextmanager
     def _file_lock(self):
-        """跨进程互斥修改凭证文件（Web 扫码与 Worker 刷新令牌可能同时写）。"""
+        """跨进程互斥修改凭证文件（Web 扫码与 Worker 刷新令牌可能同时写），锁文件 <凭证文件>.lock。
+
+        锁顺序：_refresh_lock → 刷新锁（<凭证文件>.refresh.lock）→ _lock → 本锁，各处都按这个顺序拿。
+        """
+        return filelock.exclusive(self.path) if self.path is not None else nullcontext()
+
+    def _signature(self) -> tuple[int, int, int] | None:
+        """凭证文件的变更签名 (mtime_ns, 大小, inode)；文件不存在或没有文件时为 None。
+
+        每次写入都是新文件原子替换旧文件，inode 必然变化：即使 NAS 上 mtime 精度很粗、或另一个进程
+        恰好在同一时刻写入，签名也不同。只比较是否相等，不比较新旧。
+        """
         if self.path is None:
-            yield
-            return
-        lock_path = self.path.with_suffix(self.path.suffix + ".lock")
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with lock_path.open("a+b") as fh:
-            import fcntl
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            return None
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return st.st_mtime_ns, st.st_size, st.st_ino
 
     def _update(self, change: Callable[[dict[str, Any]], None]) -> None:
         """在文件锁下读取最新内容、修改并原子写回；同时更新进程内的副本。"""
@@ -104,7 +116,11 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
             self._data = data
 
     def _write_file(self, data: dict[str, Any]) -> None:
-        """写临时文件（创建即为 600）、fsync 后原子替换，中断不会留下半个文件。"""
+        """写临时文件（创建即为 600）、fsync 后原子替换，中断不会留下半个文件。
+
+        签名取自写好的临时文件本身（替换不改变 inode 与 mtime）：替换之后再 stat 的话，另一个进程
+        在这两步之间的写入会被当成自己写的，再也不会热加载。
+        """
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,36 +131,50 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
                 json.dump(data, output, ensure_ascii=False, indent=2)
                 output.flush()
                 os.fsync(output.fileno())
+                st = os.fstat(output.fileno())
             temporary.replace(self.path)
         finally:
             temporary.unlink(missing_ok=True)
-        self._file_mtime = self.path.stat().st_mtime
+        self._file_sig = (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def reload_if_changed(self) -> bool:
-        """跨进程热加载：Web 扫码落 token 后，Worker 无需重启即可采用。"""
+        """跨进程热加载：Web 扫码落 token 后，Worker 无需重启即可采用。
+
+        凭证文件被删除时清掉内存里的凭证（按未登录处理），不继续用旧的；哪一种凭证变了，就丢掉它的客户端与探活结果
+        （探活结果说的是旧凭证）。文件损坏时继续用已加载的凭证。
+        """
         if self.path is None:
             return False
-        try:
-            mtime = self.path.stat().st_mtime
-        except FileNotFoundError:
-            return False
         with self._lock:
-            if mtime <= self._file_mtime:
+            # 签名必须在锁内取：锁外取到「文件不存在」后，另一个线程扫码保存了凭证并记下新签名，
+            # 这里再拿旧签名比对，会把刚保存的凭证当成文件被删而清空
+            signature = self._signature()
+            if signature == self._file_sig:
                 return False
-            try:
-                data = self._read_file()
-            except RuntimeError as exc:
-                log.warning("%s；继续使用已加载的凭证", exc)
-                return False
+            if signature is None:
+                data: dict[str, Any] = {}
+                log.warning("115 凭证文件 %s 已被删除，按未登录处理", self.path.name)
+            else:
+                try:
+                    data = self._read_file()
+                except RuntimeError as exc:
+                    log.warning("%s；继续使用已加载的凭证", exc)
+                    return False
             prev = self._data
             self._data = data
-            self._file_mtime = mtime
+            self._file_sig = signature
             if data.get("cookies") != prev.get("cookies"):
                 self._cookie_client = None
-            if (data.get("access_token"), data.get("refresh_token"), data.get("app_id")) != (
-                    prev.get("access_token"), prev.get("refresh_token"), prev.get("app_id")):
+                self.cookie_state, self.cookie_error, self.cookie_checked_at = AuthState.UNKNOWN, "", 0.0
+            if self._oauth_identity(data) != self._oauth_identity(prev):
                 self._open_client = None
+                self.oauth_state, self.oauth_error, self.oauth_checked_at = AuthState.UNKNOWN, "", 0.0
+                self._refresh_throttled_until = 0.0  # 换令牌的退避说的是旧令牌
             return True
+
+    @staticmethod
+    def _oauth_identity(data: dict[str, Any]) -> tuple:
+        return data.get("access_token"), data.get("refresh_token"), data.get("app_id")
 
     # ------------------------------------------------------------------ #
     # cookie
@@ -190,7 +220,11 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
             return self._cookie_client
 
     def ping_cookie(self, force: bool = False) -> str:
-        """用最轻量的只读 webapi 探活，更新并返回 cookie 鉴权状态；风控冷却期间不探活，保持上次的结果。"""
+        """用最轻量的只读 webapi 探活 cookie，返回这次探出的状态；不强制时 10 分钟内探过就返回上次的结果。
+
+        没有配置 cookie 时为 UNKNOWN。风控冷却期间不发请求：返回 UNKNOWN（这次没有探出结果，调用方不能据此恢复），
+        记下的状态保持不变。
+        """
         if not force and time.time() - self.cookie_checked_at < 600 \
                 and self.cookie_state != AuthState.UNKNOWN:
             return self.cookie_state
@@ -202,9 +236,9 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
         try:
             state, error = self._probe(client)
         except StorageBusy:
-            return self.cookie_state
+            return AuthState.UNKNOWN
         self.cookie_state, self.cookie_error, self.cookie_checked_at = state, error, time.time()
-        return self.cookie_state
+        return state
 
     def probe_cookies(self, cookies: str) -> tuple[str, str]:
         """不保存，先用这组 cookie 探活一次：返回 (AuthState, 错误说明)。风控冷却中抛 StorageBusy。"""
@@ -213,16 +247,23 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
 
     @staticmethod
     def _probe(client) -> tuple[str, str]:
+        return CredentialStore._classify(lambda: client.fs_files({"cid": 0, "limit": 1, "offset": 0}), AUTH_ERRNOS)
+
+    @staticmethod
+    def _classify(call: Callable[[], Any], codes: set[int]) -> tuple[str, str]:
+        """发一次只读探活请求，返回 (AuthState, 错误说明)：codes 里的错误码、HTTP 401 等为 EXPIRED，其余失败为 ERROR。
+        风控冷却中（请求没有发出）抛 StorageBusy。"""
         try:
-            resp = client.fs_files({"cid": 0, "limit": 1, "offset": 0})
-            if isinstance(resp, dict) and resp.get("state", True) is False:
-                raise RuntimeError(str(resp))
-            return AuthState.ACTIVE, ""
+            resp = call()
         except StorageBusy:
             raise
         except Exception as exc:  # noqa: BLE001
-            msg = str(exc)
-            return (AuthState.EXPIRED if is_auth_error(msg, AUTH_ERRNOS) else AuthState.ERROR), msg[:200]
+            return (AuthState.EXPIRED if is_auth_error(exc, codes) else AuthState.ERROR), str(exc)[:200]
+        if not isinstance(resp, Mapping):
+            return AuthState.ERROR, f"115 回应格式异常：{str(resp)[:150]}"
+        if failed(resp):
+            return (AuthState.EXPIRED if is_auth_error(resp, codes) else AuthState.ERROR), rejected(resp) or ""
+        return AuthState.ACTIVE, ""
 
     # ------------------------------------------------------------------ #
     # OAuth token
@@ -256,6 +297,7 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
 
         with self._lock:
             self._update(change)
+            self._refresh_throttled_until = 0.0  # 新令牌（重新授权或续期成功）：之前的换令牌退避作废
             if reset_client:
                 self._open_client = None
                 self.oauth_state, self.oauth_error, self.oauth_checked_at = (
@@ -269,100 +311,117 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
         with self._lock:
             self._update(change)
             self._open_client = None
+            self._refresh_throttled_until = 0.0
             self.oauth_state, self.oauth_error, self.oauth_checked_at = (
                 AuthState.UNKNOWN, "", 0.0)
 
     def open_client(self):
-        """返回可用的 P115OpenClient（无 token 返回 None）。
+        """返回可用的 P115OpenClient（没有 token 返回 None），懒加载、可热重建。
 
-        用子类包装 refresh，token 刷新成功后回写磁盘；构造时禁止命令行
-        二维码交互（授权一律走 Web 开放平台扫码流程）。
+        只有 refresh_token 时先在刷新锁下换出 access_token（见 _rotate_tokens），再用两个令牌构造客户端：构造时不发请求，
+        也不会弹命令行二维码（授权一律走 Web 开放平台扫码）。客户端自动续期（SDK 遇到 access_token 失效时）同样走
+        _rotate_tokens：经过请求治理，并在刷新锁下进行。
         """
         if not self.has_oauth:
             return None
         with self._lock:
             if self._open_client is not None:
                 return self._open_client
-            base_access = str(self._data.get("access_token") or "")
-            base_refresh = str(self._data.get("refresh_token") or "")
+            access = str(self._data.get("access_token") or "")
+            refresh = str(self._data.get("refresh_token") or "")
             app_id = self.app_id
+        if not access:
+            access, refresh = self._rotate_tokens("")
         from p115client import P115OpenClient
 
         store = self
-        ManagedBase = self._managed_client_class(P115OpenClient)
 
-        class _ManagedOpenClient(ManagedBase):
-            def refresh_access_token(self, /, async_=False, **kw):  # noqa: ANN001
+        class _ManagedOpenClient(self._managed_client_class(P115OpenClient)):
+            def refresh_access_token(self, /, async_=False, **request_kwargs):  # noqa: ANN001
                 if async_:
                     raise NotImplementedError("Reelay 只使用同步的 115 客户端（在线程里调用）")
-                # 统一锁顺序：_refresh_lock → _refresh_file_lock → _lock，避免与 open_client 形成 AB-BA 死锁
-                with store._refresh_lock:
-                    with store._refresh_file_lock():
-                        store.reload_if_changed()
-                        # 另一个线程/进程已轮换 token 时直接采用最新值，不再重复刷新旧 refresh_token。
-                        if store.access_token and store.access_token != self.access_token:
-                            self.access_token = store.access_token
-                            self.refresh_token = store.refresh_token
-                            with store._lock:
-                                store._open_client = self
-                            return {"access_token": self.access_token,
-                                    "refresh_token": self.refresh_token}
-                        data = super().refresh_access_token(async_=False, **kw)
-                        # 自动续期不销毁正在复用的客户端缓存，也不重置探活状态
-                        store.save_tokens(data["access_token"], data["refresh_token"], reset_client=False)
-                        log.info("115 OAuth access_token 已自动续期并回写")
-                        return data
+                self.access_token, self.refresh_token = store._rotate_tokens(self.access_token, **request_kwargs)
+                with store._lock:
+                    store._open_client = self  # 这个客户端拿着最新的令牌
+                return {"access_token": self.access_token, "refresh_token": self.refresh_token}
 
-        # 在锁外构造客户端，避免构造期间触发刷新或网络请求时反向争抢 _refresh_lock
-        client = _ManagedOpenClient(base_access, base_refresh, app_id,
-                                    console_qrcode=False)
-        if client.access_token and client.access_token != base_access:
-            self.save_tokens(client.access_token, client.refresh_token, app_id, reset_client=False)
+        client = _ManagedOpenClient(access, refresh, app_id, console_qrcode=False)
         with self._lock:
             if self._open_client is None:
                 self._open_client = client
             return self._open_client
 
+    def _rotate_tokens(self, stale_access: str, **request_kwargs) -> tuple[str, str]:
+        """用 refresh_token 换一组新令牌并回写，返回 (access_token, refresh_token)。
+
+        锁顺序 _refresh_lock → 刷新锁（<凭证文件>.refresh.lock）→ _lock → 文件锁：同一时刻只有一个线程、一个进程
+        消费 refresh_token。另一个线程或进程已经换过（磁盘上的 access_token 不再是 stale_access）时直接采用最新值，
+        不再拿作废的旧 refresh_token 去换。请求经过请求治理：限流，风控冷却期间不发（StorageBusy）。
+        """
+        from p115client import P115OpenClient, check_response
+        with self._refresh_lock, self._refresh_file_lock():
+            self.reload_if_changed()
+            access, refresh = self.access_token, self.refresh_token
+            if access and access != stale_access:
+                return access, refresh
+            if not refresh:
+                raise RuntimeError("115 OAuth 没有 refresh_token，无法续期，请在管理台重新扫码授权")
+            wait = self._refresh_throttled_until - time.time()
+            if wait > 0:  # 错误码与 115 的一致：调用方照常据此改用 cookie（见 OPEN_FALLBACK_CODES）
+                raise RuntimeError(f"115 开放平台令牌换取过于频繁，{int(wait) + 1} 秒内改用 cookie"
+                                   f"（errno: {OPEN_REFRESH_THROTTLED}）")
+            try:
+                resp = self._governed("open", lambda: P115OpenClient.login_refresh_token_open(refresh, **request_kwargs))
+                data = check_response(resp)["data"]
+            except Exception as exc:
+                if OPEN_REFRESH_THROTTLED in error_codes(exc):  # 只认错误码：令牌真失效时不能退避
+                    self._refresh_throttled_until = time.time() + REFRESH_THROTTLE_SEC
+                raise
+            # 自动续期不销毁正在复用的客户端，也不重置探活状态
+            self.save_tokens(data["access_token"], data["refresh_token"], reset_client=False)
+            log.info("115 OAuth access_token 已续期并回写")
+            return data["access_token"], data["refresh_token"]
+
     def refresh_oauth_if_due(self, force: bool = False) -> bool:
-        """到期前主动续期；refresh_token 轮换后由 managed client 立即回写。"""
+        """到期前主动续期（经过请求治理，风控冷却中抛 StorageBusy）；续期了返回 True。正在复用的客户端换上新令牌。"""
         self.reload_if_changed()
         if not self.has_oauth:
             return False
         expires = float(self._data.get("oauth_expires_at") or 0)
-        advance = OAUTH_REFRESH_ADVANCE_SEC
-        if not force and expires and time.time() < expires - advance:
+        if not force and expires and time.time() < expires - OAUTH_REFRESH_ADVANCE_SEC:
             return False
-        client = self.open_client()
-        if client is None:
-            return False
-        client.refresh_access_token()
+        access, refresh = self._rotate_tokens(self.access_token)
+        with self._lock:
+            if self._open_client is not None:
+                self._open_client.access_token, self._open_client.refresh_token = access, refresh
         return True
 
     def ping_oauth(self, force: bool = False) -> str:
-        """对开放平台做一次最轻量探活（列根目录 1 条）。"""
+        """对开放平台做一次最轻量探活（列根目录 1 条），返回这次探出的状态；不强制时 10 分钟内探过就返回上次的结果。
+
+        没有配置 OAuth 时为 UNKNOWN；令牌换不出来（刷新失败）按失败原因判 EXPIRED 或 ERROR。风控冷却期间不发请求：
+        返回 UNKNOWN，记下的状态保持不变（同 ping_cookie）。
+        """
         if not force and time.time() - self.oauth_checked_at < 600 \
                 and self.oauth_state != AuthState.UNKNOWN:
             return self.oauth_state
-        try:
+        if not self.has_oauth:
+            self.oauth_state, self.oauth_error = AuthState.UNKNOWN, "未配置 OAuth"
+            self.oauth_checked_at = 0.0
+            return self.oauth_state
+
+        def list_root():
             client = self.open_client()
             if client is None:
-                self.oauth_state, self.oauth_error = AuthState.UNKNOWN, "未配置 OAuth"
-                self.oauth_checked_at = 0.0
-                return self.oauth_state
-            resp = client.fs_files_open({"cid": 0, "limit": 1})
-            if isinstance(resp, dict) and resp.get("state", True) is False:
-                raise RuntimeError(str(resp))
-            self.oauth_state, self.oauth_error = AuthState.ACTIVE, ""
+                raise RuntimeError("未配置 OAuth")
+            return client.fs_files_open({"cid": 0, "limit": 1})
+
+        try:
+            state, error = self._classify(list_root, OPEN_AUTH_CODES)
         except StorageBusy:
-            return self.oauth_state
-        except Exception as exc:  # noqa: BLE001
-            msg = str(exc)
-            if is_auth_error(msg, OPEN_AUTH_CODES):
-                self.oauth_state, self.oauth_error = AuthState.EXPIRED, msg[:200]
-            else:
-                self.oauth_state, self.oauth_error = AuthState.ERROR, msg[:200]
-        self.oauth_checked_at = time.time()
-        return self.oauth_state
+            return AuthState.UNKNOWN
+        self.oauth_state, self.oauth_error, self.oauth_checked_at = state, error, time.time()
+        return state
 
     # ------------------------------------------------------------------ #
     def _observed_side(self, *, configured: bool, local_state: str, local_error: str, local_checked: float,

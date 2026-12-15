@@ -32,6 +32,35 @@ class TestDecision(unittest.TestCase):
         d = self.reg.get_provider("decision", "default")
         self.assertEqual(asyncio.run(d.decide(self._ctx(share=None))), Decision.SKIP)
 
+    def test_missing_link_text_follows_the_storage_not_its_name(self):
+        """缺链接时的说明：存储自己提取链接（extract_links）时是「可用分享链接」，否则是内置规则认的 115 与电驴链接；
+        不按存储名写死，新加的存储不用改这里。"""
+        from reelay.core import runtime
+        from reelay.core.registry import Registry
+
+        class Custom:
+            name = "p115"  # 名字与内置的一样也不影响：只看是否自带提取规则
+
+            @staticmethod
+            def extract_links(text, urls):
+                return None
+
+        class Builtin:
+            name = "anything"
+
+        d = self.reg.get_provider("decision", "default")
+        for storage, expected in ((Custom(), "过滤：无可用分享链接"), (Builtin(), "过滤：无 115 链接或电驴链接"),
+                                  (None, "过滤：无 115 链接或电驴链接")):
+            registry = Registry()
+            if storage is not None:
+                registry.add_provider("storage", storage)
+            ctx = self._ctx(share=None)
+            ctx.source_rule["storage"] = getattr(storage, "name", "missing")
+            with self.subTest(storage=type(storage).__name__), \
+                    runtime.scope(self.cfg, runtime.Services(None, lambda: [], registry)):
+                self.assertEqual(asyncio.run(d.decide(ctx)), Decision.SKIP)
+                self.assertTrue(ctx.trail[-1].endswith(expected), ctx.trail[-1])
+
     def test_low_confidence_ask(self):
         d = self.reg.get_provider("decision", "default")
         self.assertEqual(asyncio.run(d.decide(self._ctx(conf=0.2, mode="auto"))), Decision.ASK)

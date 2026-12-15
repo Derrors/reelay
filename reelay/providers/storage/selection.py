@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-import time
 from typing import Any
 
 from ...core import ai, assist, release, runtime
@@ -18,10 +17,9 @@ _MULTIPART_RE = re.compile(r'(?i)(?<![a-z])(?:cd|disc|disk|part|pt)[ ._\-]*\d|[�
 
 # 只读描述分享时最多列出的目录数：逐集一个目录的大合集要几百次请求，容易触发 115 风控。
 DESCRIBE_MAX_DIRS = 20
-# 115 表示分享本身不可用（而非临时网络错误）的提示语。
-_SHARE_GONE = ('访问码', '提取码', '取消', '不存在', '过期', '失效', '删除', '违规', '禁止')
+# 115 表示分享本身不可用（而非临时网络错误、登录失效）的提示语。
+SHARE_GONE = ('访问码', '提取码', '取消', '不存在', '过期', '失效', '删除', '违规', '禁止')
 
-SHARE_ROOT_LIMIT = 20  # 查询分享状态时顺带列出的根目录项数
 # 115 识别的视频清晰度（分享列表的 vdi）：只认核对过的两档（对照文件名里写明 2160p、1080p 的分享）
 VDI_RESOLUTION = {5: '2160p', 4: '1080p'}
 
@@ -142,7 +140,7 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     return {'files': files, 'episodes': episodes, 'season': season, 'pairs': [list(pair) for pair in wanted]}
 
 
-def _file_record(item: dict) -> dict:
+def file_record(item: dict) -> dict:
     return {'id': str(item['id']), 'name': item.get('name', ''),
             'size': item.get('size'), 'sha1': item.get('sha1') or None,
             'is_dir': bool(item.get('is_directory') or item.get('is_dir'))}
@@ -167,7 +165,7 @@ def describe_share(share_fs, parsed, *, max_dirs: int = DESCRIBE_MAX_DIRS) -> di
         except Exception as exc:
             detail = next((a.get('error') or a.get('message') for a in getattr(exc, 'args', ())
                            if isinstance(a, dict)), None) or str(exc)
-            if listed == 0 and any(word in detail for word in _SHARE_GONE):
+            if listed == 0 and any(word in detail for word in SHARE_GONE):
                 return {'status': 'unavailable', 'note': f'分享无法访问：{detail[:60]}'}
             raise
         listed += 1
@@ -177,7 +175,7 @@ def describe_share(share_fs, parsed, *, max_dirs: int = DESCRIBE_MAX_DIRS) -> di
                     return {'status': 'issue', 'videos': len(videos), 'note': '分享目录过深，不能完整核验视频清单'}
                 queue.append((item['id'], depth + 1))
             elif is_video(item.get('name', '')):
-                videos.append(_file_record(item))
+                videos.append(file_record(item))
     return _describe_videos(videos, parsed)
 
 
@@ -191,51 +189,6 @@ def _describe_videos(videos: list[dict], parsed) -> dict[str, Any]:
     except NeedsManual as exc:
         result.update(status='issue', note=str(exc))
     return result
-
-
-def business_error(exc: Exception) -> str | None:
-    """115 明确拒绝请求时（响应 state 为 false）返回错误信息；网络错误、超时等结果不明的返回 None。"""
-    for arg in getattr(exc, 'args', ()):
-        if isinstance(arg, dict) and arg.get('state') is False:
-            return str(arg.get('error') or arg.get('msg') or f"errno {arg.get('errno')}")[:100]
-    return None
-
-
-def share_check(client, share_code: str, receive_code: str | None) -> tuple[str | None, list[dict], bool]:
-    """（不可用的原因或 None, 分享根目录的条目, 根目录是否列全）。同一次请求顺带列出根目录前 20 项，不多调 115。
-
-    条目是 ``{name, size, vdi}``：size 是文件大小，vdi 是 115 识别的视频清晰度（见 VDI_RESOLUTION），没有时为 None。
-    """
-    try:
-        resp = client.share_snap({'share_code': share_code, 'receive_code': receive_code or '', 'cid': 0,
-                                  'limit': SHARE_ROOT_LIMIT})
-    except Exception as exc:
-        reason = business_error(exc)
-        if reason is None:
-            raise
-        return reason, [], False
-    if not resp.get('state'):
-        return str(resp.get('error') or resp.get('msg') or '分享无法访问')[:100], [], False
-    data = resp.get('data') or {}
-    info = data.get('shareinfo') or {}
-    if info.get('forbid_reason'):
-        return str(info['forbid_reason'])[:100], [], False
-    expire = str(info.get('expire_time') or '')
-    if expire.isdigit() and 0 < int(expire) < time.time():
-        return '链接已过期', [], False
-    listed = [item for item in data.get('list') or [] if isinstance(item, dict)]
-    entries = [{'name': str(item.get('n') or item.get('name') or ''),
-                'size': item.get('s') if type(item.get('s')) is int else None,
-                'vdi': item.get('vdi') if type(item.get('vdi')) is int else None} for item in listed]
-    return None, [entry for entry in entries if entry['name']], len(listed) < SHARE_ROOT_LIMIT
-
-
-def share_problem(client, share_code: str, receive_code: str | None) -> str | None:
-    """分享不可用时返回 115 给出的原因（如「链接已过期」），可用返回 None。只读，一次请求。
-
-    列出分享内容不能说明分享可用：过期的分享仍能列出文件，转存时才被拒绝。
-    """
-    return share_check(client, share_code, receive_code)[0]
 
 
 def share_root_facts(entries: list[dict], complete: bool) -> dict[str, Any]:
@@ -289,7 +242,7 @@ def _landing_progress(expected: list[dict], actual: list[dict]) -> dict | None:
             'missing': [x['name'] for x in expected if x['name'] not in arrived]}
 
 
-def _verified_files(expected: list[dict], actual: list[dict]) -> list[dict]:
+def verified_files(expected: list[dict], actual: list[dict]) -> list[dict]:
     """独占目录中必须恰好出现清单全部文件，数量、名称、大小和可用 SHA1 一致。
 
     只到了一部分（到的都对得上）时，异常带上 ``partial``（已到几个、缺哪些），管理台据此提供
@@ -363,6 +316,18 @@ class ShareStorage(ai.UsesAI):  # 转人工前的 AI 兜底
                 'requested': len(manifest['files']), 'landed': landed,
                 'saved_files': [x['name'] for x in landed], 'verified': True,
                 'storage_verified': True, **extra}
+
+    def _full_receipt(self, manifest: dict, staged: list[dict]) -> dict[str, Any]:
+        """暂存目录里的文件（file_record 结构）恰好是清单的全部文件时出回执，否则抛 TransferUncertain。"""
+        return self._receipt(manifest, verified_files(manifest['files'], staged))
+
+    def _partial_receipt(self, manifest: dict, staged: list[dict]) -> dict[str, Any]:
+        """人工选了「按已到的文件继续」：暂存目录里的文件都与清单对得上就按这些文件出回执，
+        回执的 missing 是没到的文件名（都到了时为空）；有对不上的文件或目录时抛 TransferUncertain。"""
+        progress = _landing_progress(manifest['files'], staged)
+        if not progress:
+            raise TransferUncertain('暂存目录里的文件与转存清单对不上，不能按已到的文件继续，请核验')
+        return {**self._receipt(manifest, progress['landed']), 'missing': progress['missing']}
 
 
 def drive_entry(item: dict) -> dict[str, Any]:

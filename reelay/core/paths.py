@@ -51,8 +51,3 @@ def use_data_dir(data_dir: Path | None) -> None:
     _data_dir = data_dir
     for listener in _listeners:
         listener()
-
-
-def reset_data_dir() -> None:
-    """清除进程级数据目录设置，恢复为无目录的内存态（主要给测试清理用）。"""
-    use_data_dir(None)

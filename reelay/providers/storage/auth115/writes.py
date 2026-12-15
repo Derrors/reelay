@@ -2,12 +2,102 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from ....core.contracts import StorageBusy
-from .errors import OPEN_AUTH_CODES, _not_sent, _rejected, _still_busy, is_auth_error
+from .errors import (
+    NO_COOKIE,
+    OPEN_FALLBACK_CODES,
+    failed,
+    is_auth_error,
+    is_missing,
+    not_sent,
+    rejected,
+    rejection,
+    response_codes,
+    response_message,
+    still_busy,
+)
 
 log = logging.getLogger("reelay.115auth")
+
+DIR_EXISTS = 20004  # 115 的「该目录名称已存在」：同一目录下不允许同名目录
+_ID_KEYS = ("file_id", "cid", "id", "category_id")  # 建目录回应里新目录 ID 可能在的字段
+
+
+class WriteRejected(RuntimeError):
+    """115 明确拒绝了写请求（回应 state 为假）：请求没有执行。``response`` 是 115 的回应。"""
+
+    def __init__(self, what: str, reason: str, response: Any) -> None:
+        super().__init__(f"115 拒绝{what}：{reason}")
+        self.response = response
+
+
+class WriteTargetMissing(WriteRejected, FileNotFoundError):
+    """115 拒绝写请求，因为要操作的文件或目录（含父目录、目标目录）已不存在：请求没有执行。
+
+    是 FileNotFoundError，与 ``library()`` 的契约一致：整理据此重新找或建目录后再试。
+    """
+
+
+class NoWriteCredentials(RuntimeError):
+    """OAuth 不可用，也没有 cookie：写请求没有发出。"""
+
+
+class MkdirUnresolved(RuntimeError):
+    """建目录请求已经发出，却拿不到新目录的 ID（回应里没有、给出的 ID 对不上、响应中断，或 115 说同名目录已存在）。
+
+    调用方要读回父目录按名字找（见 ``drive.make_dir``），绝不能再发一次建目录请求，否则会多出同名目录。
+    """
+
+
+def _dir_exists(resp: Any) -> bool:
+    if not isinstance(resp, Mapping):
+        return False
+    return DIR_EXISTS in response_codes(resp) or "已存在" in response_message(resp)
+
+
+def _created_id(resp: Any, parent: int) -> int | None:
+    """建目录回应里的新目录 ID（webapi 在外层的 cid / file_id，开放平台在 data.file_id）；拿不准时为 None。
+
+    回应里出现的 ID 必须一致、是正整数且不是父目录：出现 0（根目录）、父目录或互相矛盾的 ID 都按拿不准算，
+    由调用方读回父目录按名字找，绝不会把根目录或父目录当成新目录。
+    """
+    if not isinstance(resp, Mapping):
+        return None
+    found = set()
+    for source in (resp, resp.get("data")):
+        if isinstance(source, Mapping):
+            for key in _ID_KEYS:
+                value = source.get(key)
+                if type(value) is int or (isinstance(value, str) and value.isdecimal()):
+                    found.add(int(value))
+    if len(found) != 1:
+        return None
+    fid = found.pop()
+    return fid if fid > 0 and fid != parent else None
+
+
+def _refusal(what: str, resp: Mapping) -> Exception:
+    """115 拒绝了写请求（没有执行）时该抛的异常：还在执行上一个操作抛 StorageBusy（到点再试），
+    要操作的文件或目录已不存在抛 WriteTargetMissing，其余抛 WriteRejected。
+    风控的拒绝到不了这里：请求治理在触发冷却的那一次就抛 RiskRefused（StorageBusy）。"""
+    reason = rejected(resp) or ""
+    busy = still_busy(what, reason)
+    if busy:
+        return busy
+    if is_missing(resp):
+        return WriteTargetMissing(what, reason, resp)
+    return WriteRejected(what, reason, resp)
+
+
+def _unsent_failure(what: str, exc: Exception) -> Exception | None:
+    """写请求抛出的异常里能确定请求没有执行的情况（115 的业务拒绝、还在执行上一个操作）；结果不明时为 None。"""
+    refused = rejection(exc)
+    if refused is not None:
+        return _refusal(what, refused)
+    return still_busy(what, str(exc))
 
 
 class _WritesMixin:
@@ -16,8 +106,9 @@ class _WritesMixin:
     def _open_write(self, what: str, call: Callable[[Any], Any]) -> tuple[bool, Any]:
         """用 OAuth 发一次写请求，返回 (是否已执行, 响应)。
 
-        没有 OAuth、令牌失效或连接没建立（请求确定没有发出）时返回 (False, None)，调用方改走 cookie；
-        115 明确拒绝时抛出原因；结果不明（如超时）时原样抛出，由调用方读回核验后再决定，不能换条路再发一次。
+        没有 OAuth、令牌失效、换令牌太频繁或连接没建立（请求确定没有发出或没有执行）时返回 (False, None)，
+        调用方改走 cookie；115 明确拒绝时抛 WriteRejected（目标已不存在时是 WriteTargetMissing），风控或还在执行
+        上一个操作时抛 StorageBusy；结果不明（如超时）时原样抛出，由调用方读回核验后再决定，不能换条路再发一次。
         """
         client = self._try_open_client()
         if client is None:
@@ -27,54 +118,65 @@ class _WritesMixin:
         except StorageBusy:
             raise
         except Exception as exc:  # noqa: BLE001
-            busy = _still_busy(what, str(exc))
-            if busy:
-                raise busy from None
-            if is_auth_error(str(exc), OPEN_AUTH_CODES) or _not_sent(exc):
-                log.warning("OAuth %s没有发出（%s），改走 cookie", what, type(exc).__name__)
+            if is_auth_error(exc, OPEN_FALLBACK_CODES) or not_sent(exc):
+                log.warning("OAuth %s没有执行（%s），改走 cookie", what, type(exc).__name__)
                 return False, None
+            unsent = _unsent_failure(what, exc)
+            if unsent is not None:
+                raise unsent from None
             raise
-        reason = _rejected(resp)
-        busy = _still_busy(what, reason or "")
-        if busy:
-            raise busy
-        if reason and is_auth_error(str(resp), OPEN_AUTH_CODES):
-            log.warning("OAuth 令牌失效，%s改走 cookie：%s", what, reason)
-            return False, None
-        if reason:
-            raise RuntimeError(f"115 拒绝{what}：{reason}")
+        if failed(resp):
+            if is_auth_error(resp, OPEN_FALLBACK_CODES):
+                log.warning("OAuth 令牌失效，%s改走 cookie：%s", what, rejected(resp))
+                return False, None
+            raise _refusal(what, resp)
         return True, resp
 
     def _cookie_write(self, what: str, call: Callable[[Any], Any]) -> Any:
+        """用 cookie 发一次写请求：115 明确拒绝时抛 WriteRejected / StorageBusy（同 _open_write），结果不明时原样抛出。"""
         client = self.cookie_client()
         if client is None:
-            raise RuntimeError(f"{what}失败：OAuth 与 cookie 均不可用")
+            raise NoWriteCredentials(f"{what}失败：OAuth 不可用，cookie 写入{NO_COOKIE}")
         try:
             resp = call(client)
         except StorageBusy:
             raise
         except Exception as exc:  # noqa: BLE001
-            busy = _still_busy(what, str(exc))
-            if busy:
-                raise busy from None
+            unsent = _unsent_failure(what, exc)
+            if unsent is not None:
+                raise unsent from None
             raise
-        reason = _rejected(resp)
-        busy = _still_busy(what, reason or "")
-        if busy:
-            raise busy
-        if reason:
-            raise RuntimeError(f"115 拒绝{what}：{reason}")
+        if failed(resp):
+            raise _refusal(what, resp)
         return resp
 
     def mkdir(self, parent: int, name: str) -> dict[str, Any]:
-        """在 parent 下建目录，返回 {"id": int, "name": str}。幂等由调用方保证（先找同名目录）。"""
-        done, resp = self._open_write("建目录", lambda c: c.fs_mkdir_open({"file_name": name, "pid": int(parent)}))
-        if done:
-            fid = self._extract_id(resp)
-            if not fid:
-                raise RuntimeError(f"OAuth 建目录没有返回目录 ID：{str(resp)[:120]}")
-            return {"id": int(fid), "name": name}
-        return self._cookie_mkdir(parent, name)
+        """在 parent 下建目录，返回 {"id": int, "name": str}。幂等由调用方保证（先找同名目录）。
+
+        OAuth 与 cookie 加起来最多发出一次建目录请求：OAuth 确定没执行时才改走 cookie。请求发出后拿不准新目录的 ID
+        （回应里没有、对不上、响应中断）或 115 说同名目录已存在时抛 MkdirUnresolved，由调用方读回父目录。
+        父目录已不存在时抛 WriteTargetMissing（FileNotFoundError）。
+        """
+        what = "建目录"
+        parent = int(parent)
+        try:
+            done, resp = self._open_write(what, lambda c: c.fs_mkdir_open({"file_name": name, "pid": parent}))
+            if not done:
+                resp = self._cookie_write(what, lambda c: c.fs_mkdir({"cname": name, "pid": parent}))
+        except WriteRejected as refused:
+            if _dir_exists(refused.response):
+                raise MkdirUnresolved(f"「{name}」已存在") from None
+            raise
+        except (StorageBusy, NoWriteCredentials):
+            raise  # 风控冷却、115 还在忙、没有可用凭证：请求没有执行
+        except Exception as exc:  # noqa: BLE001 - 已经发出、结果不明（如超时）
+            if not_sent(exc):
+                raise
+            raise MkdirUnresolved(f"建目录「{name}」的结果不明（{type(exc).__name__}: {str(exc)[:80]}）") from exc
+        fid = _created_id(resp, parent)
+        if fid is None:
+            raise MkdirUnresolved(f"115 接受了建目录「{name}」，但回应里没有可用的目录 ID：{str(resp)[:120]}")
+        return {"id": fid, "name": name}
 
     def rename(self, fid: int, name: str) -> None:
         done, _ = self._open_write("重命名", lambda c: c.fs_rename_open({"file_id": int(fid), "file_name": name}))
@@ -93,50 +195,13 @@ class _WritesMixin:
             self._cookie_write("删除", lambda c: c.fs_delete(ids))
 
     def _try_open_client(self):
-        """返回可用 open client；构造失败（如刷新失败）不致命，回退 cookie。"""
+        """返回可用 open client；构造失败（如刷新令牌失败）不致命，回退 cookie。风控冷却照常抛出。"""
         if not self.has_oauth:
             return None
         try:
             return self.open_client()
+        except StorageBusy:
+            raise
         except Exception as exc:  # noqa: BLE001
             log.warning("OAuth 客户端不可用，本次写操作回退 cookie：%s", exc)
             return None
-
-    @staticmethod
-    def _extract_id(resp: Any) -> int | None:
-        if isinstance(resp, (int, str)) and str(resp).isdecimal():
-            return int(resp)
-        if not isinstance(resp, dict):
-            return None
-        for key in ("file_id", "cid", "id"):
-            value = resp.get(key)
-            if value is not None and str(value).isdecimal():
-                return int(value)
-        data = resp.get("data")
-        if isinstance(data, dict):
-            for key in ("file_id", "cid", "id", "category_id"):
-                value = data.get(key)
-                if value is not None and str(value).isdecimal():
-                    return int(value)
-        return None
-
-    def _cookie_mkdir(self, parent: int, name: str) -> dict[str, Any]:
-        """cookie 建目录：先 webapi /files/add；它明确拒绝或请求没发出时再用 SDK 的 app 接口，结果不明时直接报错。"""
-        client = self.cookie_client()
-        if client is None:
-            raise RuntimeError("建目录失败：OAuth 与 cookie 均不可用")
-        try:
-            resp = client.fs_mkdir({"cname": name, "pid": int(parent)})
-        except Exception as exc:  # noqa: BLE001
-            if not _not_sent(exc):
-                raise
-            log.warning("webapi 建目录没有发出（%s），改用 app 接口", type(exc).__name__)
-            resp = None
-        if isinstance(resp, dict) and resp.get("state", True) is not False:
-            fid = resp.get("file_id") or resp.get("cid") or (resp.get("data") or {}).get("category_id")
-            if fid:
-                return {"id": int(fid), "name": name}
-        from p115client import P115FileSystem
-        made = P115FileSystem(client).mkdir(int(parent), name=name)
-        return {"id": int(made["id"] if isinstance(made, dict) else made),
-                "name": name}

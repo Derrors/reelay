@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .. import ai
+from .. import ai, runtime
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..pipeline import Pipeline
 from ..store import Store
@@ -58,6 +58,11 @@ class ServiceBase:
         self.pipeline.config_path = self.config_path
         self._config_lock = asyncio.Lock()
 
+    @property
+    def services(self):
+        """内核给扩展的能力集（``runtime.Services``）：存储 Provider 自带的管理台路由用它读写状态，不直接碰 Store。"""
+        return self.pipeline.services
+
     def _record(self, ctx: PipelineContext, kind: str, label: dict, advice: str | None = None) -> None:
         self.store.add_feedback(task_id=ctx.task_id, source=ctx.raw.source, kind=kind, text=ai.scrub(ctx.raw.text),
                                 parsed=parsed_sample(ctx.parsed), label=label, advice=advice)
@@ -88,10 +93,18 @@ class ServiceBase:
             raise NotFoundError("任务不存在")
         return ctx
 
-    def _validate_alias(self, alias: str) -> None:
+    def _validate_alias(self, alias: str, ctx: PipelineContext | None = None) -> None:
+        """手动指定的目录别名必须存在，且目录 ID 符合任务所用存储的格式（由存储 Provider 的 validate_dir_id 判断）。"""
         cid = self.pipeline.save_dirs.get(alias)
-        if cid is None or not str(cid).isdecimal():
-            raise ValueError(f"目标目录别名不存在或 CID 无效：{alias}")
+        if cid is None:
+            raise ValueError(f"目标目录别名不存在：{alias}")
+        storage = self.pipeline.reg.providers.get("storage", {}).get(runtime.storage_name(ctx, self.pipeline.cfg))
+        validate = getattr(storage, "validate_dir_id", None)
+        if validate is not None:
+            try:
+                validate(str(cid))
+            except ValueError as exc:
+                raise ValueError(f"目标目录「{alias}」的目录 ID 无效：{exc}") from None
 
     @staticmethod
     def _require_editable(ctx: PipelineContext) -> None:

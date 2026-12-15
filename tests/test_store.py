@@ -16,9 +16,15 @@ from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, T
 from reelay.core.registry import discover
 from reelay.core.store.health import HEARTBEAT_INTERVAL
 from reelay.core.store import DEDUP_EPISODE, DEDUP_MESSAGE, DEDUP_SHARE, Store, _dump_ctx, _load_ctx
-from reelay.providers.storage import _select_video_items
+from reelay.providers.storage.selection import _select_video_items
 
-from tests.fakes import PipelineCase, message
+from tests.fakes import PipelineCase, deliver_all, message
+
+
+def add_dedup(store: Store, kind: str, key: str, task_id: str | None = None) -> None:
+    """直接写一条去重记录（生产代码只在接收消息与提交转存回执时写，见 accept_task / finish_transfer）。"""
+    with store._lock, store._conn:
+        store._conn.execute("INSERT OR IGNORE INTO dedup VALUES (?,?,?,?)", (kind, key, task_id, time.time()))
 
 
 class TestStore(unittest.TestCase):
@@ -31,24 +37,27 @@ class TestStore(unittest.TestCase):
     def test_three_layer_dedup(self):
         s = self.store
         # 消息级
-        self.assertFalse(s.seen(DEDUP_MESSAGE, "m1"))
-        s.mark(DEDUP_MESSAGE, "m1")
-        self.assertTrue(s.seen(DEDUP_MESSAGE, "m1"))
-        # 资源级
-        s.mark(DEDUP_SHARE, "shareX")
-        self.assertTrue(s.seen(DEDUP_SHARE, "shareX"))
-        # 空 key 不记
-        s.mark(DEDUP_MESSAGE, "")
-        self.assertFalse(s.seen(DEDUP_MESSAGE, ""))
+        ctx = message(msg_id="m1")
+        self.assertFalse(s.seen(DEDUP_MESSAGE, "@bot:m1"))
+        self.assertTrue(s.accept_task(ctx))
+        self.assertTrue(s.seen(DEDUP_MESSAGE, f"{ctx.raw.source}:m1"))
+        self.assertFalse(s.accept_task(message(msg_id="m1")))  # 同一条消息只接收一次
+        # 资源级：同一存储的同一目录里才算重复
+        add_dedup(s, DEDUP_SHARE, "p115:1:shareX")
+        self.assertTrue(s.saved_share("shareX", "1", "p115"))
+        self.assertFalse(s.saved_share("shareX", "2", "p115"))
+        self.assertFalse(s.saved_share("shareX", "1", "cloudx"))
+        self.assertFalse(s.seen(DEDUP_MESSAGE, ""))  # 空键一律不算
 
     def test_stored_episode_pairs_are_scoped_to_title_and_directory(self):
         """追更：只返回同一目标目录、同一剧名已入库的 [季, 集]。"""
         s = self.store
         for ep in range(1, 9):
-            s.mark(DEDUP_EPISODE, "1:" + Store.episode_key(works.identity("剧A"), 1, ep))
-        s.mark(DEDUP_EPISODE, "2:" + Store.episode_key(works.identity("剧A"), 1, 9))
-        s.mark(DEDUP_EPISODE, "1:" + Store.episode_key(works.identity("剧AB"), 1, 9))
-        self.assertEqual(s.stored_episode_pairs(works.identity("剧A"), "1"), [[1, ep] for ep in range(1, 9)])
+            add_dedup(s, DEDUP_EPISODE, "p115:1:" + Store.episode_key(works.identity("剧A"), 1, ep))
+        add_dedup(s, DEDUP_EPISODE, "p115:2:" + Store.episode_key(works.identity("剧A"), 1, 9))
+        add_dedup(s, DEDUP_EPISODE, "p115:1:" + Store.episode_key(works.identity("剧AB"), 1, 9))
+        add_dedup(s, DEDUP_EPISODE, "cloudx:1:" + Store.episode_key(works.identity("剧A"), 1, 10))
+        self.assertEqual(s.stored_episode_pairs(works.identity("剧A"), "1", "p115"), [[1, ep] for ep in range(1, 9)])
 
     def test_state_update_keeps_snapshot_consistent(self):
         s = self.store
@@ -64,9 +73,9 @@ class TestStore(unittest.TestCase):
         ctx = PipelineContext(raw=RawMessage(source="@b", msg_id="resume", text="x"))
         ctx.state = TaskState.SAVING
         s.save_task(ctx)
-        recovered = s.recover_interrupted()
-        self.assertEqual(recovered[0].state, TaskState.QUEUED)
+        self.assertEqual(s.recover_interrupted(), 1)
         self.assertEqual(s.get_task(ctx.task_id).state, TaskState.QUEUED)
+        self.assertEqual(s.get_task_record(ctx.task_id)["state"], "queued")  # 状态列与快照一致
 
     def test_task_snapshot_roundtrip_and_recover(self):
         s = self.store
@@ -78,9 +87,36 @@ class TestStore(unittest.TestCase):
         got = s.get_task(ctx.task_id)
         self.assertEqual(got.parsed.title, "片")
         self.assertEqual(got.state, TaskState.QUEUED)
-        # 重启恢复：QUEUED 应被捡回
-        recovered = s.recover_interrupted()
-        self.assertEqual(len(recovered), 1)
+        # 重启恢复：QUEUED 本来就可以领取，不需要改动
+        self.assertEqual(s.recover_interrupted(), 0)
+        self.assertEqual(s.list_by_state(TaskState.QUEUED, due_only=True)[0]["task_id"], ctx.task_id)
+
+    def test_recovery_keeps_backoff_and_deferral(self):
+        """退避中、被网盘推迟的任务重启后仍要等到点：恢复只改状态，不清 not_before。"""
+        s = self.store
+        ctx = PipelineContext(raw=RawMessage(source="@b", msg_id="later", text="x"))
+        ctx.state = TaskState.SAVING
+        s.defer_task(ctx, until=time.time() + 600)
+        self.assertEqual(s.recover_interrupted(), 1)
+        self.assertEqual(s.get_task(ctx.task_id).state, TaskState.QUEUED)
+        self.assertEqual(s.list_by_state(TaskState.QUEUED, due_only=True), [])
+        self.assertEqual(len(s.list_by_state(TaskState.QUEUED)), 1)
+
+    def test_concurrent_edits_of_the_same_state_are_rejected(self):
+        """乐观并发：两边读出同一份快照，先写的生效，后写的（即使状态没变）被拒绝，不会悄悄覆盖。"""
+        s = self.store
+        ctx = message(msg_id="edit")
+        ctx.state = TaskState.PENDING_APPROVAL
+        s.save_task(ctx)
+        mine, theirs = s.get_task(ctx.task_id), s.get_task(ctx.task_id)
+        theirs.log("另一个进程的修改")
+        s.update_task_context(theirs, expected=TaskState.PENDING_APPROVAL)
+        mine.log("我的修改")
+        with self.assertRaisesRegex(ValueError, "其他操作"):
+            s.update_task_context(mine, expected=TaskState.PENDING_APPROVAL)
+        again = s.get_task(ctx.task_id)  # 重新读出后可以写
+        s.update_task_context(again, expected=TaskState.PENDING_APPROVAL)
+        self.assertEqual(again.version, s.get_task(ctx.task_id).version)
 
 
 class TestSnapshotAndStore(PipelineCase):
@@ -253,21 +289,36 @@ class TestStoreThreading(unittest.TestCase):
                 store.close()
 
     def test_store_methods_using_the_connection_hold_the_lock(self):
+        """所有仓储模块里用到共享连接或缓存的方法都持锁；不持锁的只能是私有辅助方法，且只在持锁的方法里调用。"""
         import ast
-        import inspect
-        from reelay.core import store as store_module
-        tree = ast.parse(inspect.getsource(store_module.Store))
-        # 构造时还没有其他线程；_write_task / _stage_notice 只在已持锁的事务里调用
-        exempt = {'__init__', '_migrate', '_init_pragmas', '_write_task', '_stage_notice'}
-        unlocked = []
-        for node in tree.body[0].body:
-            if not isinstance(node, ast.FunctionDef) or node.name in exempt:
-                continue
-            source = ast.unparse(node)
-            decorated = any(isinstance(d, ast.Name) and d.id == '_locked' for d in node.decorator_list)
-            if 'self._conn' in source and not decorated and 'self._lock' not in source:
-                unlocked.append(node.name)
-        self.assertEqual(unlocked, [])
+        import pathlib
+        import reelay.core.store as store_module
+        shared = ('self._conn', 'self._config_cache', 'self._read_cache', 'self._heartbeats')
+        # 构造时还没有其他线程
+        constructors = {'__init__', '_migrate', '_init_pragmas'}
+        methods: dict[str, ast.FunctionDef] = {}
+        for path in sorted(pathlib.Path(store_module.__file__).parent.glob('*.py')):
+            for cls in (n for n in ast.walk(ast.parse(path.read_text(encoding='utf-8'))) if isinstance(n, ast.ClassDef)):
+                for node in cls.body:
+                    if isinstance(node, ast.FunctionDef) and node.name not in constructors:
+                        methods[f'{path.stem}.{cls.name}.{node.name}'] = node
+        self.assertIn('tasks.TaskRepository.save_task', methods)  # 确认真的扫到了各仓储模块
+
+        def locked(node):
+            return (any(isinstance(d, ast.Name) and d.id == '_locked' for d in node.decorator_list)
+                    or 'self._lock' in ast.unparse(node))
+
+        # 不持锁的方法只能是私有辅助方法；调用它们而自己不持锁的方法同样算作辅助方法，直到不再扩大
+        helpers = {name for name, node in methods.items()
+                   if any(ref in ast.unparse(node) for ref in shared) and not locked(node)}
+        while True:
+            short = {h.rsplit('.', 1)[1] for h in helpers}
+            callers = {name for name, node in methods.items() if name not in helpers and not locked(node)
+                       and any(f'self.{h}(' in ast.unparse(node) for h in short)}
+            if not callers:
+                break
+            helpers |= callers
+        self.assertEqual(sorted(h for h in helpers if not h.rsplit('.', 1)[1].startswith('_')), [])
 
 
 class TestStoreHousekeeping(unittest.TestCase):
@@ -446,13 +497,12 @@ class TestAlertsWaitForTelegram(PipelineCase):
         with self.store._conn:  # 断线时发出的告警，13 分钟后才连上
             self.store._conn.execute("UPDATE outbox SET created_at=created_at-780")
         self.store.clear_alert("source", "已恢复连接，断开了约 13 分钟", ["console"])
-        while await pipeline.dispatch_deliveries():
-            pass
+        await deliver_all(pipeline)
         self.assertEqual(len(sent), 2)
         self.assertTrue(sent[0].startswith("⚠️ 连不上 Telegram\n（") and sent[0].endswith("发生，当时发不出，恢复后补发）"))
         self.assertEqual(sent[1], "✅ 已恢复连接，断开了约 13 分钟")
         self.store.raise_alert("source", "又断了", ["console"])  # 及时送达的告警不加说明
-        await pipeline.dispatch_deliveries()
+        await deliver_all(pipeline)
         self.assertEqual(sent[-1], "⚠️ 又断了")
 
 class TestWorkIdentity(unittest.TestCase):
@@ -463,10 +513,10 @@ class TestWorkIdentity(unittest.TestCase):
         self.addCleanup(self.store.close)
 
     def test_same_title_works_are_told_apart_by_tmdb_id_then_year(self):
-        self.store.mark(DEDUP_EPISODE, "1:" + Store.episode_key(works.identity("幕府将军", 1980, 1001), 1, 1))
+        add_dedup(self.store, DEDUP_EPISODE, "p115:1:" + Store.episode_key(works.identity("幕府将军", 1980, 1001), 1, 1))
 
         def stored(*args, **kwargs):
-            return self.store.stored_episode_pairs(works.identity(*args, **kwargs), "1")
+            return self.store.stored_episode_pairs(works.identity(*args, **kwargs), "1", "p115")
 
         self.assertEqual(stored("幕府将军", 2024, 126308), [])  # 翻拍：TMDB ID 不同
         self.assertEqual(stored("Shogun", 1980, 1001), [[1, 1]])  # 同一部，片名改过也算
@@ -487,8 +537,9 @@ class TestWorkIdentity(unittest.TestCase):
                                         episodes=[1], raw_fields={"tmdbid": 1001})
             ctx.state = TaskState.DONE
             store.save_task(ctx)
-            store.mark(DEDUP_EPISODE, "1:幕府将军|S01|E01", ctx.task_id)  # 1.0.x 的格式：只有片名
-            store.mark(DEDUP_EPISODE, "dryrun:5:没有任务的剧|S00|E02", "gone")
+            add_dedup(store, DEDUP_EPISODE, "1:幕府将军|S01|E01", ctx.task_id)  # 1.0.x 的格式：只有片名
+            add_dedup(store, DEDUP_EPISODE, "dryrun:5:没有任务的剧|S00|E02", "gone")
+            add_dedup(store, DEDUP_SHARE, "1:abc", ctx.task_id)  # 115 早期的资源级键只写了 CID
             with store._conn:
                 store._conn.execute("INSERT INTO resource_claims VALUES (?,?,?)",
                                     ("p115:1:episode:幕府 将军|S01|E02", ctx.task_id, 0))
@@ -497,12 +548,15 @@ class TestWorkIdentity(unittest.TestCase):
             store = Store(path)  # 打开时自动迁移
             try:
                 keys = sorted(r[0] for r in store._conn.execute("SELECT key FROM dedup WHERE kind='episode'"))
-                self.assertEqual(keys, ["1:幕府将军|1980|tv:1001|S01|E01", "dryrun:5:没有任务的剧|||S00|E02"])
+                # v2 加上作品身份，v3 给 115 的键补上存储名
+                self.assertEqual(keys, ["dryrun:5:没有任务的剧|||S00|E02", "p115:1:幕府将军|1980|tv:1001|S01|E01"])
                 claims = [r[0] for r in store._conn.execute("SELECT resource_key FROM resource_claims")]
                 self.assertEqual(claims, ["p115:1:episode:幕府将军|S01|E02"])
-                self.assertEqual(store._conn.execute("PRAGMA user_version").fetchone()[0], 2)
-                self.assertEqual(store.stored_episode_pairs(works.identity("幕府将军", 2024, 126308), "1"), [])
-                self.assertEqual(store.stored_episode_pairs(works.identity("幕府将军", 1980), "1"), [[1, 1]])
+                from reelay.core.store import SCHEMA_VERSION
+                self.assertEqual(store._conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+                self.assertTrue(store.saved_share("abc", "1", "p115"))
+                self.assertEqual(store.stored_episode_pairs(works.identity("幕府将军", 2024, 126308), "1", "p115"), [])
+                self.assertEqual(store.stored_episode_pairs(works.identity("幕府将军", 1980), "1", "p115"), [[1, 1]])
                 self.assertEqual(store.stored_episode_pairs(works.identity("没有任务的剧", 2001), "5", "dryrun"),
                                  [[0, 2]])  # 找不到任务：身份未知，按同一部处理
             finally:

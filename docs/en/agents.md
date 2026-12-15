@@ -13,7 +13,7 @@ The web console and Bot interface are currently in Chinese. The Chinese labels b
 
 ## Control Bot
 
-Under “设置 → Telegram” (Settings → Telegram), enter the control Bot token and your numeric Telegram ID. Open your own Bot in Telegram and send `/start`, then restart the main process. The control Bot responds only to this ID; it is separate from the personal Telegram account used to monitor sources.
+Under “设置 → Telegram” (Settings → Telegram), enter the control Bot token and your numeric Telegram ID. Then open your own Bot in Telegram and send `/start`. The main process connects the control Bot automatically, without a restart; click the status button on the right of the console's top bar to open “Runtime status and connections” (「运行状态与连接」) and see whether it is connected. The control Bot responds only to this ID; it is separate from the personal Telegram account used to monitor sources.
 
 **Cards and buttons** (no AI required):
 

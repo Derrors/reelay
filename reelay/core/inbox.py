@@ -21,11 +21,18 @@ ACTIONS = {"approve": "建议批准", "reject": "建议忽略", "review": "需�
 PHRASE_BATCH = 8
 
 
+def show_key(title: str | None, tmdbid: Any) -> tuple | None:
+    """同一部作品的标识：有 TMDB 编号按编号，否则按规范化片名；版本比较只在同一作品内进行。"""
+    if not title:
+        return None
+    return ("tmdb", tmdbid) if tmdbid else ("title", tmdb.normalize(title))
+
+
 def version_key(ctx: PipelineContext) -> tuple | None:
     p = ctx.parsed
-    if not p or not p.title:
+    show = show_key(p.title, p.raw_fields.get("tmdbid")) if p else None
+    if show is None:
         return None
-    show = ("tmdb", p.raw_fields.get("tmdbid")) if p.raw_fields.get("tmdbid") else ("title", tmdb.normalize(p.title))
     pairs = tuple(sorted(set(planned_pairs(ctx))))
     if p.media_type == "movie" and not pairs:
         return (*show, "movie")

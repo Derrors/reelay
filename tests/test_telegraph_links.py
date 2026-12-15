@@ -1,13 +1,15 @@
 """telegra.ph 页面链接：消息本身没有链接时，读取附带的页面取出分享链接。"""
 from __future__ import annotations
 
+import io
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 from reelay.plugins import telegraph_links
 from reelay.plugins.telegraph_links import TelegraphLinks, page_links, page_paths
 
-from tests.fakes import MANUAL_REGEX, SHARE, PipelineCase, ServiceCase, message
+from tests.fakes import MANUAL_REGEX, SHARE, PipelineCase, ServiceCase, message, ingest
 
 PAGE = "https://telegra.ph/%E5%89%A7-2026-11-13"
 POST = "🎥 剧 (2026)\n1080P WEB-DL\n🔍 搜索：@example_bot"
@@ -41,10 +43,90 @@ class TestPageParsing(unittest.TestCase):
         content = [{"tag": "p", "children": [link("https://115.com/s/swabc123")]},
                    {"tag": "p", "children": ["访问码：k9x2"]}]
         self.assertEqual(page_links(content), ["https://115.com/s/swabc123?password=k9x2"])
+        content[0] = {"tag": "p", "children": [link("https://115cdn.com/s/swabc123?from=tg#top")]}
+        self.assertEqual(page_links(content), ["https://115cdn.com/s/swabc123?from=tg&password=k9x2#top"])  # 不改域名
+
+    def test_storage_with_its_own_links_decides_which_page_links_count(self):
+        """任务所用存储自己认链接（extract_links）时按它认：页面里它的链接补进消息，115 分享与无关链接不补。"""
+        def extract(text, urls):
+            for item in [*urls, text]:
+                if "cloudx.example/s/" in (item or ""):
+                    return {"url": item, "code": item.rsplit("/", 1)[-1]}
+            return None
+
+        content = [{"tag": "p", "children": [link("https://115.com/s/swabc123"), link("https://t.me/example")]},
+                   {"tag": "p", "children": ["备用：https://cloudx.example/s/q1"]},
+                   {"tag": "p", "children": [link("https://cloudx.example/s/a9")]}]
+        self.assertEqual(page_links(content, extract), ["https://cloudx.example/s/a9", "https://cloudx.example/s/q1"])
+        self.assertTrue(telegraph_links.has_link("https://cloudx.example/s/a9", [], extract))
+        self.assertFalse(telegraph_links.has_link("https://115.com/s/swabc123", [], extract))  # 这个存储转存不了
+
+        def from_text_only(text, urls):  # 只从正文里认链接的存储
+            return extract(text, [])
+
+        self.assertEqual(page_links(content, from_text_only), ["https://cloudx.example/s/a9", "https://cloudx.example/s/q1"])
+        self.assertFalse(telegraph_links.has_link("", [], lambda text, urls: {"url": "", "links": {"x": {}}}))
 
     def test_pages_without_links(self):
         self.assertEqual(page_links([{"tag": "p", "children": ["📀 包含影片：剧 / 剧 2"]},
                                      link("/%E5%89%A7-2026-11-13")]), [])
+
+
+class TestResponseSize(unittest.TestCase):
+    """读取接口时直连与经代理一样限制响应大小，超过就停止读取并关闭连接。"""
+
+    class Response:
+        def __init__(self, chunks):
+            self.chunks, self.read_chunks, self.closed = list(chunks), 0, False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self):
+            for chunk in self.chunks:
+                self.read_chunks += 1
+                yield chunk
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.closed = True
+
+    def via_proxy(self, chunks):
+        response = self.Response(chunks)
+        client = mock.Mock()
+        client.stream.return_value = response
+        return response, patch.multiple(telegraph_links.proxy, url_for=mock.Mock(return_value="http://proxy:1"),
+                                        http_client=mock.Mock(return_value=client))
+
+    def direct(self, data: bytes):
+        response = self.Response([])
+        stream = io.BytesIO(data)
+        response.read = stream.read
+        return response, patch.multiple(telegraph_links.proxy, url_for=mock.Mock(return_value=None)), \
+            patch.object(telegraph_links.urllib.request, "urlopen", return_value=response)
+
+    def test_proxied_response_is_capped_while_streaming(self):
+        chunk = b"x" * 100_000
+        response, patched = self.via_proxy([chunk] * 100)
+        with patched, self.assertRaises(ValueError):
+            telegraph_links._get_json("https://api.telegra.ph/getPage/x")
+        self.assertLess(response.read_chunks, 100)  # 超过上限就停止，不把剩下的读完
+        self.assertTrue(response.closed)
+        response, patched = self.via_proxy([b'{"ok": ', b"true}"])
+        with patched:
+            self.assertEqual(telegraph_links._get_json("https://api.telegra.ph/getPage/x"), {"ok": True})
+        self.assertTrue(response.closed)
+
+    def test_direct_response_is_capped_instead_of_truncated(self):
+        response, *patches = self.direct(b"x" * (telegraph_links.MAX_BYTES + 1))
+        with patches[0], patches[1], self.assertRaises(ValueError):
+            telegraph_links._get_json("https://api.telegra.ph/getPage/x")
+        self.assertTrue(response.closed)
+        response, *patches = self.direct(b'{"ok": true}')
+        with patches[0], patches[1]:
+            self.assertEqual(telegraph_links._get_json("https://api.telegra.ph/getPage/x"), {"ok": True})
 
 
 class TestHook(unittest.IsolatedAsyncioTestCase):
@@ -56,7 +138,7 @@ class TestHook(unittest.IsolatedAsyncioTestCase):
     async def run_hook(self, ctx, pages: dict):
         requested = []
 
-        def fetch(path):
+        def fetch(path, extract=None):
             requested.append(path)
             result = pages[path]
             if isinstance(result, Exception):
@@ -82,6 +164,35 @@ class TestHook(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.run_hook(ctx, {}), [])
                 self.assertEqual(ctx.raw.urls, urls)
 
+    async def test_links_are_recognized_by_the_tasks_storage(self):
+        import types
+        from reelay.core import runtime
+        from reelay.core.registry import Registry
+        from reelay.core.store import Store
+        import tempfile
+        from pathlib import Path
+
+        def extract(text, urls):
+            hit = next((u for u in [*urls, text] if "cloudx.example/s/" in (u or "")), None)
+            return {"url": hit} if hit else None
+
+        registry = Registry()
+        registry.add_provider("storage", types.SimpleNamespace(name="cloudx", extract_links=extract))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = Store(Path(temp.name) / "t.db")
+        self.addCleanup(store.close)
+        cloud = "https://cloudx.example/s/a9"
+        with runtime.scope({"defaults": {"storage": "cloudx"}}, runtime.Services(store, lambda: [], registry)):
+            seen = []
+            with patch.object(telegraph_links, "fetch_links",
+                              side_effect=lambda path, extract: seen.append(extract) or [cloud]):
+                ctx = message(POST, urls=[PAGE, SHARE])  # 只有 115 分享：这个存储转存不了，照样读页面
+                self.assertTrue(await TelegraphLinks().run(ctx))
+            self.assertEqual((ctx.raw.urls[-1], seen), (cloud, [extract]))  # 页面里的链接按任务所用存储认
+            ctx = message(POST, urls=[PAGE, cloud])  # 已有它认的链接：不读页面
+            self.assertEqual(await self.run_hook(ctx, {}), [])
+
     async def test_at_most_three_pages_are_read(self):
         urls = [f"https://telegra.ph/p{i}" for i in range(5)]
         requested = await self.run_hook(message(POST, urls=urls), {f"p{i}": [] for i in range(5)})
@@ -90,7 +201,7 @@ class TestHook(unittest.IsolatedAsyncioTestCase):
     async def test_a_failed_page_is_retried_once_then_noted_in_the_trail(self):
         attempts = iter([OSError("reset"), [SHARE]])
         ctx = message(POST, urls=[PAGE])
-        with patch.object(telegraph_links, "fetch_links", side_effect=lambda path: (_ for _ in ()).throw(e)
+        with patch.object(telegraph_links, "fetch_links", side_effect=lambda path, extract: (_ for _ in ()).throw(e)
                           if isinstance(e := next(attempts), Exception) else e):
             await TelegraphLinks().run(ctx)
         self.assertEqual(ctx.raw.urls[-1], SHARE)
@@ -108,7 +219,7 @@ class TestPipeline(PipelineCase):
         pipeline = self.pipeline(MANUAL_REGEX, discover(plugin_dirs=[]))
         ctx = message(POST, urls=[PAGE, "https://example.com/web/#/login?code=x"])
         with patch.object(telegraph_links, "fetch_links", return_value=[SHARE]):
-            await pipeline.process_new(ctx)
+            await ingest(pipeline, ctx)
         stored = self.store.get_task(ctx.task_id)
         self.assertEqual(stored.parsed.share_code, "abc123")
         self.assertEqual(stored.parsed.receive_code, "abcd")
@@ -120,7 +231,7 @@ class TestPipeline(PipelineCase):
         pipeline = self.pipeline(MANUAL_REGEX, discover(plugin_dirs=[]))
         ctx = message(POST, urls=[PAGE])
         with patch.object(telegraph_links, "RETRY_DELAY", 0), self.assertLogs("reelay.plugin.telegraph_links"):
-            await pipeline.process_new(ctx)  # 测试里读取页面默认离线
+            await ingest(pipeline, ctx)  # 测试里读取页面默认离线
         stored = self.store.get_task(ctx.task_id)
         self.assertIn(stored.state.value, ("skipped", "rejected"))  # 与读取页面之前一样：没有链接就不收
         self.assertTrue(any("读取 telegra.ph 页面失败" in line for line in stored.trail))  # 轨迹里写明原因

@@ -17,9 +17,8 @@ Telethon 自己的 session 库与本业务库分文件，互不干扰。
 """
 from __future__ import annotations
 
+import contextlib
 import functools
-import json
-import re
 import sqlite3
 import threading
 from collections import OrderedDict
@@ -27,7 +26,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import filelock
 from ..contracts import Decision, ParsedResource, PipelineContext, RawMessage, TaskState
+from . import migrations
 
 
 # 三层去重的 kind
@@ -48,7 +49,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     retries     INTEGER NOT NULL DEFAULT 0,
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL,
-    not_before  REAL NOT NULL DEFAULT 0     -- 失败退避的下次执行时间；Worker 只领取到期任务
+    not_before  REAL NOT NULL DEFAULT 0,    -- 失败退避的下次执行时间；Worker 只领取到期任务
+    version     INTEGER NOT NULL DEFAULT 1  -- 写入时从 1 起、每次加一（0 只表示上下文没从库里读过）：读出快照后被别处改过，按旧版本写回会被拒绝（乐观并发）
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);
 CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at);
@@ -57,6 +59,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_state_due ON tasks(state, not_before, updat
 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_title_updated ON tasks(title, updated_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_tmdbid ON tasks(json_extract(snapshot,'$.parsed.raw_fields.tmdbid'));
+-- 来源名不区分大小写：查询写成 lower(source)=lower(?)，表达式索引才用得上
+CREATE INDEX IF NOT EXISTS idx_tasks_source ON tasks(lower(source), created_at);
 
 CREATE TABLE IF NOT EXISTS dedup (
     kind        TEXT NOT NULL,          -- message | share | episode
@@ -146,7 +150,7 @@ CREATE TABLE IF NOT EXISTS feedback (
     advice TEXT,                         -- 裁决时管理台给出的建议动作；没有建议为 NULL
     created_at REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_feedback_source ON feedback(source, kind, id);
+CREATE INDEX IF NOT EXISTS idx_feedback_source_ci ON feedback(lower(source), kind, id);
 CREATE TABLE IF NOT EXISTS source_fetches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, -- 管理台请主进程读取来源最近的消息（监听会话只在主进程里）
     bot TEXT NOT NULL,
@@ -173,6 +177,25 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     finished TEXT,                       -- 一季播完且全部入库后自动结束：{"date", "episodes"}；在追为 NULL
     created_at REAL NOT NULL
 );
+-- 只读汇总缓存的失效计数（见 Database._cached）：媒体库相关的数据（已入库任务、内容级去重记录）变化时由触发器加一。
+-- 心跳、Outbox 等高频写入不影响它，缓存不会因为它们失效；计数在库里，另一个进程的写入同样能看到。
+CREATE TABLE IF NOT EXISTS generations (
+    name  TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO generations VALUES ('library', 0);
+CREATE TRIGGER IF NOT EXISTS gen_library_task_insert AFTER INSERT ON tasks WHEN NEW.state='done'
+BEGIN UPDATE generations SET value=value+1 WHERE name='library'; END;
+CREATE TRIGGER IF NOT EXISTS gen_library_task_update AFTER UPDATE ON tasks WHEN OLD.state='done' OR NEW.state='done'
+BEGIN UPDATE generations SET value=value+1 WHERE name='library'; END;
+CREATE TRIGGER IF NOT EXISTS gen_library_task_delete AFTER DELETE ON tasks WHEN OLD.state='done'
+BEGIN UPDATE generations SET value=value+1 WHERE name='library'; END;
+CREATE TRIGGER IF NOT EXISTS gen_library_dedup_insert AFTER INSERT ON dedup WHEN NEW.kind='episode'
+BEGIN UPDATE generations SET value=value+1 WHERE name='library'; END;
+CREATE TRIGGER IF NOT EXISTS gen_library_dedup_update AFTER UPDATE ON dedup WHEN OLD.kind='episode' OR NEW.kind='episode'
+BEGIN UPDATE generations SET value=value+1 WHERE name='library'; END;
+CREATE TRIGGER IF NOT EXISTS gen_library_dedup_delete AFTER DELETE ON dedup WHEN OLD.kind='episode'
+BEGIN UPDATE generations SET value=value+1 WHERE name='library'; END;
 CREATE TABLE IF NOT EXISTS ignored_works (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     identity TEXT NOT NULL UNIQUE,       -- tmdb:<kind>:<tmdbid> 或 title:<规范片名>
@@ -186,40 +209,6 @@ CREATE TABLE IF NOT EXISTS ignored_works (
 SYSTEM_TASK = "system"
 
 
-def _episode_work_keys(conn: sqlite3.Connection) -> None:
-    """v2：内容级去重键加上作品身份（年份与 TMDB ID，取自入库任务的快照），同名的不同作品不再互相当成已入库；
-    转存中的资源占位改用规范片名（见 core/works.py）。"""
-    from .. import tmdb, works
-    target = re.compile(r"^(?:[A-Za-z0-9_.-]+:)?\d+:")
-    rows = conn.execute("SELECT d.key, d.task_id, d.created_at, t.snapshot FROM dedup d "
-                        "LEFT JOIN tasks t ON t.task_id=d.task_id WHERE d.kind='episode'").fetchall()
-    for key, task_id, created, snapshot in rows:
-        prefix = target.match(key)
-        head, _, tail = key[prefix.end():].rpartition("|S") if prefix else ("", "", "")
-        if not head:
-            continue
-        snap = json.loads(snapshot) if snapshot else {}
-        parsed, matched = snap.get("parsed") or {}, (snap.get("meta") or {}).get("tmdb") or {}
-        fields = parsed.get("raw_fields") or {}
-        kind = matched.get("kind") or ("movie" if parsed.get("media_type") == "movie" and not parsed.get("episodes")
-                                       else "tv")
-        work = works.identity(head, parsed.get("year"), fields.get("tmdbid") or matched.get("tmdbid"), kind)
-        new = f"{prefix.group(0)}{works.key(work)}|S{tail}"
-        if new != key:
-            conn.execute("DELETE FROM dedup WHERE kind='episode' AND key=?", (key,))
-            conn.execute("INSERT OR IGNORE INTO dedup VALUES ('episode', ?, ?, ?)", (new, task_id, created))
-    for key, task_id, created in conn.execute("SELECT resource_key, task_id, created_at FROM resource_claims "
-                                              "WHERE resource_key LIKE '%:episode:%'").fetchall():
-        scope, _, body = key.partition(":episode:")
-        head, _, tail = body.rpartition("|S")
-        new = f"{scope}:episode:{tmdb.normalize(head)}|S{tail}" if head else key
-        if new != key:
-            conn.execute("DELETE FROM resource_claims WHERE resource_key=?", (key,))
-            conn.execute("INSERT OR IGNORE INTO resource_claims VALUES (?,?,?)", (new, task_id, created))
-
-
-MIGRATIONS = (lambda conn: None, _episode_work_keys)
-SCHEMA_VERSION = len(MIGRATIONS)
 READ_CACHE_SIZE = 16  # 只读汇总的缓存条数（按查询条件区分），见 Database._cached
 
 
@@ -239,8 +228,9 @@ def _locked(method):
 class Database:
     """线程安全的 SQLite 连接。共用一个连接，读写都走同一把可重入锁。
 
-    用到 ``self._conn`` 的方法要么持锁（写用 ``with self._lock, self._conn``，读用 ``@_locked``），
-    要么只在已持锁的调用方里使用（``_write_task``、``_stage_notice``）。
+    用到 ``self._conn`` 或进程内缓存（``_config_cache``、``_read_cache``、``_heartbeats``）的方法要么持锁
+    （写用 ``with self._lock, self._conn``，读用 ``@_locked``），要么是只在已持锁的调用方里使用的私有辅助方法
+    （``_write_task``、``_stage_notice``、``_cached`` 等）。tests/test_store.py 逐个模块检查这条约定。
     """
 
     def __init__(self, db_path: str | Path):
@@ -251,21 +241,30 @@ class Database:
         self._worker_owned = False
         self._heartbeats: dict[str, tuple[str, float]] = {}  # 组件 → (上次写入的内容, 时间)，见 heartbeat
         self._config_cache: OrderedDict[str, dict] = OrderedDict()  # 配置快照缓存，见 config_snapshot
-        self._read_cache: OrderedDict[Any, tuple[tuple[int, int], Any]] = OrderedDict()  # 见 _cached
+        self._read_cache: OrderedDict[Any, tuple[int, Any]] = OrderedDict()  # 见 _cached
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._init_pragmas()
-        self._conn.executescript(_SCHEMA)
-        self._migrate()
-        self._conn.commit()
+        # 主进程与管理服务同时首次启动时，切换 WAL 与建表会在锁升级上撞车（SQLite 此时不等锁、直接报 locked）：
+        # 用库旁的 ``<库名>.init.lock`` 让各进程依次初始化。按真实路径取锁（经软链接打开的同一个库共用一把锁，
+        # 与 acquire_worker 一致）；内存库只在本进程里，不需要
+        memory = self.db_path == ":memory:"
+        try:
+            with contextlib.nullcontext() if memory else filelock.exclusive(str(Path(self.db_path).resolve()) + ".init"):
+                self._init_pragmas()
+                self._conn.executescript(_SCHEMA)
+                self._migrate()
+                self._conn.commit()
+        except BaseException:
+            self._conn.close()  # 初始化失败（如库版本比程序新）：不留下打开的连接
+            raise
 
     def _cached(self, key: Any, build: Callable[[], Any]) -> Any:
-        """全表扫描型只读汇总（媒体库、已入库的集）的结果缓存：库没有变化就直接复用。须持锁调用。
+        """媒体库相关的全表汇总（已入库的集、媒体库、被替换的文件）的结果缓存：这部分数据没变就直接复用。须持锁调用。
 
-        变化由两个计数判断：本连接的写入使 ``total_changes`` 增加，其他进程（Web 与 Worker 各开一个连接）的提交
-        使 ``PRAGMA data_version`` 改变；任何一个变了都重新计算。结果被多处共享，调用方只能读、不能改。
+        是否变化看 ``generations`` 表的 library 计数（触发器维护，见 _SCHEMA）：本进程与其他进程（Web 与 Worker
+        各开一个连接）的相关写入都会让它加一；心跳、投递记录这类高频写入不会。结果被多处共享，调用方只能读、不能改。
         """
-        version = (self._conn.total_changes, self._conn.execute("PRAGMA data_version").fetchone()[0])
+        version = self._conn.execute("SELECT value FROM generations WHERE name='library'").fetchone()[0]
         hit = self._read_cache.get(key)
         if hit and hit[0] == version:
             self._read_cache.move_to_end(key)
@@ -278,22 +277,14 @@ class Database:
         return value
 
     def _migrate(self) -> None:
-        """按 PRAGMA user_version 顺序执行迁移；新表由 _SCHEMA 的 IF NOT EXISTS 创建。"""
-        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > SCHEMA_VERSION:
-            raise RuntimeError(
-                f"数据库结构版本 {version} 高于当前程序支持的 {SCHEMA_VERSION}，请升级 Reelay 后再打开")
-        for target, migrate in enumerate(MIGRATIONS, start=1):
-            if version < target:
-                migrate(self._conn)
-        if version != SCHEMA_VERSION:
-            self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        migrations.migrate(self._conn)
 
     def _init_pragmas(self) -> None:
         cur = self._conn
+        # 先设等锁时间：主进程与管理服务同时启动时，切换 WAL、建表与迁移都可能遇到对方正持有写锁
+        cur.execute("PRAGMA busy_timeout=5000;")    # 遇锁最多等 5s，规避 locked
         cur.execute("PRAGMA journal_mode=WAL;")     # 读写不互斥，重启不丢
         cur.execute("PRAGMA synchronous=FULL;")     # 检查点落盘后才允许网盘写入
-        cur.execute("PRAGMA busy_timeout=5000;")    # 遇锁最多等 5s，规避 locked
         cur.execute("PRAGMA foreign_keys=ON;")
 
     def close(self) -> None:
@@ -302,19 +293,15 @@ class Database:
             self._conn.close()
 
     def acquire_worker(self) -> None:
-        """单机服务只允许一个 Worker；进程退出时内核自动释放文件锁。"""
-        import fcntl
+        """单机服务只允许一个 Worker：持有数据库旁的 ``<库名>.worker.lock``，进程退出时内核自动释放。"""
         with self._lock:
             if self._worker_owned:
                 raise RuntimeError("该数据库已有正在运行的 Worker")
             if self.db_path != ":memory:":
-                stream = open(str(Path(self.db_path).resolve()) + ".worker.lock", "a")
-                try:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    stream.close()
-                    raise RuntimeError("该数据库已有正在运行的 Worker") from None
-                self._worker_file = stream
+                handle = filelock.hold(str(Path(self.db_path).resolve()) + ".worker")
+                if handle is None:
+                    raise RuntimeError("该数据库已有正在运行的 Worker")
+                self._worker_file = handle
             self._worker_owned = True
 
     def release_worker(self) -> None:
@@ -356,9 +343,10 @@ def _dump_ctx(ctx: PipelineContext) -> dict[str, Any]:
     }
 
 
-def _load_ctx(d: dict[str, Any]) -> PipelineContext:
+def _load_ctx(d: dict[str, Any], version: int = 0) -> PipelineContext:
+    """快照 → 上下文；version 是读出时库里的版本号（见 PipelineContext.version）。"""
     raw = RawMessage(**d["raw"])
-    ctx = PipelineContext(raw=raw, task_id=d["task_id"])
+    ctx = PipelineContext(raw=raw, task_id=d["task_id"], version=version)
     ctx.state = TaskState(d["state"])
     if d.get("parsed"):
         ctx.parsed = ParsedResource(**d["parsed"])

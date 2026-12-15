@@ -57,7 +57,7 @@ export default function InboxPage() {
 
   const data = inbox.data;
   const pending = useMemo(() => data?.pending_approval.items ?? [], [data]);
-  // 从侧栏/Dock/统计页进入 /inbox 时若未指定 tab、待确认为空而待人工有任务，自动落到待人工页签
+  // 从「更多」菜单、检片台或统计页进入 /inbox 时若未指定 tab、待确认为空而待人工有任务，自动落到待人工页签
   const autoChecked = useRef(false);
   useEffect(() => {
     if (!data || autoChecked.current) return;

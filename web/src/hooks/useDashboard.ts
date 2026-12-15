@@ -12,7 +12,7 @@ interface DashboardState {
 }
 
 /**
- * 侧边栏徽标、总览与任务页的计数共用一份 /api/dashboard：整个标签页只订阅一次实时通道，
+ * 导航徽标、检片台与任务页的计数共用一份 /api/dashboard：整个标签页只订阅一次实时通道，
  * 同一时刻最多一个请求；请求期间又有变化时，结束后再补取一次。
  */
 let state: DashboardState = { dashboard: null, error: '', mode: 'offline' };
