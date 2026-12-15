@@ -235,7 +235,7 @@ export interface IInboxItem {
 
 interface IRelease {
   subtitles: string[];
-  subtitle_format: string | null;
+  subtitle_formats: string[];
   audio: string[];
   hdr: string[];
   source: string | null;

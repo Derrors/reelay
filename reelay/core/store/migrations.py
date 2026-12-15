@@ -110,8 +110,45 @@ def _organizer_task_state(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM plugin_state WHERE plugin='organizer' AND (key LIKE 'file:%' OR key LIKE 'skipped:%')")
 
 
+def _v7_release(value: Any) -> tuple[Any, bool]:
+    """把 JSON 里每个发布版本信息（同时带 subtitles 与 subtitle_format 的对象）的单值字幕形式改成数组。"""
+    changed = False
+    if isinstance(value, dict):
+        if "subtitles" in value and "subtitle_format" in value:
+            single = value.pop("subtitle_format")
+            value["subtitle_formats"] = [single] if isinstance(single, str) and single else []
+            changed = True
+        for key, item in value.items():
+            value[key], sub = _v7_release(item)
+            changed |= sub
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            value[index], sub = _v7_release(item)
+            changed |= sub
+    return value, changed
+
+
+def _subtitle_formats(conn: sqlite3.Connection) -> None:
+    """v7：发布版本信息的字幕形式从单值 subtitle_format 改成数组 subtitle_formats（内封和外挂常同时出现）。
+
+    任务快照（识别结果、分享里的版本、模型原始输出）、待投递的快照与人工裁决样本里都有，逐行改写。
+    """
+    for table, key, column in (("tasks", "task_id", "snapshot"), ("outbox", "id", "snapshot"),
+                               ("feedback", "id", "parsed"), ("feedback", "id", "label")):
+        rows = conn.execute(
+            f"SELECT {key}, {column} FROM {table} WHERE {column} LIKE '%\"subtitle_format\"%'").fetchall()
+        for row_key, text in rows:
+            try:
+                value, changed = _v7_release(json.loads(text))
+            except ValueError:
+                continue  # 不是 JSON：原样保留
+            if changed:
+                conn.execute(f"UPDATE {table} SET {column}=? WHERE {key}=?",
+                             (json.dumps(value, ensure_ascii=False), row_key))
+
+
 MIGRATIONS = (_baseline, _episode_work_keys, _provider_prefixed_targets, _task_versions, _kernel_upgrade_state,
-              _organizer_task_state)
+              _organizer_task_state, _subtitle_formats)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

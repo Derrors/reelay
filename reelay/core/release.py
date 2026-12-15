@@ -37,7 +37,7 @@ SCHEMA: dict[str, Any] = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "subtitles": {"type": "array", "items": {"type": "string", "enum": list(SUBTITLE_LANGS)}},
-        "subtitle_format": {"type": ["string", "null"], "enum": [*SUBTITLE_FORMATS, None]},
+        "subtitle_formats": {"type": "array", "items": {"type": "string", "enum": list(SUBTITLE_FORMATS)}},
         "audio": {"type": "array", "items": {"type": "string", "enum": list(AUDIO_LANGS)}},
         "hdr": {"type": "array", "items": {"type": "string", "enum": list(HDR_FORMATS)}},
         "source": {"type": ["string", "null"], "enum": [*SOURCES, None]},
@@ -45,23 +45,23 @@ SCHEMA: dict[str, Any] = {
         "packaging": {"type": ["string", "null"], "enum": [*PACKAGING, None]},
         "group": {"type": ["string", "null"]},
     },
-    "required": ["subtitles", "subtitle_format", "audio", "hdr", "source", "codec", "packaging", "group"],
+    "required": ["subtitles", "subtitle_formats", "audio", "hdr", "source", "codec", "packaging", "group"],
 }
-_LISTS = {"subtitles": SUBTITLE_LANGS, "audio": AUDIO_LANGS, "hdr": HDR_FORMATS}
-_ONE_OF = {"subtitle_format": SUBTITLE_FORMATS, "source": SOURCES, "codec": CODECS, "packaging": PACKAGING}
+_LISTS = {"subtitles": SUBTITLE_LANGS, "subtitle_formats": SUBTITLE_FORMATS, "audio": AUDIO_LANGS, "hdr": HDR_FORMATS}
+_ONE_OF = {"source": SOURCES, "codec": CODECS, "packaging": PACKAGING}
 
 PROMPT_FIELDS = (
     "release(发布版本信息对象：subtitles 字幕语言数组 chs简体/cht繁体/eng/jpn/kor，"
-    "subtitle_format 字幕形式 embedded内封/external外挂/hardsub内嵌硬字幕，"
+    "subtitle_formats 字幕形式数组 embedded内封/external外挂/hardsub内嵌硬字幕（可同时有内封和外挂），"
     "audio 音轨语言数组 mandarin国语/cantonese粤语/english/japanese/korean，hdr 数组 hdr10/hdr10plus/dolby_vision/hlg，"
     "source 片源 remux/bluray/web-dl/webrip/hdtv/dvd，codec h265/h264/av1，"
     "packaging 打包形式 single单集/batch多集合集/season整季/complete全集完结，group 发布组或字幕组；"
-    "消息没写的项给空数组或 null)"
+    "消息没写的项：数组字段给 []，source/codec/packaging/group 给 null)"
 )
 
 
 def empty() -> dict[str, Any]:
-    return {"subtitles": [], "subtitle_format": None, "audio": [], "hdr": [], "source": None,
+    return {"subtitles": [], "subtitle_formats": [], "audio": [], "hdr": [], "source": None,
             "codec": None, "packaging": None, "group": None}
 
 
@@ -95,6 +95,9 @@ _RULES: list[tuple[str, str, re.Pattern]] = [
     ("subtitles", "chs", re.compile(r"简繁|简中|简体|中字|中文字幕|简日|简英|中英(?:双|字)|双语字幕")),
     ("subtitles", "cht", re.compile(r"简繁|繁中|繁体|繁體|繁日|繁英")),
     ("subtitles", "eng", re.compile(r"中英(?:双|字)|简英|繁英|英字|英文字幕|双语字幕")),
+    ("subtitle_formats", "embedded", re.compile(r"内封")),
+    ("subtitle_formats", "external", re.compile(r"外挂")),
+    ("subtitle_formats", "hardsub", re.compile(r"内嵌|硬字幕")),
     ("audio", "mandarin", re.compile(r"国语|國語|国配|普通话|国粤|國粵")),
     ("audio", "cantonese", re.compile(r"粤语|粵語|粤配|国粤|國粵")),
     ("audio", "english", re.compile(r"英语音轨|英配|英语原声")),
@@ -106,9 +109,6 @@ _RULES: list[tuple[str, str, re.Pattern]] = [
     ("hdr", "hlg", re.compile(_TOKEN.format(r"HLG"), re.I)),
 ]
 _SINGLE: list[tuple[str, str, re.Pattern]] = [
-    ("subtitle_format", "embedded", re.compile(r"内封")),
-    ("subtitle_format", "external", re.compile(r"外挂")),
-    ("subtitle_format", "hardsub", re.compile(r"内嵌|硬字幕")),
     ("source", "remux", re.compile(_TOKEN.format(r"REMUX"), re.I)),
     ("source", "bluray", re.compile(_TOKEN.format(r"Blu-?Ray|BDRip|BD") + r"|蓝光|原盘", re.I)),
     ("source", "web-dl", re.compile(_TOKEN.format(r"WEB-?DL"), re.I)),
@@ -148,9 +148,7 @@ def fill(primary: dict | None, fallback: dict) -> dict[str, Any]:
 def describe(value: dict | None) -> list[str]:
     """展示用的中文标签，如 ["简体中字", "内封字幕", "国语", "杜比视界", "WEB-DL"]。"""
     value = value or {}
-    out = [LABELS[item] for key in ("subtitles",) for item in value.get(key) or []]
-    out += [LABELS[value[key]] for key in ("subtitle_format",) if value.get(key)]
-    out += [LABELS[item] for key in ("audio", "hdr") for item in value.get(key) or []]
+    out = [LABELS[item] for key in ("subtitles", "subtitle_formats", "audio", "hdr") for item in value.get(key) or []]
     out += [LABELS[value[key]] for key in ("source", "codec", "packaging") if value.get(key)]
     return out
 
