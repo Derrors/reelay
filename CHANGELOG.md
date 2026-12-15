@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-15
+
 ### 修复
 
 - AI 识别不再因字幕形式的写法频繁失败、降级为需人工确认。
@@ -575,7 +577,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/Derrors/reelay/releases/tag/v1.6.3
 [1.6.2]: https://github.com/Derrors/reelay/releases/tag/v1.6.2
 [1.6.1]: https://github.com/Derrors/reelay/releases/tag/v1.6.1
 [1.6.0]: https://github.com/Derrors/reelay/releases/tag/v1.6.0
