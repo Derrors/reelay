@@ -18,8 +18,10 @@
   - skip：保留库中已有文件，删除本次新转存的文件（进 115 回收站）；
   - suffix：新文件改名为「名称 (2).ext」并存；
   - upgrade（洗版）：按 ``release`` 偏好比较（偏好的字幕 → 清晰度 → HDR → 音轨 → 片源 → 体积，
-    与收件箱推荐版本同一套比较），新文件更好则删除旧文件（进回收站）后入库，否则同 skip。
-    删除前先把决定记进任务（替换记录与扩展状态）并落库，中断后重放不会重复删除或误判。
+    与收件箱推荐版本同一套比较），新文件比同一位置的每个旧版本都好才删除它们（进回收站）后入库，否则同 skip。
+    删除前先把决定（冲突记录、删除本次文件的记录与轨迹）记进任务并落库，中断后重放不会重复删除、误判或丢记录。
+- 同一位置的判断只认命名模板实际会生成的版本差异（见 ``_same_slot``），版本信息只从片名之后读取，分段与花絮不算，
+  不按片名前缀猜，宁可认不出也不把别的文件认成同一位置，免得洗版删掉别的作品。
 
 命名模板取自 plugins.organizer.naming（遵循 Jellyfin/Emby 通用 SxxEyy 规范）。
 
@@ -35,7 +37,7 @@ import re
 
 from ...core.contracts import ParsedResource, PipelineContext, StorageBusy
 from ...core.io import run_blocking
-from ...core.media import episode_of as _episode_of, is_video, resolution_rank, strip_ext
+from ...core.media import episode_of as _episode_of, is_extra, is_video, resolution_rank, strip_ext
 from ...core.registry import register
 from ...core.validation import validate_resource
 from ...core import release, runtime, tmdb
@@ -105,32 +107,47 @@ def route(p, source_rule: dict, *, current: str | None = None, pinned: str | Non
     return {**result, "alias": alias, "note": f"无{missing}，用根目录「{alias}」"}
 
 
+def _episodic(p) -> bool:
+    return p.media_type == "tv" or bool(p.episodes)
+
+
+def _template(p) -> tuple[str, str]:
+    """当前作用域的（命名模板, 名称）：剧集或电影。"""
+    naming = runtime.get("plugins.organizer.naming", {}) or {}
+    kind = "tv" if _episodic(p) else "movie"
+    return naming.get(kind, DEFAULT_NAMING[kind]), f"{'剧集' if kind == 'tv' else '电影'}命名模板"
+
+
+def _file_values(p, name: str, mapping: dict[str, tuple]) -> dict:
+    """一个落地文件代入命名模板的变量。剧集的季集取转存清单里的（mapping），没有时从文件名识别，并核对识别结果。"""
+    if not _episodic(p):
+        return _naming_values(p, name, _ext_of(name), None, None)
+    detected_season, episode = mapping.get(name) or _episode_of(name)
+    if episode is None:
+        raise ValueError(f"无法从文件名识别集号：{name}")
+    if p.episodes and episode not in p.episodes:
+        raise ValueError(f"文件集号 E{episode:02d} 不在已识别集数中：{name}")
+    season = detected_season if detected_season is not None else (p.season if p.season is not None else 1)
+    if p.season is not None and season != p.season:
+        raise ValueError(f"文件季号与识别结果不一致：{name}")
+    return _naming_values(p, name, _ext_of(name), season, episode)
+
+
+def _manifest_mapping(ctx: PipelineContext) -> dict[str, tuple]:
+    """转存清单里每个文件的（季, 集）：已经过校验（含转人工前 AI 补出、经规则校验的季集），整理沿用它。"""
+    manifest = ctx.ns("storage").get("manifest") or {}
+    return {f["name"]: (f.get("season"), f["episode"]) for f in manifest.get("files", [])
+            if f.get("name") and type(f.get("episode")) is int}
+
+
 def build_plan(p, landed: list[dict], category_path: str = "",
                mapping: dict[str, tuple] | None = None) -> list[dict]:
     """按命名模板生成整理计划：每个落地视频文件的目标目录与文件名（相对保存目录）。"""
-    naming = runtime.get("plugins.organizer.naming", {}) or {}
-    is_tv = p.media_type == "tv" or bool(p.episodes)
+    template, label = _template(p)
     plan = []
     videos = [x for x in landed if not x.get("is_dir")]
-    allowed_episodes = set(p.episodes or [])
-    mapping = mapping or {}
     for f in videos:
-        ext = _ext_of(f.get("name", ""))
-        detected_season, episode = ((mapping.get(f.get("name", "")) or _episode_of(f.get("name", "")))
-                                    if is_tv else (None, None))
-        if is_tv:
-            if episode is None:
-                raise ValueError(f"无法从文件名识别集号：{f.get('name', '')}")
-            if allowed_episodes and episode not in allowed_episodes:
-                raise ValueError(f"文件集号 E{episode:02d} 不在已识别集数中：{f.get('name', '')}")
-            season = detected_season if detected_season is not None else (p.season if p.season is not None else 1)
-            if p.season is not None and season != p.season:
-                raise ValueError(f"文件季号与识别结果不一致：{f.get('name', '')}")
-            template = naming.get("tv", DEFAULT_NAMING["tv"])
-        else:
-            season, template = None, naming.get("movie", DEFAULT_NAMING["movie"])
-        rel = render_path(template, _naming_values(p, f.get("name", ""), ext, season, episode),
-                          label=f"{'剧集' if is_tv else '电影'}命名模板")
+        rel = render_path(template, _file_values(p, f.get("name", ""), mapping or {}), label=label)
         if category_path:
             rel = category_path.strip("/") + "/" + rel
         parts = rel.split("/")
@@ -197,22 +214,55 @@ def guess_from_names(names: list[str]) -> dict:
             "episodes": episodes}
 
 
-def _same_slot(existing: dict, target_name: str, title: str, is_tv: bool) -> bool:
-    """库里的这个文件是不是同一部作品的同一个位置（同一集 / 同一部电影的另一个版本）。
+# 同一位置（同一部电影 / 同一集）的不同版本，命名时只差这些变量：清晰度、编码、音轨、片源、特效与扩展名，
+# 取值都来自固定的写法表。不含：分段（part，CD1 与 CD2 是不同的位置）；发布组（releaseGroup，取的是末尾任意
+# 「-词」，认不出「-CD2」「-Trailer」「-Extended」这类不是发布组的后缀，拿它判定同一位置会在洗版时删错文件）。
+_VERSION_VARIABLES = ("videoFormat", "videoCodec", "audioCodec", "resourceType", "effect", "edition", "fileExt")
 
-    文件名带清晰度、编码等信息后，同一集的两个版本名字不同，不能只看是否同名；也要认出以前按别的模板
-    命名的文件。同名一定算；否则须是以片名开头的视频，剧集还要季集相同。
+
+def _same_slot(template: str, values: dict, existing: dict) -> bool:
+    """库里的这个文件是不是本次文件（命名变量 values）的同一个位置的另一个版本。宁可认不出（两份都保留），
+    也不能把别的文件认成同一位置（洗版、覆盖时会删掉它）。
+
+    文件名带清晰度、编码等信息后，同一集的两个版本名字不同，不能只看是否同名。做法：
+
+    1. 把版本变量都清空后用同一个模板渲染出「片名部分」（如「Opus (2025)」「剧 - S01E02 - 第 2 集」），
+       它的文件名必须以此开头；版本信息只从这之后的部分读取，片名里的词（如电影《Opus》）不会被当成音轨；
+    2. 之后的部分是花絮、预告等，或又出现了分段（CD2、Part 2）时，不是同一位置（本次的分段在片名部分里）；
+    3. 把读出的版本信息代入本次文件的命名变量再渲染一次，结果与它的位置和名称完全一致才算。清晰度写法不标准
+       （如「原盘」，读不出来）时，再用本次文件的清晰度试一次：只有它的名字恰好就是这样渲染出来的才算。
+
+    只认模板实际会生成的版本差异，不按片名前缀猜（平铺模板下「Alien」不会把「Aliens (1986)」当成同一部）。
+    以前按别的模板命名的文件认不出来，按不同的文件保留。
     """
     name = existing.get("name") or ""
-    if name == target_name:
-        return True
-    if existing.get("is_dir") or not is_video(name) \
-            or not name.casefold().startswith(title.casefold()):
+    if existing.get("is_dir") or not is_video(name):
         return False
-    if not is_tv:
-        return True
-    episode = _episode_of(name)
-    return episode[1] is not None and episode == _episode_of(target_name)
+    try:
+        ours_dir, _, _ = render_path(template, values).rpartition("/")
+        bare = render_path(template, {**values, **{key: "" for key in _VERSION_VARIABLES}}).rpartition("/")[2]
+    except ValueError:
+        return False
+    if not name.startswith(bare):
+        return False
+    rest = name[len(bare):]
+    info = file_info(rest)
+    if is_extra(rest) or info["part"]:
+        return False  # 本次的分段已在片名部分里（part 不是版本变量）；之后再出现分段说明是另一段
+    theirs = {**values, **{key: _safe(info[key]) for key in _VERSION_VARIABLES if key in info},
+              "fileExt": f".{_ext_of(name)}"}
+    expected = f"{ours_dir}/{name}" if ours_dir else name
+    tries = [theirs] if theirs["videoFormat"] else [theirs, {**theirs, "videoFormat": values.get("videoFormat", "")}]
+    try:
+        return any(render_path(template, attempt) == expected for attempt in tries)
+    except ValueError:
+        return False
+
+
+def _version(entry: dict) -> dict:
+    """库中文件的版本（与本次文件的 candidate 同形，供 release.compare）：清晰度与版本信息从文件名识别，体积取网盘列表。"""
+    name = entry.get("name")
+    return {"rank": resolution_rank(name), "release": release.from_text(name), "size": entry.get("size")}
 
 
 class _MediaLibrary:
@@ -354,11 +404,7 @@ class Organizer(_MediaLibrary):
         landed = ctx.ns("storage").get("landed") or []
         if not landed:
             raise ValueError("缺少已核验的落地文件")
-        # 转存清单里每个文件的季集已经过校验（含转人工前 AI 补出、经规则校验的季集），整理沿用它。
-        manifest = ctx.ns("storage").get("manifest") or {}
-        mapping = {f["name"]: (f.get("season"), f["episode"]) for f in manifest.get("files", [])
-                   if f.get("name") and type(f.get("episode")) is int}
-        ns["plan"] = build_plan(ctx.parsed, landed, relative_category, mapping)
+        ns["plan"] = build_plan(ctx.parsed, landed, relative_category, _manifest_mapping(ctx))
         ns["base_cid"] = ctx.save_dir_cid
         ns["relative_category"] = relative_category
         ns.pop("error", None)
@@ -369,11 +415,11 @@ class Organizer(_MediaLibrary):
         try:
             await self.prepare(ctx)
             plan = ctx.ns("organize")["plan"]
-            drive = runtime.services().storage(ctx.ns("storage").get("provider", "p115")).library()
+            drive = runtime.services().storage_for(ctx).library()
             await run_blocking(self._apply_sync, ctx, ctx.parsed, plan, drive)
             await run_blocking(self._cleanup, ctx, drive)
             ctx.ns("organize")["applied"] = True
-            for key in ("error", "pending_conflict", "resolve"):
+            for key in ("error", "pending_conflict", "resolve", "skipped"):
                 ctx.ns("organize").pop(key, None)
             ctx.log("整理文件 ID、目录和名称全部读回核验通过")
         except StorageBusy:
@@ -387,10 +433,7 @@ class Organizer(_MediaLibrary):
         return True
 
     def _cleanup(self, ctx: PipelineContext, drive) -> None:
-        """整理成功后：删除空的 .reelay-<task> 暂存目录（非空则保留，绝不误删），清掉只在重放时用的删除记录。"""
-        state = runtime.services().state(self.name)
-        for item in ctx.ns("organize").get("plan") or []:
-            state.delete(f"skipped:{_drive_id(item['src_id'])}")
+        """整理成功后删除空的 .reelay-<task> 暂存目录（非空则保留，绝不误删）。"""
         manifest = ctx.ns("storage").get("manifest") or {}
         stage = manifest.get("staging_cid")
         if stage is None or stage == "":
@@ -413,44 +456,62 @@ class Organizer(_MediaLibrary):
         if any(_drive_id(x["id"]) == file_id for x in drive.iterdir(_drive_id(parent))):
             raise RuntimeError(f"删除{what}后读回仍在原目录，停止整理")
 
-    def _resolve_conflict(self, ctx, strategy, drive, target_cid, item, source_id, source_parent, existing, candidate,
-                          state, *, target_items: list[dict] | None = None):
-        """按策略处理库里同一位置已有的文件，返回 (动作, 本次文件的最终名称)。
+    def _resolve_conflict(self, ctx, strategy, drive, target_cid, item, source_id, source_parent, others: list[dict],
+                          candidate, *, target_items: list[dict] | None = None) -> tuple[str, str, list[dict]]:
+        """按策略处理库里同一位置已有的文件（others，同名的排在最前），返回 (动作, 本次文件的最终名称, 删掉的库中文件)。
 
-        candidate 是本次文件的 ``{"rank", "release", "size"}``；库中文件优先用入库时记下的信息，
-        没有记录时从文件名识别。replace 是人工选的「覆盖保存」：不比较版本，直接换掉库里的文件。
-        删除前先在扩展状态里记下决定，恢复时据此续跑。
+        candidate 是本次文件的 ``{"rank", "release", "size"}``；库中文件的版本从文件名识别（命名模板带清晰度、
+        编码等），体积取网盘列表，不知道的项不参与比较。洗版（upgrade）要比同一位置的每个旧版本都好才换掉它们，
+        否则保留库里的（如库里已有 720p 与 2160p 时，1080p 不会换掉 720p 而留下 2160p）。replace 是人工选的
+        「覆盖保存」：不比较版本，换掉冲突提示里的那一个（others[0]）。
+
+        处理结果（冲突记录、要删除的本次文件）与轨迹在删除前一并落库，只落一次：删除中断后重放时据此续跑，
+        记录与轨迹不会丢，也不会重复删除或误判。
         """
         name = item["target_name"]
         if strategy == "suffix":
+            self._record_conflict(ctx, item, "suffix", others[0]["id"])
             stem, dot, ext = name.rpartition(".")
             stem, ext = (stem, f".{ext}") if dot else (name, "")
             entries = target_items if target_items is not None else drive.iterdir(target_cid)
             taken = {x["name"]: _drive_id(x["id"]) for x in entries}
             if taken.get(name) in (None, source_id):
-                return "suffix", name  # 文件名本来就不同（如清晰度不同），两份各用自己的名字
+                return "suffix", name, []  # 文件名本来就不同（如清晰度不同），两份各用自己的名字
             for index in range(2, 100):
                 candidate = f"{stem} ({index}){ext}"
                 if taken.get(candidate) in (None, source_id):
-                    return "suffix", candidate
+                    return "suffix", candidate, []
             raise FileExistsError(f"同名文件过多，保留源文件：{name}")
-        if strategy in ("skip", "upgrade", "replace"):
-            existing_id = _drive_id(existing["id"])
-            recorded = state.get(f"file:{existing_id}") or {}
-            current = {"rank": recorded.get("rank") or resolution_rank(existing.get("name")),
-                       "release": recorded.get("release") or release.from_text(existing.get("name")),
-                       "size": existing.get("size") or recorded.get("size") or 0}
-            if strategy == "replace" or strategy == "upgrade" \
-                    and release.compare(candidate, current, runtime.get("release"), strict=True) > 0:
-                # 先把替换记进任务并落库（媒体库据此不再计入旧文件），再删除；中断后重放时旧文件已不在
-                self._record_conflict(ctx, item, strategy, existing_id)
-                self._remove(drive, existing_id, target_cid, "库里的旧文件")
-                return strategy, name
-            parent_id = _drive_id(source_parent)
-            state.set(f"skipped:{source_id}", {"kept": existing_id, "name": name, "parent": parent_id})
-            self._remove(drive, source_id, parent_id, "本次转存的文件")
-            return "skip", name
-        raise FileExistsError(f"库里已有「{existing.get('name')}」，请选择删除转存文件或覆盖保存")
+        if strategy not in ("skip", "upgrade", "replace"):
+            raise FileExistsError(f"库里已有「{others[0].get('name')}」，请选择删除转存文件或覆盖保存")
+        prefs = runtime.get("release")
+        if strategy == "replace":
+            doomed = others[:1]
+        elif strategy == "upgrade" and all(release.compare(candidate, _version(x), prefs, strict=True) > 0
+                                           for x in others):
+            doomed = others
+        else:
+            doomed = []
+        if doomed:
+            # 先把替换记进任务并落库（媒体库据此不再计入旧文件），再删除；中断后重放时旧文件已不在
+            for old in doomed:
+                self._record_conflict(ctx, item, strategy, old["id"])
+            names = "、".join(f"「{old.get('name')}」" for old in doomed)
+            ctx.log(f"覆盖保存：删除库里的{names}，换成本次转存的文件" if strategy == "replace"
+                    else f"洗版：本次转存的「{item.get('src_name')}」更好，删除库里的{names}")
+            runtime.services().save_task(ctx)
+            for old in doomed:
+                self._remove(drive, _drive_id(old["id"]), target_cid, "库里的旧文件")
+            return strategy, name, doomed
+        kept, parent_id = others[0], _drive_id(source_parent)
+        # 先把「删除本次的文件」连同冲突记录、轨迹记进任务并落库，再删除：中断后重放时据此只核对删除，不再当作新文件整理
+        self._record_conflict(ctx, item, "skip", kept["id"])
+        ctx.ns("organize").setdefault("skipped", {})[str(source_id)] = {
+            "kept": str(kept["id"]), "name": name, "parent": parent_id}
+        ctx.log(f"删除本次转存的「{item.get('src_name')}」，保留库里的「{kept.get('name')}」")
+        runtime.services().save_task(ctx)
+        self._remove(drive, source_id, parent_id, "本次转存的文件")
+        return "skip", name, []
 
     # ------------------------------------------------------------------ #
     def _validate(self, p) -> str | None:
@@ -464,13 +525,11 @@ class Organizer(_MediaLibrary):
 
     @staticmethod
     def _record_conflict(ctx: PipelineContext, item: dict, action: str, existing_id: int | str) -> None:
-        """记下这次冲突怎么处理的（同一个目标只记一次）；替换类的决定在删除前就落库。"""
+        """记下这次冲突怎么处理的（同一个目标与库中文件只记一次）；落库由调用方在删除前统一做。"""
         conflicts = ctx.ns("organize").setdefault("conflicts", [])
         target = f"{item['target_dir']}/{item['target_name']}"
         if not any(c["target"] == target and c["existing_id"] == str(existing_id) for c in conflicts):
             conflicts.append({"target": target, "action": action, "existing_id": str(existing_id)})
-        if action in ("replace", "upgrade"):
-            runtime.services().save_task(ctx)
 
     def _apply_sync(self, ctx: PipelineContext, p, plan: list[dict], drive) -> None:
         base_cid = _drive_id(ctx.save_dir_cid if ctx.save_dir_cid not in (None, "") else 0)
@@ -512,14 +571,13 @@ class Organizer(_MediaLibrary):
         organize.setdefault("conflicts", [])  # 每处冲突怎么处理的（见 _record_conflict），媒体库据此排除被替换的文件
         # 人工在冲突时选的处理（删除转存文件 / 覆盖保存）优先于配置的策略，整理成功后清除
         strategy = organize.get("resolve") or runtime.get("plugins.organizer.conflict", "manual")
-        state = runtime.services().state(self.name)
         new_rank = resolution_rank(p.resolution)
-        title, is_tv = _safe(p.title), p.media_type == "tv" or bool(p.episodes)
+        template, mapping = _template(p)[0], _manifest_mapping(ctx)
         ours = {_drive_id(item["src_id"]) for item in plan}  # 同一批的其他文件（如分段电影）不算冲突
 
         def apply(item: dict) -> None:
             source_id = _drive_id(item["src_id"])
-            skipped = state.get(f"skipped:{source_id}")
+            skipped = (organize.get("skipped") or {}).get(str(source_id))
             if skipped:
                 # 冲突时已决定删除本次的新文件：上次删除结果不明就再删一次并读回
                 parent = skipped.get("parent")
@@ -540,44 +598,37 @@ class Organizer(_MediaLibrary):
                 raise ValueError("落地文件内容已变化，停止整理")
             target_name = item["target_name"]
             current_entries = entries_of(target_cid)
-            others = [x for x in current_entries
-                      if x["name"] == target_name and _drive_id(x["id"]) != source_id
-                      or _drive_id(x["id"]) not in ours and _same_slot(x, target_name, title, is_tv)]
+            values = _file_values(p, item["src_name"], mapping)
+            others = [x for x in current_entries if _drive_id(x["id"]) != source_id and (
+                x["name"] == target_name or _drive_id(x["id"]) not in ours and _same_slot(template, values, x))]
             candidate = {"rank": resolution_rank(item.get("src_name")) or new_rank,
                          "release": release.fill(p.release, release.from_text(item.get("src_name"))),
                          "size": current.get("size") or 0}
             if others:
-                others.sort(key=lambda x: x.get("name") != target_name)  # 同名的先处理：覆盖后目标名要空出来
-                existing = others[0]
+                # 同名的先处理（覆盖后目标名要空出来），其余按名称排定，重放时顺序不变
+                others.sort(key=lambda x: (x.get("name") != target_name, x.get("name") or ""))
                 if strategy == "manual":
                     # 留给管理台展示两份文件，供人选择删除转存文件或覆盖保存
+                    existing = others[0]
                     organize["pending_conflict"] = {
                         "target_dir": item["target_dir"], "target_name": item["target_name"],
                         "existing": {"id": str(existing["id"]), "name": existing.get("name"),
                                      "size": existing.get("size")},
                         "incoming": {"id": str(source_id), "name": item.get("src_name"), "size": current.get("size")},
                     }
-                action, target_name = self._resolve_conflict(
-                    ctx, strategy, drive, target_cid, item, source_id, current["parent_id"], existing, candidate, state,
+                action, target_name, removed = self._resolve_conflict(
+                    ctx, strategy, drive, target_cid, item, source_id, current["parent_id"], others, candidate,
                     target_items=current_entries)
-                existing_id = _drive_id(existing["id"])
-                self._record_conflict(ctx, item, action, existing_id)
-                if action in ("replace", "upgrade"):
-                    target_entries[target_cid] = [
-                        x for x in target_entries[target_cid] if _drive_id(x["id"]) != existing_id
-                    ]
+                if removed:
+                    gone = {_drive_id(x["id"]) for x in removed}
+                    target_entries[target_cid] = [x for x in target_entries[target_cid] if _drive_id(x["id"]) not in gone]
                 if action == "skip":
-                    ctx.log(f"删除了本次转存的「{item.get('src_name')}」，保留库里的「{existing.get('name')}」")
                     return
-                if action == "replace":
-                    ctx.log(f"覆盖保存：库里的「{existing.get('name')}」已删除，换成本次转存的文件")
             # 根据真实文件 ID 的当前位置续跑；已改名或已移动的步骤无需重做。
             if current["name"] != target_name:
                 drive.rename(source_id, target_name)
             if _drive_id(current["parent_id"]) != target_cid:
                 drive.move(source_id, target_cid)
-            state.set(f"file:{source_id}", {"rank": candidate["rank"], "release": candidate["release"],
-                                            "size": current.get("size"), "name": item.get("src_name")})
             final = drive.get_attr(source_id)
             if _drive_id(final["parent_id"]) != target_cid or final["name"] != target_name:
                 raise RuntimeError("整理读回核验不通过，保留计划供后续重试")

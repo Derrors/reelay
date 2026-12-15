@@ -17,8 +17,9 @@ export function relativeTime(seconds: number, now = Date.now() / 1000): string {
 /** 字节 → "2.53 GB" / "850 MB"；未知时为空串。 */
 export function sizeText(bytes?: number | null): string {
   if (bytes == null) return '';
-  const gb = bytes / 1024 ** 3;
-  return gb >= 1 ? `${gb.toFixed(2)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+  // 按四舍五入后的 MB 判断，避免略小于 1 GB 时显示成「1024 MB」
+  const mb = Math.round(bytes / 1024 ** 2);
+  return mb >= 1024 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : `${Math.max(1, mb)} MB`;
 }
 
 export function fullTime(seconds: number): string {
@@ -84,4 +85,12 @@ export function hueOf(text: string): number {
   let hash = 0;
   for (const ch of text) hash = (hash * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
   return hash % 360;
+}
+
+const TRAIL_STAMP = /^((?:\d{2}-\d{2} )?\d{1,2}:\d{2}:\d{2})\s+([\s\S]*)$/;
+
+/** 处理记录的一行 → { time, text }：行首是「MM-DD HH:MM:SS」或旧版的「HH:MM:SS」；没有时间前缀时 time 为 null。 */
+export function splitTrail(line: string): { time: string | null; text: string } {
+  const match = TRAIL_STAMP.exec(line);
+  return match ? { time: match[1], text: match[2] } : { time: null, text: line };
 }

@@ -10,10 +10,11 @@ import time
 
 from .. import works
 from ..contracts import PipelineContext
-from .base import DEDUP_EPISODE, DEDUP_SHARE, _locked
+from .base import DEDUP_EPISODE, DEDUP_MESSAGE, DEDUP_SHARE, _locked
+from .tasks import TaskRepository
 
 
-class DedupRepository:
+class DedupRepository(TaskRepository):
     """去重记录与转存时的资源占位。"""
 
     def claim_resource(self, ctx: PipelineContext, key: str, *,
@@ -34,8 +35,8 @@ class DedupRepository:
                     [(resource_key, ctx.task_id, time.time()) for resource_key in keys],
                 )
                 ctx.ns("storage")["resource_key"] = key
-                staged = self._write_task(ctx)
-            self._mark_staged(staged)
+                written = self._write_task(ctx)
+            self._mark_staged(ctx, written)
         return True
 
     def release_resource(self, task_id: str) -> None:
@@ -46,13 +47,15 @@ class DedupRepository:
         """转存回执、去重记录和释放占位原子提交，整理可以独立恢复。"""
         identity = ctx.ns("storage").get("identity") or {}
         cid = identity.get("cid")
-        provider = identity.get("provider", ctx.ns("storage").get("provider", "p115"))
-        prefix = _target_prefix(cid, provider)
+        provider = identity.get("provider") or ctx.ns("storage").get("provider")
+        if not provider:
+            raise ValueError("转存回执缺少存储 Provider，无法提交去重记录")
+        prefix = target_prefix(cid, provider)
         if not identity.get("share_code") or cid is None or (ctx.result or {}).get("storage_verified") is not True:
             raise ValueError("只有完整核验的转存回执可以提交去重记录")
         with self._lock:
             with self._conn:
-                staged = self._write_task(ctx)
+                written = self._write_task(ctx)
                 keys = [(DEDUP_SHARE, f"{prefix}:{identity['share_code']}")]
                 # 跨多季的合集按（季, 集）逐个记录；单季剧集的清单没有 pairs，按季与集数
                 pairs = identity.get("pairs") or [[identity["season"], ep] for ep in identity["episodes"]]
@@ -64,10 +67,20 @@ class DedupRepository:
                     [(kind, key, ctx.task_id, time.time()) for kind, key in keys],
                 )
                 self._conn.execute("DELETE FROM resource_claims WHERE task_id=?", (ctx.task_id,))
-            self._mark_staged(staged)
+            self._mark_staged(ctx, written)
 
-    def saved_share(self, share: str, cid: str, provider: str = "p115") -> bool:
-        return self.seen(DEDUP_SHARE, f"{_target_prefix(cid, provider)}:{share}")
+    def prune_message_keys(self, before: float) -> int:
+        """删除这之前记下、任务也已被清理的消息级去重记录（资源级与内容级去重永久保留）。
+
+        调用方保证 before 早于补拉窗口：更早的消息不会再被补拉，留着记录也拦不到任何东西。"""
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "DELETE FROM dedup WHERE kind=? AND created_at<? "
+                "AND (task_id IS NULL OR task_id NOT IN (SELECT task_id FROM tasks))",
+                (DEDUP_MESSAGE, before)).rowcount
+
+    def saved_share(self, share: str, cid: str, provider: str) -> bool:
+        return self.seen(DEDUP_SHARE, f"{target_prefix(cid, provider)}:{share}")
 
     @_locked
     def seen(self, kind: str, key: str) -> bool:
@@ -78,25 +91,15 @@ class DedupRepository:
         ).fetchone()
         return row is not None
 
-    def mark(self, kind: str, key: str, task_id: str | None = None) -> None:
-        if not key:
-            return
-        with self._lock:
-            self._conn.execute(
-                "INSERT OR IGNORE INTO dedup (kind, key, task_id, created_at) VALUES (?,?,?,?)",
-                (kind, key, task_id, time.time()),
-            )
-            self._conn.commit()
-
     @staticmethod
     def episode_key(work: dict, season: int | None, ep: int) -> str:
         """内容级去重键（不含目标前缀）；work 见 core/works.py。"""
         return f"{works.key(work)}|S{season if season is not None else 1:02d}|E{ep:02d}"
 
     @_locked
-    def stored_episode_pairs(self, work: dict, cid: str, provider: str = "p115") -> list[list[int]]:
+    def stored_episode_pairs(self, work: dict, cid: str, provider: str) -> list[list[int]]:
         """这部作品在目标目录已入库的 [季, 集]；分享清单据此排除已入库的集。"""
-        prefix = f"{_target_prefix(cid, provider)}:"
+        prefix = f"{target_prefix(cid, provider)}:"
         upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
         pairs = set()
         for row in self._conn.execute("SELECT key FROM dedup WHERE kind=? AND key>=? AND key<?",
@@ -118,8 +121,7 @@ class DedupRepository:
         series: dict[tuple[str, int], dict] = {}
         for row in self._conn.execute("SELECT d.key, t.title FROM dedup d LEFT JOIN tasks t ON t.task_id=d.task_id "
                                       "WHERE d.kind=?", (DEDUP_EPISODE,)):
-            # 目标前缀为数字 CID（115 历史格式）或「provider:dir_id」（任意字符串目录 ID）
-            found = split_episode_key(_strip_target_prefix(row["key"]))
+            found = split_episode_key(strip_target_prefix(row["key"]))
             if not found:
                 continue
             work, season, ep = found
@@ -130,20 +132,18 @@ class DedupRepository:
         return list(series.values())
 
 
-# 115 历史键为 "<数字CID>:<work>|Sxx|Exx"；其他网盘为 "<provider>:<dir_id>:<work>|Sxx|Exx"（dir_id 可为任意非冒号字符串）
-_NUMERIC_PREFIX = re.compile(r"^\d+:")
-_PROVIDER_PREFIX = re.compile(r"^[A-Za-z0-9_.-]+:[^:]+:")
+# 资源级与内容级去重键都以「<存储名>:<目录 ID>:」开头（目录 ID 不含冒号，见 config.normalize_config）
+_TARGET_PREFIX = re.compile(r"^[^:]+:[^:]+:")
 
 
-def _strip_target_prefix(key: str) -> str:
-    """剥离内容级去重键里的目标目录前缀，兼容 115 数字 CID 与第三方网盘字符串目录 ID。"""
-    if _NUMERIC_PREFIX.match(key):
-        return _NUMERIC_PREFIX.sub("", key, count=1)
-    return _PROVIDER_PREFIX.sub("", key, count=1)
+def target_prefix(cid: str | None, provider: str) -> str:
+    """去重键的目标前缀：同一存储的同一目录里才算重复。"""
+    return f"{provider}:{cid}"
 
 
-def _target_prefix(cid: str | None, provider: str) -> str:
-    return str(cid) if provider == "p115" else f"{provider}:{cid}"
+def strip_target_prefix(key: str) -> str:
+    """去掉去重键的目标前缀，剩下「作品|Sxx|Exx」或分享码。"""
+    return _TARGET_PREFIX.sub("", key, count=1)
 
 
 def split_episode_key(body: str) -> tuple[dict, int, int] | None:

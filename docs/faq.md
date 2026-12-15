@@ -33,16 +33,15 @@
 
 ### 3. 管理台正常，为什么 Worker 显示 unhealthy？
 
-`web` 与 `worker` 是两个进程。Web 健康只表示管理 API 能回答请求，不代表 Telegram 已连接或后台能转存。
+`web` 与 `worker` 是两个进程。Web 健康只表示管理 API 能回答请求，不代表后台在运行。Worker 的健康只反映主进程是否正常运行，与账号是否配好无关：还没配置或登录 Telegram 时它也是 healthy。显示 unhealthy 说明主进程没在运行或卡住了。
 
 依次检查：
 
 1. 是否只启动了 `web`，还没有执行 `docker compose up -d`。
-2. 是否填写 Telegram API ID / API Hash，并在终端完成个人账号登录。
-3. 总览显示的是未登录、连接失败，还是 Worker 心跳离线。
-4. `docker compose logs --tail=100 worker` 中的具体原因。
+2. `docker compose ps` 里 `worker` 是否在反复重启；`docker compose logs --tail=100 worker` 中的具体原因（如数据库版本高于程序、数据目录没有写权限）。
+3. 顶栏「运行状态与连接」里 Worker 心跳是否离线，或提示有任务执行超时后仍未结束（这种情况也会发通知提醒）。任务卡住时 `docker compose restart worker` 即可：转存已发出的任务重启后只核验、不重发。
 
-未完成 Telegram 配置或登录时，Worker 可以运行但健康检查不通过；补齐配置后通常会自动连接。
+Telegram 没连上、115 凭证失效这类账号问题不影响健康状态，看「运行状态与连接」与控制 Bot 的告警。
 
 ### 4. 数据目录出现 Permission denied 怎么办？
 
@@ -78,7 +77,7 @@
 - 来源关闭了 Bot 通知。
 - 资源已自动放行或被忽略，不属于待审批。
 - 这是断线补拉的历史消息，不逐条推送审批卡片。
-- 通知发送暂时失败，在总览或日志中可查看。
+- 通知发送暂时失败，在顶栏「运行状态与连接」的「通知投递」或「更多 → 运行日志」中可查看。
 
 先在管理台看任务状态。**重发通知只补发消息，不会重新转存文件。**
 

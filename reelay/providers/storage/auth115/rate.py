@@ -2,37 +2,38 @@
 from __future__ import annotations
 
 import logging
-import re
 import threading
 import time
-from contextlib import contextmanager
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, Callable, TypeVar
 from urllib.parse import urlsplit
 
-from ....core import runtime
+from ....core import filelock, runtime
 from ....core.contracts import StorageBusy
-from .errors import MIN_QPS, QPS_DEFAULTS, RISK_CODES, RISK_COOLDOWN_SEC, RISK_MARKERS
+from ..settings import MIN_QPS, P115_DEFAULTS
+from .errors import RiskRefused, cooldown_text, risk_cooldown_sec, risk_reason
 
 log = logging.getLogger("reelay.115auth")
 
+LANES = ("open", "cookie", "share")  # 开放平台接口、cookie 文件接口、分享接口，各自限流
+
+T = TypeVar("T")
+
 
 class _RateGate:
-    """线程安全的最小间隔限流器。"""
+    """线程安全的最小间隔限流器：每次取号时按当时配置的速率排队。"""
 
-    def __init__(self, qps: float) -> None:
+    def __init__(self) -> None:
         self._lock = threading.Lock()
         self._next = 0.0
-        self.set_qps(qps)
 
-    def set_qps(self, qps: float) -> None:
-        self.qps = qps
-        self.interval = 1.0 / max(qps, MIN_QPS)  # 不合理的 0 或负数按最慢处理，不当作不限速
-
-    def acquire(self) -> None:
+    def acquire(self, qps: float) -> None:
+        """按 qps 排到下一个发送时刻并等到那时；不合理的 0 或负数按最慢处理，不当作不限速。"""
+        interval = 1.0 / max(qps, MIN_QPS)
         with self._lock:
             now = time.monotonic()
             wait = max(0.0, self._next - now)
-            self._next = max(now, self._next) + self.interval
+            self._next = max(now, self._next) + interval
         if wait:
             time.sleep(wait)
 
@@ -50,32 +51,9 @@ class _TrafficMixin:
         return "cookie"
 
     @staticmethod
-    def _risk_reason(value: Any) -> str:
-        if isinstance(value, dict):
-            code = value.get("code", value.get("errno", value.get("status")))
-            message = str(value.get("message") or value.get("msg") or value.get("error") or "")
-            try:
-                numeric_code = int(code) if code is not None else None
-            except (TypeError, ValueError):
-                numeric_code = None
-            if numeric_code in RISK_CODES or any(mark in message for mark in RISK_MARKERS):
-                return f"code={code}; {message}"[:200]
-            return ""
-        text = str(value or "")
-        code_hit = any(re.search(rf"(?<!\d){code}(?!\d)", text) for code in RISK_CODES)
-        if code_hit or any(mark in text for mark in RISK_MARKERS):
-            return text[:200]
-        return ""
-
-    @staticmethod
     def _qps(lane: str) -> float:
-        value = runtime.get(f"p115.{lane}_qps")
-        return float(QPS_DEFAULTS[lane] if value is None else value)
-
-    @property
-    def _cooldown_sec(self) -> int:
-        value = runtime.get("p115.risk_cooldown_sec")
-        return max(1, int(RISK_COOLDOWN_SEC if value is None else value))
+        key = f"{lane}_qps"
+        return float(runtime.get(f"p115.{key}", P115_DEFAULTS[key]))
 
     def cooldown(self) -> tuple[float, str] | None:
         """风控冷却中时返回（结束时间, 原因）；没有冷却时为 None。"""
@@ -84,67 +62,66 @@ class _TrafficMixin:
                 return self._cooldown_until, self._cooldown_reason
         return None
 
-    def _wait_for_request(self, lane: str) -> None:
-        """限流；风控冷却期间不发请求，立即抛 StorageBusy。"""
+    def _refuse_if_cooling(self) -> None:
         cooling = self.cooldown()
         if cooling:
-            until, reason = cooling
-            minutes = max(1, round((until - time.time()) / 60))
-            raise StorageBusy(f"115 触发风控，冷却中，约 {minutes} 分钟后恢复（{reason[:60]}）", until)
-        gate = self._gates[lane]
-        if gate.qps != self._qps(lane):
-            gate.set_qps(self._qps(lane))
-        gate.acquire()
+            raise StorageBusy(cooldown_text(*cooling), cooling[0])
 
-    def restore_cooldown(self, until: float, reason: str) -> None:
-        """接着上次没结束的风控冷却（主进程重启或跨进程同步，见 Worker.check_cooldown / web.storage）。"""
-        with self._cooldown_lock:
-            self._cooldown_until = max(self._cooldown_until, until)
-            self._cooldown_reason = reason[:200]
+    def _wait_for_request(self, lane: str) -> None:
+        """限流；风控冷却期间不发请求，立即抛 StorageBusy。排队等待期间别的请求触发了风控时，醒来后同样不发。"""
+        self._refuse_if_cooling()
+        self._gates[lane].acquire(self._qps(lane))
+        self._refuse_if_cooling()
+
+    def _governed(self, lane: str, call: Callable[[], T]) -> T:
+        """经过请求治理发一次请求：按通道限流，风控冷却期间不发（StorageBusy）。回应或异常是风控时进入全局冷却并抛
+        RiskRefused（也是 StorageBusy）：触发冷却的这一次与冷却期间被挡下的请求一样，调用方都按 StorageBusy 处理。"""
+        self._wait_for_request(lane)
+        try:
+            result = call()
+        except StorageBusy:
+            raise  # 嵌套的治理请求（如 SDK 续期令牌）已经处理过
+        except Exception as exc:
+            self._observe(exc)
+            raise
+        self._observe(result)
+        return result
 
     def sync_cooldown(self, saved: dict[str, Any] | None) -> tuple[float, str] | None:
-        """从持久化记录同步风控冷却（跨进程共享冷却窗口），返回当前是否处于冷却中。"""
+        """采用库里记下的风控冷却 {until, reason}（另一个进程触发的，或主进程重启前没结束的）：
+        比本进程的冷却结束得晚就接着它冷却；返回同步后的冷却状态。"""
         if isinstance(saved, dict):
             until = float(saved.get("until") or 0)
-            if until > time.time():
-                self.restore_cooldown(until, str(saved.get("reason") or ""))
+            with self._cooldown_lock:
+                if until > max(self._cooldown_until, time.time()):
+                    self._cooldown_until = until
+                    self._cooldown_reason = str(saved.get("reason") or "")[:200]
         return self.cooldown()
 
-    def _enter_cooldown(self, reason: str) -> None:
-        until = time.time() + self._cooldown_sec
+    def _enter_cooldown(self, reason: str) -> float:
+        """进入全局风控冷却，返回冷却结束的时间。"""
+        seconds = risk_cooldown_sec()
         with self._cooldown_lock:
-            self._cooldown_until = max(self._cooldown_until, until)
+            self._cooldown_until = max(self._cooldown_until, time.time() + seconds)
             self._cooldown_reason = reason[:200]
-        log.warning("115 触发风控，所有接口冷却 %s 秒：%s", self._cooldown_sec, reason[:120])
+            until = self._cooldown_until
+        log.warning("115 触发风控，所有接口冷却 %s 秒：%s", seconds, reason[:120])
+        return until
 
-    @contextmanager
     def _refresh_file_lock(self):
-        """跨进程互斥刷新，避免两个进程同时消费同一个 refresh_token。"""
+        """跨进程互斥刷新，避免两个进程同时消费同一个 refresh_token（锁文件 <凭证文件>.refresh.lock）。"""
         if self.path is None:
-            yield
-            return
-        lock_path = self.path.with_suffix(self.path.suffix + ".refresh.lock")
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with lock_path.open("a+b") as fh:
-            try:
-                import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            except ImportError:
-                pass
-            try:
-                yield
-            finally:
-                try:
-                    import fcntl
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-                except ImportError:
-                    pass
+            return nullcontext()
+        return filelock.exclusive(self.path.with_name(self.path.name + ".refresh"))
 
-    def _after_request(self, result: Any) -> Any:
-        reason = self._risk_reason(result)
+    def _observe(self, outcome: Any) -> None:
+        """回应或异常是风控时进入全局冷却并抛 RiskRefused（异常时以它为起因）。"""
+        reason = risk_reason(outcome)
         if reason:
-            self._enter_cooldown(reason)
-        return result
+            refused = RiskRefused(reason, self._enter_cooldown(reason), outcome)
+            if isinstance(outcome, BaseException):
+                raise refused from outcome
+            raise refused
 
     def _managed_client_class(self, base_cls):
         store = self
@@ -153,15 +130,8 @@ class _TrafficMixin:
             def request(self, /, url, method="GET", payload=None, *, async_=False, **kwargs):
                 if async_:
                     raise NotImplementedError("Reelay 只使用同步的 115 客户端（在线程里调用）")
-                lane = store._request_lane(url)
-                store._wait_for_request(lane)
-                try:
-                    return store._after_request(super().request(
-                        url, method, payload, async_=False, **kwargs))
-                except Exception as exc:
-                    reason = store._risk_reason(exc)
-                    if reason:
-                        store._enter_cooldown(reason)
-                    raise
+                parent = super(ManagedClient, self)
+                return store._governed(store._request_lane(url),
+                                       lambda: parent.request(url, method, payload, async_=False, **kwargs))
 
         return ManagedClient

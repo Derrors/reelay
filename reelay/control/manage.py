@@ -344,19 +344,21 @@ def ignored_list(service) -> tuple[str, list]:
 # --------------------------------------------------------------------------- #
 _OK = {"connected", "active", "running"}
 _PROBLEM = {"failed": "异常", "stale": "没有响应", "disconnected": "已断开", "connecting": "连接中",
-            "expired": "已失效", "stopped": "已停止"}
+            "expired": "已失效", "stopped": "已停止", "error": "出错", "not_logged_in": "未登录",
+            "unknown": "状态未知"}
 
 
 def _health(name: str, status: str, error: str | None = None) -> tuple[str, str | None]:
-    """（「🟢 监听」这样的一项, 有问题时的说明）。"""
+    """（「🟢 监听」这样的一项, 有问题时的说明），都是 HTML：名称与说明（常带「<...>」这样的原文）要转义。"""
+    name = messages.esc(name)
     if status in _OK:
         return f"🟢 {name}", None
     if status == "not_configured":
         return f"⚫ {name}", f"{name}：未配置"
     if status == "unverified":
         return f"⚪ {name}", None
-    detail = _PROBLEM.get(status, status)
-    return f"🔴 {name}", f"{name}：{detail}" + (f"（{error}）" if error else "")
+    detail = messages.esc(_PROBLEM.get(status, status))
+    return f"🔴 {name}", f"{name}：{detail}" + (f"（{messages.esc(error)}）" if error else "")
 
 
 def status_view(service) -> tuple[str, list]:
@@ -365,9 +367,14 @@ def status_view(service) -> tuple[str, list]:
     connections, runtime = data["connections"], data["runtime"]
     worker = runtime.get("worker", {})
     worker_status = "stale" if worker.get("stale", True) else worker.get("status", "unknown")
+    # 默认存储（如 115）：连接状态按它的名称登记，展示用它的 display_name
+    storage_name = str(service.pipeline.cfg["defaults"]["storage"])
+    provider = service.pipeline.reg.providers.get("storage", {}).get(storage_name)
+    drive = connections.get(storage_name)
     parts = [_health("监听", connections["telegram"]["status"], connections["telegram"].get("error")),
              _health("Worker", worker_status, worker.get("error")),
-             _health("115", connections["p115"]["status"], connections["p115"].get("error")),
+             *([_health(str(getattr(provider, "display_name", None) or storage_name), drive["status"], drive.get("error"))]
+               if drive else []),
              _health("AI", connections["llm"]["status"]), _health("TMDB", connections["tmdb"]["status"])]
     health = " · ".join(item for item, _ in parts)
     problems = [problem for _, problem in parts if problem]

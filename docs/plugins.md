@@ -46,7 +46,7 @@ plugins/
   my_plugin = "my_package.reelay_plugin"
   ```
 
-外部扩展导入或实例化失败只会记录到管理台"插件"页，不影响内置能力。扩展以 Reelay 进程权限运行，只加载你信任的代码。
+外部扩展导入或实例化失败只会记录到管理台「更多 → 扩展插件」页，不影响内置能力。扩展以 Reelay 进程权限运行，只加载你信任的代码。
 
 ## 注册
 
@@ -102,7 +102,7 @@ class MyHook:
 
 同一阶段里不要和内置插件取相同的 order，否则先后顺序取决于加载顺序。
 
-`after_save` 运行时文件已经转存完成。要用到存储 Provider 某些可选方法的扩展，在 `requires_storage` 里声明方法名，如媒体库整理的 `requires_storage = ("library",)`：配置里有规则使用不提供这些方法的存储时，保存配置会被拒绝，「插件」页也会标出不支持的存储。只做附加产物（如生成媒体服务器索引文件）的 Hook 应自己捕获异常并返回 `True`，不要影响任务结果。
+`after_save` 运行时文件已经转存完成。要用到存储 Provider 某些可选方法的扩展，在 `requires_storage` 里声明方法名，如媒体库整理的 `requires_storage = ("library",)`：配置里有规则使用不提供这些方法的存储时，保存配置会被拒绝，「扩展插件」页也会标出不支持的存储。只做附加产物（如生成媒体服务器索引文件）的 Hook 应自己捕获异常并返回 `True`，不要影响任务结果。
 
 Hook 还可以声明两个可选方法：
 
@@ -142,7 +142,7 @@ class MyListener:
 | --- | --- |
 | `display_name` / `root_dir_id` | 网盘展示名（用于告警与日志）与根目录 ID（浏览目录的默认起点，默认 `"0"`） |
 | `validate_dir_id(cid)` | 校验该存储的目录 ID 格式（非法抛 `ValueError`）；非 `p115` 存储支持任意非空字符串 ID（不含冒号与控制字符） |
-| `extract_links(text, urls)` | 从消息正文与超链接提取该网盘可转存的链接（供内置解析器调用，自定义网盘的链接保存在 `ParsedResource.links`） |
+| `extract_links(text, urls)` | 从消息正文与超链接提取该网盘可转存的链接（供内置解析器与 telegra.ph 页面链接插件调用）。返回 `{"links": {...}}` 时按原样保存，否则整个返回值存进 `ParsedResource.links[存储名]`；`share_code`、`ed2k` 等字段只由内置的 115 规则填写，去重键因此带存储名前缀（如 `cloudx:abc`），不会与 115 分享码混淆 |
 | `discard(ctx)` | 清理 `prepare` 建立、但因去重而没用上的空暂存目录 |
 | `reconcile_partial(ctx)` | 只读核验，按已经到了的文件出回执（人工选「按已到的继续」） |
 | `ready() -> bool` | 凭证是否就绪；没有时视为就绪 |
@@ -150,11 +150,12 @@ class MyListener:
 | `library()` | 整理用的网盘接口：`iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`，ID 可为 `int` 或 `str`；`iterdir` 遇到目录已不存在时抛 `FileNotFoundError` |
 | `inspect_share(parsed, describe=...)` | 只读查询分享是否可用、有哪些季集（分享检查插件用） |
 | `browse(cid, offset, limit)` | 列出子目录（管理台选目录用）；失败抛 `StorageBrowseError` |
-| `cooldown()` / `restore_cooldown(until, reason)` / `sync_cooldown(saved)` | 读写并跨进程同步风控冷却窗口（Worker 据此暂停并跨重启/跨进程同步） |
-| `probe_auth()` / `is_auth_failure(error)` | 定期探活凭证与识别鉴权失效错误（供 Worker 暂停与恢复转存） |
-| `connection_info(health)` | 向管理台总览回报该存储的配置与连接状态摘要 |
+| `cooldown()` / `sync_cooldown(saved)` | 当前的风控冷却 `(until, reason)`，以及采用库里记下的冷却（`saved` 是 `{until, reason}`）；内核在管理服务与 Worker 之间同步，重启后接着冷却。`cooldown_state_key` 指定冷却记录存在哪个扩展状态键，默认 `kernel/<存储名>_cooldown` |
+| `task_interval(cfg) -> float` | 相邻两个任务开始转存或整理至少间隔几秒，所有并发共用；没有时不限制 |
+| `probe_auth()` / `is_auth_failure(error)` | 定期探活凭证与识别鉴权失效错误（供 Worker 暂停与恢复转存）；两者必须覆盖同一组凭证，否则会反复暂停又恢复。`auth_alert_key` / `cooldown_alert_key` 是对应告警的类别 |
+| `connection_info(health)` | 向管理台「运行状态与连接」回报该存储的配置与连接状态摘要 |
 | `relogin_hint` | 凭证失效时告诉用户去哪里重新登录（如「在管理台「设置 → 115 网盘」重新扫码登录」），Worker 的暂停提示与失败解释共用；`display_name` 是提示里的网盘名 |
-| `web_router(service)` | 返回这个存储自己的管理台接口（`APIRouter`，如登录与扫码），管理服务启动时挂载，不用改 Web 层；Worker 不会调用它，`fastapi` 要在方法内部再导入 |
+| `web_router(service)` | 实例方法，返回这个存储自己的管理台接口（`APIRouter`，如登录与扫码），管理服务启动时挂载，不用改 Web 层；路径必须以 `/api/` 开头。Worker 不会调用它，`fastapi` 要在方法内部再导入 |
 
 `save` 的结果用异常区分：`TransferRejected` 表示网盘明确拒绝、确定没有转存，可以重发；`TransferUncertain` 表示请求可能已经执行，之后只能核验（拿得到网盘对这次请求的回应时放进它的 `response`，内核写进任务轨迹供排查）；`StorageBusy(reason, until)` 表示网盘暂时拒绝一切请求或推迟了这次请求、这次请求没有执行，任务到 `until` 再继续，不算失败。`prepare`、`reconcile` 与可选方法遇到同样的情况也抛 `StorageBusy`。
 
@@ -262,7 +263,7 @@ state.set("last_run", "2026-10-19")
 runtime.observe("my_api", "failed", "TimeoutError")    # 记录一次外部调用结果（connected / failed）
 ```
 
-`runtime.observe` 记录的是最近一次真实调用的结果，不会因一段时间没有调用而过期，可在 `GET /api/health` 的 `runtime` 中查看（要登录才返回）；内置的 LLM 解析与 TMDB 补全用它驱动管理台「总览 → 运行状态」里「AI 解析」「TMDB 元数据」两行。
+`runtime.observe` 记录的是最近一次真实调用的结果，不会因一段时间没有调用而过期，可在 `GET /api/health` 的 `runtime` 中查看（要登录才返回）；内置的 LLM 解析与 TMDB 补全用它驱动管理台顶栏「运行状态与连接」里「AI 解析」「TMDB 元数据」两行。
 
 `runtime.get` / `runtime.plugin_config` 读到的是任务接收时的配置（按任务记下的配置版本），配置变更只影响新任务；不在任务作用域里时读进程当前的有效配置。`services()` 在内核调用 Hook、Event、通知渠道，以及解析/决策/存储 Provider 的方法时可用（包括其中的 `asyncio.to_thread`）；消息源的 `listen` 是长驻协程，不在任务作用域内。
 

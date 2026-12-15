@@ -16,7 +16,7 @@ services:
       # 外部扩展（只读）
       - ./deploy/plugins:/app/data/plugins:ro
     healthcheck:
-      test: ["CMD", "python", "-m", "reelay.core.health"]
+      test: ["CMD", "python", "-m", "reelay.core.health", "worker"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -40,10 +40,11 @@ services:
     ports:
       - "127.0.0.1:28080:28080"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:28080/api/health', timeout=3).close()"]
+      test: ["CMD", "python", "-m", "reelay.core.health", "web"]
       interval: 15s
       timeout: 5s
       retries: 3
+      start_period: 60s
     stop_grace_period: 120s
 
 volumes:

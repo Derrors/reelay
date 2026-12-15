@@ -29,13 +29,15 @@ function publish(request: ConfirmRequest | null) {
 export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
   current?.resolve(false);
   return new Promise((resolve) => {
-    publish({
+    const request: ConfirmRequest = {
       ...options,
       resolve: (ok) => {
-        resolve(ok);
-        publish(null);
+        resolve(ok); // Promise 只认第一次，重复点击无副作用
+        // 只关闭自己：已被新请求取代的旧弹窗晚到的回调不能把新弹窗关掉
+        if (current === request) publish(null);
       },
-    });
+    };
+    publish(request);
   });
 }
 

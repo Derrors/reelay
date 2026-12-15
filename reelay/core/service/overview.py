@@ -1,4 +1,4 @@
-"""总览：运行概况、连接状态、任务列表与任务详情。"""
+"""检片台：运行概况、连接状态、任务列表与任务详情。"""
 from __future__ import annotations
 
 import asyncio
@@ -8,8 +8,9 @@ from typing import Any
 
 
 from ... import __version__
-from .. import secret_store, upgrade, versions
+from .. import runtime, secret_store, upgrade, versions
 from ..contracts import PipelineContext, TaskState
+from ..media import multi_season
 from .base import ConflictError, NotFoundError, ServiceBase
 
 log = logging.getLogger("reelay.service")
@@ -59,7 +60,7 @@ class OverviewMixin(ServiceBase):
         ))
         connections = self.connection_status()
         storage_key = self._default_storage_name()
-        storage_conn = connections.get(storage_key) or connections.get("p115") or {}
+        storage_conn = connections.get(storage_key) or {}
         live_ready = connections["telegram"]["configured"] and bool(storage_conn.get("configured"))
         health = self.store.health_status()
         worker = health.get("worker", {})
@@ -88,7 +89,7 @@ class OverviewMixin(ServiceBase):
         return self.store.recent_counts(time.time() - 86400)
 
     def _default_storage_name(self) -> str:
-        return str((self.pipeline.cfg.get("defaults") or {}).get("storage") or "storage")
+        return runtime.storage_name(None, self.pipeline.cfg)
 
     def _storage_connection(self, health: dict[str, Any]) -> tuple[str, dict[str, Any], str | None]:
         """返回默认存储的连接摘要：(connections 键, 基础字典, runtime_health 观察键)。"""
@@ -133,12 +134,8 @@ class OverviewMixin(ServiceBase):
             conn["status"] = "unverified" if conn["configured"] else "not_configured"
             observation = health.get(observed_as.get(key, key))
             if observation and observation.get("status") != "unknown":
-                stale = observation["stale"]
-                if observation.get("check_interval"):  # 定时探活：超过两个探活周期没有新结果才算过期
-                    stale = time.time() - observation["updated_at"] > 2 * observation["check_interval"]
-                elif observation.get("event_driven"):  # 只在真实调用时记录，显示最近一次结果
-                    stale = False
-                conn["status"] = "stale" if stale else observation.get("status", "unverified")
+                # 是否过期按组件的心跳方式判断（定时探活、只在调用时记录等），见 store.health_status
+                conn["status"] = "stale" if observation["stale"] else observation.get("status", "unverified")
                 conn["observed_at"] = observation["updated_at"]
                 if observation.get("error"):
                     conn["error"] = observation["error"]
@@ -149,7 +146,11 @@ class OverviewMixin(ServiceBase):
         state_value = filters.pop("state", None)
         states = [TaskState(item.strip()) for item in str(state_value).split(",") if item.strip()] \
             if state_value else None
-        return self.store.list_tasks(states=states, **filters)
+        items = self.store.list_tasks(states=states, **filters)
+        for item in items:
+            # 跨多季的合集附带（季, 集），界面显示「S01–S03 · 30 集」；单季为 None，界面沿用季与集
+            item["episode_pairs"] = multi_season(item["episode_pairs"])
+        return items
 
     def explanation(self, task_id: str, state: str | None = None) -> dict | None:
         """失败解释扩展写下的原因与建议操作（见 plugins/failure_explainer/）；与任务当前状态不符的旧解释不返回。"""

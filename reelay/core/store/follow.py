@@ -9,7 +9,7 @@ import sqlite3
 import time
 from typing import Any
 
-from .base import _locked
+from .base import Database, _locked
 
 
 def _subscription(row: sqlite3.Row) -> dict[str, Any]:
@@ -22,7 +22,7 @@ def _work(row: sqlite3.Row) -> dict[str, Any]:
     return {"id": row["id"], "title": row["title"], "tmdbid": row["tmdbid"], "kind": row["kind"]}
 
 
-class FollowRepository:
+class FollowRepository(Database):
     """订阅与不再接收的作品。"""
 
     # -- 订阅 ------------------------------------------------------------- #

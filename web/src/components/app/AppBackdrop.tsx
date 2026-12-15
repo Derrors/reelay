@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 
-/** 管理台背景：最近入库作品的 TMDB 剧照，大幅模糊后压一层底色，半透明的侧栏、导航与弹层透出它的颜色。
+/** 管理台背景：最近入库作品的 TMDB 剧照，大幅模糊后压一层底色，半透明的顶栏、导航与弹层透出它的颜色。
  *  毛玻璃关闭、系统要求减少透明度或没有剧照时不显示（CSS 里 .app-backdrop 会被隐藏）。 */
 export function AppBackdrop({ path }: { path?: string | null }) {
   const [loaded, setLoaded] = useState<string | null>(null);

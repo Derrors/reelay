@@ -64,6 +64,7 @@ class TestDailyAndEpisodeTracker(PipelineCase):
             ctx.ns("storage")["identity"] = {"cid": "1", "share_code": f"s{episodes[0]}", "title": "一瓯春",
                                              "season": 1, "episodes": episodes}
             self.store.save_task(ctx)
+            ctx.ns("storage")["provider"] = "p115"
             self.store.finish_transfer(ctx)
             with pipeline.scope(pipeline.cfg):
                 await recorder.handle(ctx)
@@ -86,6 +87,7 @@ class TestDailyAndEpisodeTracker(PipelineCase):
             ctx.save_dir_cid, ctx.result = "1", {"storage_verified": True}
             ctx.ns("storage")["identity"] = {"cid": "1", "share_code": title, "title": title, "season": 1, "episodes": episodes}
             self.store.save_task(ctx)
+            ctx.ns("storage")["provider"] = "p115"
             self.store.finish_transfer(ctx)
         day = lambda ago: _time.strftime("%Y-%m-%d", _time.localtime(_time.time() - ago * 86400))  # noqa: E731
         seasons = {5: [day(40), day(33), day(30)], 6: [day(3), day(2)]}  # 一瓯春 30 天前播完；在播剧前天才播完
@@ -179,6 +181,7 @@ class TestTracker(ServiceCase):
             ctx.ns("storage")["identity"] = {"cid": "1", "share_code": f"s{episodes[0]}", "title": "一瓯春",
                                              "season": 1, "episodes": episodes}
             self.store.save_task(ctx)
+            ctx.ns("storage")["provider"] = "p115"
             self.store.finish_transfer(ctx)
             with self.pl.scope(self.pl.cfg):
                 await recorder.handle(ctx)

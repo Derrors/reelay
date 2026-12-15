@@ -16,3 +16,5 @@ examples
 web/node_modules
 web/dist
 web/.env*
+.oil-ui
+.promotion

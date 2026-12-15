@@ -27,6 +27,7 @@ SCHEMES = ("http", "socks5", "socks5h")
 PROBE_TIMEOUT = 15
 _CLIENTS: dict[str, Any] = {}
 _LOCK = threading.Lock()  # TMDB 查询在工作线程里并发执行（asyncio.to_thread）
+RETIRE_GRACE_SEC = 120  # 换代理后旧客户端再留这么久才关闭，让进行中的请求（超时都在这之内）正常结束
 
 
 def validate(section: dict) -> None:
@@ -95,9 +96,23 @@ def http_client(url: str) -> Any:
         client = _CLIENTS.get(url)
         if client is None:
             import httpx2  # 延迟导入
-            _CLIENTS.clear()  # 换了代理，旧客户端不再使用
+            for old in _CLIENTS.values():  # 换了代理，旧客户端不再使用：稍后关闭，释放连接池
+                retire(old.close)
+            _CLIENTS.clear()
             client = _CLIENTS[url] = httpx2.Client(proxy=url)
         return client
+
+
+def retire(close) -> None:
+    """RETIRE_GRACE_SEC 后在后台线程调用 close()；关闭失败只影响一个已弃用的连接池，忽略。"""
+    def run() -> None:
+        try:
+            close()
+        except Exception:  # noqa: BLE001
+            pass
+    timer = threading.Timer(RETIRE_GRACE_SEC, run)
+    timer.daemon = True
+    timer.start()
 
 
 # --------------------------------------------------------------------------- #

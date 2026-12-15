@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from reelay.core.config import merge_config, normalize_config, to_file
 from reelay.core.contracts import Decision, TaskState
 
-from tests.fakes import FakeAI, ServiceCase, SHARE, message, tv_ctx
+from tests.fakes import FakeAI, ServiceCase, SHARE, message, tv_ctx, ingest
 
 
 class TestSubscriptionFilterConfig(unittest.TestCase):
@@ -144,7 +144,7 @@ class TestSubscriptionFilter(ServiceCase):
                 self.assertEqual(preview["decision"], decision)
                 self.assertEqual(len(self.store.list_tasks()), before)  # 预览不创建任务
                 ctx = message(text, urls=[], source=source, msg_id=str(index))
-                await self.pl.process_new(ctx)
+                await ingest(self.pl, ctx)
                 saved = self.store.get_task(ctx.task_id)
                 self.assertEqual((saved.decision.value, saved.state), (decision, state))
 
@@ -162,7 +162,7 @@ class TestSubscriptionFilter(ServiceCase):
                     self.assertEqual(len(preview["parsed"]["ed2k"]), 1)
                     self.assertIsNone(preview["parsed"]["share_code"])
                     ctx = message(text, urls=[], msg_id=str(index))
-                    await self.pl.process_new(ctx)
+                    await ingest(self.pl, ctx)
                     saved = self.store.get_task(ctx.task_id)
                     self.assertEqual(saved.decision.value, expected)
                     self.assertEqual(saved.state, TaskState.SKIPPED if expected == "skip" else TaskState.QUEUED)
@@ -172,7 +172,7 @@ class TestSubscriptionFilter(ServiceCase):
         ctx = message(f"其他剧 (2026) S01E03 1080p {SHARE}")
         with patch.object(self.pl, "emit", wraps=self.pl.emit) as emit, \
                 patch.object(self.pl, "notify_all", new_callable=AsyncMock) as notify:
-            await self.pl.process_new(ctx)
+            await ingest(self.pl, ctx)
         self.assertEqual(ctx.state, TaskState.SKIPPED)
         self.assertNotIn("on_identified", [call.args[0] for call in emit.call_args_list])
         notify.assert_not_awaited()
@@ -187,7 +187,7 @@ class TestSubscriptionFilter(ServiceCase):
         await self.pl.process_received(self.store.get_task(before.task_id))
         self.assertEqual(self.store.get_task(before.task_id).state, TaskState.SKIPPED)
         after = message(text, msg_id="after")
-        await self.pl.process_new(after)
+        await ingest(self.pl, after)
         self.assertEqual(self.store.get_task(after.task_id).state, TaskState.QUEUED)
 
     async def test_unsaved_preview_and_custom_deciders_cannot_bypass_the_filter(self):

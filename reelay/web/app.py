@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
-from ..core import logsetup, paths, upgrade
+from ..core import health, logsetup, paths, upgrade
 from ..core.bootstrap import open_service
 from ..core.config import load_env
 from ..core.contracts import StorageBusy
@@ -177,12 +177,17 @@ def main() -> None:
                 asyncio.get_running_loop().call_soon_threadsafe(close_all_streams)
 
     load_env(str(paths.ENV_FILE))  # 监听地址、端口与信任的代理也可以写在 .env 里
+    try:
+        host, port = health.listen_address()  # 与容器健康检查读同一份设置
+    except ValueError as exc:
+        print(f"REELAY_WEB_PORT 无效：{exc}", file=sys.stderr)
+        raise SystemExit(2) from None
     logsetup.setup(to_file=True, rotate=False)  # 与主进程写同一个日志文件（轮转由主进程做），管理台日志页才看得到 Web 侧的错误
     server = Server(uvicorn.Config(
         "reelay.web:create_app",
         factory=True,
-        host=os.getenv("REELAY_WEB_HOST", "127.0.0.1"),
-        port=int(os.getenv("REELAY_WEB_PORT", "28080")),
+        host=host,
+        port=port,
         # 在反向代理后面时信任它转发的客户端地址（X-Forwarded-For），登录限流才按真实客户端计数
         proxy_headers=True,
         forwarded_allow_ips=os.getenv("REELAY_FORWARDED_ALLOW_IPS") or "127.0.0.1",

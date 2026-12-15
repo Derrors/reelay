@@ -10,7 +10,7 @@ from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, T
 from reelay.core.parse_rules import parse_ed2k
 from reelay.providers.parser import RegexParser
 from reelay.providers.source import _extract_urls
-from reelay.providers.storage import describe_ed2k
+from reelay.providers.storage.selection import describe_ed2k
 
 DOULUO = ("ed2k://|file|斗罗大陆Ⅱ绝世唐门.2023.S01E177.WEB-DL.2160p.SDR.HEVC.EAC3.mkv|1412118844|"
           "5cb8d06865e9eec6fec50acf81818cde|/")

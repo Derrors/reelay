@@ -1,6 +1,7 @@
 """Telegram 重新连接的等待：连上又断开时逐次拉长，被限流（FloodWait）时遵守 Telegram 要求的时间。"""
 from __future__ import annotations
 
+import asyncio
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,27 @@ class TestRetryDelay(unittest.TestCase):
     def test_other_errors_and_no_error_use_the_default(self):
         self.assertEqual(telegram.retry_delay(ConnectionError("reset"), 30), 30)
         self.assertEqual(telegram.retry_delay(None, 5), 5)
+
+
+class TestTransient(unittest.TestCase):
+    def test_proxy_failures_are_network_problems_not_rejections(self):
+        from python_socks import ProxyConnectionError, ProxyError, ProxyTimeoutError
+        for error in (ProxyError("General SOCKS server failure", 1), ProxyConnectionError("refused"),
+                      ProxyTimeoutError("timed out"), ConnectionResetError(), asyncio.IncompleteReadError(b"", 8)):
+            with self.subTest(error=type(error).__name__):
+                self.assertTrue(telegram.transient(error))
+        from telethon.errors import AccessTokenInvalidError
+        self.assertFalse(telegram.transient(AccessTokenInvalidError(request=None)))
+
+
+class TestPeer(unittest.TestCase):
+    def test_numeric_ids_written_as_text_become_ints(self):
+        self.assertEqual(telegram.peer("-1001234567890"), -1001234567890)
+        self.assertEqual(telegram.peer(" 42 "), 42)
+        self.assertEqual(telegram.peer(42), 42)
+        for ref in ("@example_bot", "example", "--5", "-", "", None):
+            with self.subTest(ref=ref):
+                self.assertEqual(telegram.peer(ref), ref)
 
 
 class TestBackoff(unittest.TestCase):

@@ -1,7 +1,8 @@
 """消息源 Provider（SourceProvider）。
 
 - ``TelegramUserbotSource``（name="telegram"）：用你自己的账号（Telethon）监听多个 bot。
-  未配 API ID / Hash 或会话还没登录时不退出：health 报告原因并定时重试（见 _connect）。
+  未配 API ID / Hash、会话还没登录或被 Telegram 拒绝时都不退出：health 报告原因并定时重试（见 _connect），
+  ``listen`` 只会被取消，不会自己结束。
   与 Telegram 断开后在进程里重新连接，并补拉断开期间的消息（见 listen 与 ``core/telegram.py``）。
 
 模拟源 ``dryrun`` 在 ``providers/dryrun.py``。
@@ -21,8 +22,8 @@ from ..core.registry import register
 
 EmitFn = Callable[[RawMessage], Awaitable[None]]
 log = logging.getLogger("reelay.source")
-RETRY_SECONDS = 30  # 还没配置 / 没登录 / 连不上时多久重新检查一次
-LOGIN_HINT = ("监听会话还没有登录：在终端执行 python -m reelay.login（Docker 部署见 docs/quickstart.md），"
+RETRY_SECONDS = 30  # 还没配置 / 没登录 / 连不上时多久重新检查一次；被拒绝时从这里起逐次加倍
+LOGIN_HINT =("监听会话还没有登录：在终端执行 python -m reelay.login（Docker 部署见 docs/quickstart.md），"
               "登录后自动接上，不用重启")
 
 
@@ -43,6 +44,7 @@ class TelegramUserbotSource:
         self.backfilled = 0
         self.backfill_done = False  # 本次监听的启动补拉已结束（含失败），日报据此决定何时发送
         self._down_at: float | None = None  # 与 Telegram 断开的时刻（单调时钟），重新连上后清空
+        self._connected_with: tuple | None = None  # 当前（上一次）连接用的设置，断开后的等待据此察觉设置改动
 
     def configure(self, targets: list[str]) -> None:
         self._targets = [target.strip().lower() for target in targets]
@@ -71,8 +73,9 @@ class TelegramUserbotSource:
         return out
 
     async def close(self) -> None:
-        self._authorized = False
-        await telegram.disconnect(self._client)
+        """断开并丢弃当前客户端；重复调用不会重复断开。"""
+        client, self._client, self._authorized = self._client, None, False
+        await telegram.disconnect(client)
 
     async def listen(self, emit: EmitFn) -> None:
         from telethon import events  # 延迟导入
@@ -106,7 +109,7 @@ class TelegramUserbotSource:
 
         backoff = telegram.Backoff()
         try:
-            while True:
+            while True:  # 只会被取消：没配置、没登录、被拒绝与断开都在这里等着再连，不让进程退出
                 ready.clear()
                 self._client = await self._connect(
                     lambda client: client.add_event_handler(_handler, events.NewMessage()))
@@ -114,28 +117,29 @@ class TelegramUserbotSource:
                 if self._down_at is not None:
                     log.info("Telegram 监听已重新连上")
                     self._down_at = None
-                # 放行实时消息之前记下各来源的水位：实时消息会推高水位，之后再读会漏掉停机或断开期间的消息
-                marks = await self._watermarks()
-                self._authorized = True
-                ready.set()
-                try:
-                    await self.backfill(emit, marks)
-                except Exception as exc:  # noqa: BLE001 - 补拉失败不影响实时监听
-                    log.warning("历史消息补拉失败：%s", exc)
-                finally:
-                    self.backfill_done = True
-                # 断开（连接被重置、心跳没有回应、处理更新出错）后用新的客户端重新连接，不让进程退出
+                # 断开（连接被重置、心跳没有回应、处理更新出错）后用新的客户端重新连接
                 error = None
                 try:
+                    # 放行实时消息之前记下各来源的水位：实时消息会推高水位，之后再读会漏掉停机或断开期间的消息
+                    marks = await self._watermarks()
+                    self._authorized = True
+                    ready.set()
+                    try:
+                        await self.backfill(emit, marks)
+                    except Exception as exc:  # noqa: BLE001 - 补拉失败不影响实时监听
+                        log.warning("历史消息补拉失败：%s", exc)
+                    finally:
+                        self.backfill_done = True
                     await self._client.run_until_disconnected()
                     reason = "连接已断开"
                 except Exception as exc:  # noqa: BLE001
                     error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
-                self._authorized, self._down_at = False, time.monotonic()
+                self._down_at = time.monotonic()
                 delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
                 log.info("Telegram 监听断开（%s），%.0f 秒后重新连接", reason, delay)
-                await telegram.disconnect(self._client)
-                await asyncio.sleep(delay)
+                await self.close()
+                # 与 _connect 一样：等待期间在管理台改了 API ID / Hash 或代理就不再等
+                await telegram.wait_unless_changed(delay, _settings, self._connected_with)
         finally:
             ready.set()
             await self.close()
@@ -144,43 +148,50 @@ class TelegramUserbotSource:
         """连上 Telegram 并确认会话登录的是个人账号，返回客户端。
 
         API ID / Hash 在管理台「设置 → Telegram」填写，会话用 ``python -m reelay.login`` 建立（需要交互输入，
-        不能在这里做）；做不到时记下原因交给 health，每 RETRY_SECONDS 秒重新检查，补上后自动接上。
-        网络代理每次重试时读取：连不上时在管理台配好代理，下次重试就会用上。
+        不能在这里做）；做不到时记下原因交给 health 并稍后再试，只会被取消、不会抛出：还没配置、没登录与连不上时
+        每 RETRY_SECONDS 秒（被限流时等够它要求的时间），API ID / Hash 被拒绝等重试多半没用的问题逐次加倍、
+        最长 RECONNECT_MAX_SEC 秒。每次都重新读取 API ID / Hash 与网络代理，等待期间它们有改动就立即再试：
+        在管理台改好后自动接上，不用重启。
         """
         from telethon import TelegramClient  # 延迟导入
 
-        reported = None
+        reported, rejections = None, 0
         while True:
             wait = RETRY_SECONDS
-            api_id, api_hash = secret_store.get("telegram_api_id"), secret_store.get("telegram_api_hash")
+            settings = api_id, api_hash, via = _settings()
             if not (api_id and api_hash):
                 problem = ("not_configured", "未配置 Telegram API ID / API Hash：在管理台「设置 → Telegram」中填写")
             else:
-                via = proxy.telethon()
-                client = TelegramClient(self._session, int(api_id), api_hash, catch_up=True, proxy=via,
-                                        **telegram.CLIENT_OPTIONS)
-                setup(client)
+                client = None
                 try:
+                    client = TelegramClient(self._session, int(api_id), api_hash, catch_up=True, proxy=via,
+                                            **telegram.CLIENT_OPTIONS)
+                    setup(client)
                     problem = await asyncio.wait_for(self._login_problem(client), telegram.CONNECT_TIMEOUT)
                 except Exception as exc:
-                    if not telegram.transient(exc):
-                        await telegram.disconnect(client)
-                        raise
-                    hint = "，请检查代理是否可用" if via else "；国内网络需要在「设置 → 网络代理」中配置代理"
-                    problem = ("disconnected", f"连不上 Telegram：{telegram.describe(exc)}{hint}")
-                    wait = telegram.retry_delay(exc, RETRY_SECONDS)  # 被限流时等够它要求的时间
+                    if telegram.transient(exc):
+                        hint = "，请检查代理是否可用" if via else "；国内网络需要在「设置 → 网络代理」中配置代理"
+                        problem = ("disconnected", f"连不上 Telegram：{telegram.describe(exc)}{hint}")
+                        wait = telegram.retry_delay(exc, RETRY_SECONDS)  # 被限流时等够它要求的时间
+                    else:
+                        problem = ("error", _rejected(exc))
+                        rejections += 1
+                        wait = telegram.rejected_delay(rejections, RETRY_SECONDS)
                 except BaseException:
                     await telegram.disconnect(client)
                     raise
                 if problem is None:
-                    self._problem = None
+                    self._problem, self._connected_with = None, settings
                     return client
                 await telegram.disconnect(client)
+            if problem[0] != "error":
+                rejections = 0
             self._problem = problem
             if problem != reported:
                 log.warning("Telegram 监听没有连上：%s", problem[1])
                 reported = problem
-            await asyncio.sleep(wait)
+            if await telegram.wait_unless_changed(wait, _settings, settings):
+                rejections = 0
 
     @staticmethod
     async def _login_problem(client) -> tuple[str, str] | None:
@@ -200,7 +211,7 @@ class TelegramUserbotSource:
         marks = []
         for target in list(self._targets):
             try:
-                entity = await self._client.get_entity(int(target) if target.lstrip("-").isdigit() else target)
+                entity = await self._client.get_entity(telegram.peer(target))
             except Exception as exc:  # noqa: BLE001
                 log.warning("补拉：找不到来源 %s（%s），跳过", target, exc)
                 continue
@@ -255,7 +266,7 @@ class TelegramUserbotSource:
         if not (self._client and self._authorized):
             raise RuntimeError("监听会话还没有连上 Telegram")
         target = target.strip()
-        entity = await self._client.get_entity(int(target) if target.lstrip("-").isdigit() else target)
+        entity = await self._client.get_entity(telegram.peer(target))
         out = []
         async for msg in self._client.iter_messages(entity, limit=limit * 3):
             if getattr(msg, "action", None) or not (msg.raw_text or "").strip():
@@ -264,6 +275,20 @@ class TelegramUserbotSource:
             if len(out) >= limit:
                 break
         return out
+
+
+def _settings() -> tuple[str, str, dict | None]:
+    """连接用到的设置：API ID / Hash 与 Telegram 的网络代理，都在管理台填写。"""
+    return ((secret_store.get("telegram_api_id") or "").strip(), secret_store.get("telegram_api_hash") or "",
+            proxy.telethon())
+
+
+def _rejected(exc: Exception) -> str:
+    """Telegram 拒绝了连接或登录（不是网络问题）时给 health 的说明：哪项设置不对、去哪里改。"""
+    if (api := telegram.api_credentials_rejected(exc)) is not None:
+        return api
+    return (f"Telegram 拒绝了监听会话的连接（{type(exc).__name__}：{telegram.describe(exc)}）："
+            "检查「设置 → Telegram」中的 API ID / API Hash；仍不行时重新执行 python -m reelay.login 登录")
 
 
 def _entity_name(entity: Any) -> str:

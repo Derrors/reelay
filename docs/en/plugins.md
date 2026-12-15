@@ -46,7 +46,7 @@ Settings also belong to the plugin. External plugins declare them through `ui_fi
   my_plugin = "my_package.reelay_plugin"
   ```
 
-External extension import or instantiation failures are recorded on the console's “插件” (Plugins) page without affecting built-in functionality. Extensions run with the Reelay process's privileges; load only code you trust.
+External extension import or instantiation failures are recorded on the console's “More → Extensions” (「更多 → 扩展插件」) page without affecting built-in functionality. Extensions run with the Reelay process's privileges; load only code you trust.
 
 ## Registration
 
@@ -102,7 +102,7 @@ The effects of returning `False` or raising an exception depend on the stage:
 
 Do not use the same order as a built-in plugin in the same stage, or execution order will depend on loading order.
 
-When `after_save` runs, the files have already been transferred. If an extension needs optional storage Provider methods, declare their names in `requires_storage`, such as the organizer's `requires_storage = ("library",)`. Saving configuration is rejected if any rule uses a storage Provider without those methods, and the “插件” (Plugins) page identifies unsupported storage Providers. Hooks that only produce supplementary output, such as media-server index files, should catch their own exceptions and return `True` so they do not affect the task outcome.
+When `after_save` runs, the files have already been transferred. If an extension needs optional storage Provider methods, declare their names in `requires_storage`, such as the organizer's `requires_storage = ("library",)`. Saving configuration is rejected if any rule uses a storage Provider without those methods, and the “扩展插件” (Extensions) page identifies unsupported storage Providers. Hooks that only produce supplementary output, such as media-server index files, should catch their own exceptions and return `True` so they do not affect the task outcome.
 
 Hooks may also declare two optional methods:
 
@@ -142,7 +142,7 @@ Optional storage Provider methods, defined by `StorageProvider` in `reelay/core/
 | --- | --- |
 | `display_name` / `root_dir_id` | Display name (used in alerts and logs) and root directory ID (default starting point for directory browsing, `"0"` by default) |
 | `validate_dir_id(cid)` | Validate directory IDs for this provider (raise `ValueError` on invalid input); non-`p115` providers may use arbitrary non-empty string IDs without colons or control characters |
-| `extract_links(text, urls)` | Extract transferable links from message text and URLs for built-in parsers; custom-drive links are stored in `ParsedResource.links` |
+| `extract_links(text, urls)` | Extract transferable links from message text and URLs (called by the built-in parsers and the telegra.ph link plugin). A result of the form `{"links": {...}}` is stored as is; any other result is stored whole under `ParsedResource.links[<storage name>]`. Fields such as `share_code` and `ed2k` are filled only by the built-in 115 rules, so dedup keys carry the storage name as a prefix (for example `cloudx:abc`) and never collide with 115 share codes |
 | `discard(ctx)` | Clean up an empty staging directory created by `prepare` but left unused because of deduplication |
 | `reconcile_partial(ctx)` | Read-only verification that issues a receipt for files already received, after a user selects “按已到的继续” (Continue with received files) |
 | `ready() -> bool` | Whether credentials are ready; treated as ready if this method is absent |
@@ -150,11 +150,12 @@ Optional storage Provider methods, defined by `StorageProvider` in `reelay/core/
 | `library()` | Cloud-drive interface for organization: `iterdir` / `get_attr` / `mkdir` / `rename` / `move` / `delete`, with `int` or `str` IDs; `iterdir` raises `FileNotFoundError` when the directory no longer exists |
 | `inspect_share(parsed, describe=...)` | Read-only queries for share availability and its seasons/episodes, used by the share-probe plugin |
 | `browse(cid, offset, limit)` | List subdirectories for the console's directory picker; raises `StorageBrowseError` on failure |
-| `cooldown()` / `restore_cooldown(until, reason)` / `sync_cooldown(saved)` | Read, restore, and cross-process sync risk-control cooldown windows so the Worker can pause and resume cleanly |
-| `probe_auth()` / `is_auth_failure(error)` | Periodically probe credentials and classify auth failures so the Worker can pause and resume transfers |
-| `connection_info(health)` | Report configuration and connection status summary for the console overview |
+| `cooldown()` / `sync_cooldown(saved)` | The current risk-control cooldown `(until, reason)`, and adopting a cooldown recorded in the database (`saved` is `{until, reason}`). The core syncs it between the management service and the Worker, and the cooldown continues after a restart. `cooldown_state_key` names the extension-state key that stores it; the default is `kernel/<storage name>_cooldown` |
+| `task_interval(cfg) -> float` | Minimum seconds between the starts of two transfer or organize tasks, shared by all concurrent workers; no limit when absent |
+| `probe_auth()` / `is_auth_failure(error)` | Periodically probe credentials and classify auth failures so the Worker can pause and resume transfers. Both must cover the same credentials, or the Worker keeps pausing and resuming. `auth_alert_key` / `cooldown_alert_key` are the matching alert categories |
+| `connection_info(health)` | Report configuration and connection status summary for “运行状态与连接” (Runtime status and connections) in the console |
 | `relogin_hint` | Tell the user where to log in again when credentials expire (for example, “在管理台「设置 → 115 网盘」重新扫码登录”), shared by the Worker's pause notice and the failure explainer; `display_name` is the drive name used in those messages |
-| `web_router(service)` | Return the storage's own console API (an `APIRouter`, such as login and QR scanning). The management service mounts it at startup, so the web layer needs no changes. The Worker never calls it, so import `fastapi` inside the method |
+| `web_router(service)` | An instance method that returns the storage's own console API (an `APIRouter`, such as login and QR scanning). The management service mounts it at startup, so the web layer needs no changes; every path must start with `/api/`. The Worker never calls it, so import `fastapi` inside the method |
 
 `save` distinguishes outcomes through exceptions. `TransferRejected` means the drive explicitly rejected the request and definitely did not transfer anything, so resending is allowed. `TransferUncertain` means the request may already have executed; all subsequent handling must be verification only. If the drive's response to that request is available, put it in the exception's `response`; the core records it in the task trace for diagnosis. `StorageBusy(reason, until)` means the drive temporarily refuses all requests or deferred this request, and this request did not execute. The task resumes at `until`, without being counted as a failure. `prepare`, `reconcile`, and optional methods also raise `StorageBusy` under the same conditions.
 
@@ -262,7 +263,7 @@ state.set("last_run", "2026-10-19")
 runtime.observe("my_api", "failed", "TimeoutError")    # Record an external call outcome: connected / failed
 ```
 
-`runtime.observe` records the outcome of the latest actual call and does not expire simply because no calls have occurred for a while. Results are available in `runtime` from `GET /api/health` (login required). Built-in LLM parsing and TMDB enrichment use it to populate “AI 解析” (AI parsing) and “TMDB 元数据” (TMDB metadata) under “总览 → 运行状态” (Overview → Runtime status) in the console.
+`runtime.observe` records the outcome of the latest actual call and does not expire simply because no calls have occurred for a while. Results are available in `runtime` from `GET /api/health` (login required). Built-in LLM parsing and TMDB enrichment use it to populate “AI 解析” (AI parsing) and “TMDB 元数据” (TMDB metadata) in “运行状态与连接” (Runtime status and connections) in the console's top bar.
 
 `runtime.get` / `runtime.plugin_config` read the configuration from when the task was received, according to its recorded configuration version. Changes affect new tasks only. Outside task scope, they read the process's currently effective configuration. `services()` is available when the core calls Hooks, Events, notification channels, and parser/decision/storage Provider methods, including inside their `asyncio.to_thread` calls. A source's `listen` is a long-running coroutine outside task scope.
 

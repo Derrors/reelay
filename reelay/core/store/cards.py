@@ -4,10 +4,10 @@ from __future__ import annotations
 import time
 
 from ..contracts import TaskState
-from .base import _locked
+from .base import Database, _locked
 
 
-class CardRepository:
+class CardRepository(Database):
     """审批卡片（会话 + 消息 ID → 任务）；只有主进程里的控制 Bot 读写。"""
 
     def card_add(self, task_id: str, chat: str, message_id: int) -> None:

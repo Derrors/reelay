@@ -74,6 +74,7 @@ def done_task(store, msg_id, *, title, media_type="tv", resolution="1080p", epis
     if tmdbid:
         ctx.parsed.raw_fields["tmdbid"] = tmdbid
     ctx.save_dir_cid, ctx.save_dir_alias = "2", "剧集"
+    ctx.ns("storage")["provider"] = "p115"
     ctx.ns("storage")["identity"] = {"cid": "2", "share_code": f"s{msg_id}", "title": title,
                                      "season": ctx.parsed.season, "episodes": list(episodes)}
     ctx.state = TaskState.STORED
@@ -91,6 +92,26 @@ def bot_for(service) -> ControlBot:
     bot.service, bot._correcting, bot._card_lock = service, {}, asyncio.Lock()
     return bot
 
+
+
+async def ingest(pipeline, ctx: PipelineContext) -> None:
+    """接收并立即识别：等同于 Worker 领取 RECEIVED 后执行识别，测试里省掉队列。"""
+    accepted = await pipeline.accept(ctx)
+    if accepted:
+        await pipeline.process_received(accepted)
+
+
+async def deliver_once(pipeline) -> None:
+    """只送一批：每条投递流（同一任务或同一类通知）各送出最早的一条，与 Worker 投递循环的一轮相同。"""
+    await asyncio.gather(*pipeline.start_deliveries())
+
+
+async def deliver_all(pipeline) -> None:
+    """把当前到期的投递都送完：走 Worker 的投递循环（停止后 drain），与生产路径一致；退避中的留待下次。"""
+    from reelay.core.worker import Worker
+    worker = Worker(pipeline, pipeline.store)
+    worker._stop.set()
+    await worker._dispatch(drain=True)
 
 class APITimeoutError(Exception):
     """名称与 openai SDK 的瞬时错误一致。"""
@@ -175,7 +196,7 @@ class ServiceCase(_Isolated, unittest.IsolatedAsyncioTestCase):
 
     async def pending(self, msg_id: str = "1", text: str | None = None, source: str = "@bot"):
         ctx = message(text or f"剧 (2026) 第{msg_id}集 1080p {SHARE}", msg_id=msg_id, source=source)
-        await self.pl.process_new(ctx)
+        await ingest(self.pl, ctx)
         return self.store.get_task(ctx.task_id)
 
 

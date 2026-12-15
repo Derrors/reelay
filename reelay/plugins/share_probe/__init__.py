@@ -7,8 +7,9 @@
 
 只有电驴链接的消息不访问 115：文件名与大小就写在链接里，按同样的规则得出季、集、大小与版本信息。
 
-读取经存储 Provider 的 ``inspect_share``（115 或模拟存储）。为避免触发 115 风控：同一时间只读一个分享，
-两次读取至少间隔 ``PROBE_INTERVAL`` 秒，单个分享最多列出 ``DESCRIBE_MAX_DIRS`` 个目录；风控冷却期间不读。
+读取经存储 Provider 的 ``inspect_share``（115 或模拟存储）。请求频率由存储 Provider 把关（115 按 ``p115.share_qps``
+限流、风控冷却期间不读，单个分享最多列出 ``DESCRIBE_MAX_DIRS`` 个目录）；这里只限制同时读取的分享数
+（``PROBE_CONCURRENCY``），停机后补拉上百条消息时卡片不会因逐条排队而晚几十分钟才出来。
 读取出错不影响识别；启动时为仍待审批、还没读过、上次出错或超过 ``CHECK_TTL`` 没有查过状态的条目补读
 （已确认不可用的不再查）。
 """
@@ -25,10 +26,11 @@ from ...core.registry import register
 
 log = logging.getLogger("reelay.plugin.share_probe")
 
-PROBE_INTERVAL = 2.0
+PROBE_CONCURRENCY = 3  # 同时读取的分享数：一个分享列目录较慢时，其他分享不必干等；总频率仍由存储 Provider 限流
 # 选集规则变化时加一，启动时重读按旧规则得出的结果（2：跨多季的合集按季转存，不再转人工；
-# 3：所有分享都查询是否过期；4：记下根目录视频的大小、115 识别的清晰度与文件名里的片源）
-PROBE_VERSION = 4
+# 3：所有分享都查询是否过期；4：记下根目录视频的大小、115 识别的清晰度与文件名里的片源；
+# 5：记下读取依据的识别结果 basis，修正识别后据此重读）
+PROBE_VERSION = 5
 # 分享状态会随时间变化（过期）：待审批条目超过这么久没查过就在启动时重查
 CHECK_TTL = 12 * 3600
 
@@ -37,13 +39,13 @@ CHECK_TTL = 12 * 3600
 class ShareProbe:
     name = "share_probe"
     ui_label = "分享读取"
-    ui_description = "识别后只读查询 115 分享是否过期或失效；消息没写集数的剧集再列出分享，补出实际的季、集与大小。"
+    ui_description = ("识别后经任务的存储只读查询分享（如 115 分享）是否过期或失效；消息没写集数的剧集再列出分享，"
+                      "补出实际的季、集与大小。")
     stage = "after_parse"
     order = 60
 
     def __init__(self) -> None:
-        self._lock = asyncio.Lock()
-        self._last = 0.0
+        self._slots = asyncio.Semaphore(PROBE_CONCURRENCY)
 
     @staticmethod
     def _storage(ctx: PipelineContext):
@@ -52,7 +54,7 @@ class ShareProbe:
         if not (p and p.is_media and not p.is_ad and p.has_link()):
             return None
         try:
-            storage = runtime.services().storage(ctx.source_rule.get("storage", "p115"))
+            storage = runtime.services().storage_for(ctx)
         except KeyError:
             return None
         if not hasattr(storage, "inspect_share") or not getattr(storage, "ready", lambda: True)():
@@ -65,10 +67,18 @@ class ShareProbe:
         p = ctx.parsed
         return not p.episodes and p.media_type in ("tv", "anime")
 
+    @classmethod
+    def _basis(cls, ctx: PipelineContext) -> list:
+        """读取结果依据的识别结果：链接、是否列出季集、媒体类型与季（分享里按它们选集）。修正识别改了它们就要重读，
+        如电影改成剧集后要列出分享读季集，不能沿用只查了状态的结果。"""
+        p = ctx.parsed
+        return [p.link_code(), cls._wanted(ctx), p.media_type, p.season]
+
     def needs_refresh(self, ctx: PipelineContext) -> bool:
-        """启动时补读：仍待审批、还没读过、上次出错、按旧规则读取或状态查询已过期的条目。"""
+        """启动时与修正识别后补读：仍待审批、还没读过、上次出错、按旧规则读取、依据的识别结果已改或状态查询已过期的条目。"""
         share = ctx.meta.get("share", {})
         stale = (share.get("status") in (None, "error") or share.get("version") != PROBE_VERSION
+                 or share.get("basis") != self._basis(ctx)
                  or (share.get("status") != "unavailable" and time.time() - share.get("probed_at", 0) > CHECK_TTL))
         return ctx.state == TaskState.PENDING_APPROVAL and stale and self._storage(ctx) is not None
 
@@ -76,13 +86,12 @@ class ShareProbe:
         storage = self._storage(ctx)
         if storage is None:
             return True
-        if not ctx.parsed.share_code:  # 电驴链接：文件名与大小就写在链接里，不访问 115
-            result = storage.inspect_share(ctx.parsed, describe=True)
-        else:
-            result = await self._read_share(storage, ctx)
+        # 读哪种链接、要不要访问网络由存储 Provider 决定（电驴链接的文件名与大小写在链接里，115 不必联网）：
+        # 这里不按字段猜链接种类，一律经 _read_share 在线程里执行，受并发上限与出错兜底约束
+        result = await self._read_share(storage, ctx)
         if result.get("size"):
             result["size_text"] = size_text(result["size"])
-        result.update(probed_at=time.time(), version=PROBE_VERSION)
+        result.update(probed_at=time.time(), version=PROBE_VERSION, basis=self._basis(ctx))
         ns = ctx.ns("share")
         ns.clear()
         ns.update(result)
@@ -90,10 +99,7 @@ class ShareProbe:
         return True
 
     async def _read_share(self, storage, ctx: PipelineContext) -> dict:
-        async with self._lock:  # 同一时间只读一个分享，并与上一次读取拉开间隔
-            wait = self._last + PROBE_INTERVAL - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
+        async with self._slots:
             try:
                 return await asyncio.to_thread(storage.inspect_share, ctx.parsed, describe=self._wanted(ctx))
             except StorageBusy as exc:
@@ -101,8 +107,6 @@ class ShareProbe:
             except Exception as exc:  # noqa: BLE001 - 读取失败只影响展示
                 log.warning("读取分享失败：%s", exc)
                 return {"status": "error", "note": type(exc).__name__}
-            finally:
-                self._last = time.monotonic()
 
     @staticmethod
     def _summary(result: dict) -> str:

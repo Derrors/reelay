@@ -32,6 +32,7 @@ class TestEntrypoints(unittest.TestCase):
             self.skipTest("未安装 web 可选依赖")
         from reelay import web
         from reelay.core import paths
+        from reelay.web import app as web_app
         configs = []
 
         def fake_run(server):
@@ -41,9 +42,11 @@ class TestEntrypoints(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             Path(root, ".env").write_text("REELAY_WEB_HOST=0.0.0.0\nREELAY_WEB_PORT=28181\n"
                                           "REELAY_FORWARDED_ALLOW_IPS=172.18.0.1\n", encoding="utf-8")
+            # 不接管根日志器：否则测试进程的日志会写进项目真实的 data/reelay.log
             with patch.dict(os.environ, {}, clear=True), patch.object(paths, "ENV_FILE", Path(root) / ".env"), \
-                    patch("uvicorn.Server.run", fake_run):
+                    patch.object(web_app.logsetup, "setup") as setup, patch("uvicorn.Server.run", fake_run):
                 web.main()
+        setup.assert_called_once_with(to_file=True, rotate=False)
         self.assertEqual((configs[0].host, configs[0].port), ("0.0.0.0", 28181))
         self.assertEqual(configs[0].forwarded_allow_ips, "172.18.0.1")  # 反向代理转发的客户端地址可信
 

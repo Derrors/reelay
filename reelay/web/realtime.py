@@ -27,6 +27,8 @@ log = logging.getLogger("reelay.web.events")
 WATCH_INTERVAL = 1.5
 # 无事件时保活间隔；反向代理通常 30~60s 空闲断流，15s 足够安全。
 KEEPALIVE_INTERVAL = 15.0
+# 心跳里每次都会变、不影响显示状态的字段（见 _snapshot）
+_VOLATILE = frozenset({"updated_at", "stale", "inflight"})
 # 初始快照里只取最近更新的若干条，供前端判断任务列表是否需要刷新。
 RECENT_LIMIT = 200
 
@@ -128,39 +130,25 @@ class EventBus:
         store = self._store
         counts = store.counts_by_state()
         deliveries = store.delivery_counts()
-        # 心跳状态（worker/source 是否存活、配置版本）是仪表盘关键信息。
-        health = store.health_status()
-        worker = health.get("worker", {})
-        source = health.get("source", {}) if isinstance(health, dict) else {}
+        # 各组件的心跳（Worker、消息源、控制 Bot、网盘凭证、AI 与 TMDB 等）是仪表盘与顶栏的关键信息：内容或是否过期
+        # 变了就推送。写入时间每次心跳都变，不算；正在处理的条数随任务进度变化，由任务计数反映，也不算。
+        components = tuple(sorted(
+            (name, bool(payload.get("stale")),
+             json.dumps({k: v for k, v in payload.items() if k not in _VOLATILE}, sort_keys=True, default=str))
+            for name, payload in store.health_status().items()))
         # 最近更新任务的 (id, state, updated_at) 指纹：任何任务推进都会变。
         rows = store.list_recent_updated(RECENT_LIMIT)
         recent = tuple((r["task_id"], r["state"], round(float(r["updated_at"]), 1)) for r in rows)
         # 告警只在种类、文案或首次触发时间变化时广播，避免持续告警导致前端反复刷新。
         alerts = tuple((a["key"], a["text"], a["since"]) for a in store.active_alerts())
 
-        signature = (
-            tuple(sorted(counts.items())),
-            tuple(sorted(deliveries.items())),
-            worker.get("status"), bool(worker.get("stale")),
-            source.get("status"), bool(source.get("stale")),
-            recent, alerts,
-        )
-
-        changed: list[str] = []
+        # 与 ``changed`` 的事件名一一对应：哪一段变了就广播哪一类
+        runtime = (components, alerts)
+        signature = (tuple(sorted(counts.items())), tuple(sorted(deliveries.items())), runtime, recent)
+        names = ("counts", "deliveries", "runtime", "tasks")
         if self._last_signature is None:
-            changed = ["counts", "deliveries", "runtime", "tasks"]
-            return changed, signature
-
-        prev_counts, prev_deliveries, pw, pws, ps, pss, prev_recent, prev_alerts = self._last_signature
-        cur_counts, cur_deliveries, cw, cws, cs, css, cur_recent, cur_alerts = signature
-        if cur_counts != prev_counts:
-            changed.append("counts")
-        if cur_deliveries != prev_deliveries:
-            changed.append("deliveries")
-        if (cw, cws, cs, css, cur_alerts) != (pw, pws, ps, pss, prev_alerts):
-            changed.append("runtime")
-        if cur_recent != prev_recent:
-            changed.append("tasks")
+            return list(names), signature
+        changed = [name for name, cur, prev in zip(names, signature, self._last_signature) if cur != prev]
         return changed, signature
 
 

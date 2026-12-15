@@ -72,7 +72,7 @@ You can configure Reelay in the web management console, and use the Telegram con
 | --- | --- | --- |
 | 1. Receive a message | Monitors new messages from configured sources and records them in the database | “Tasks” (「任务」) in the console |
 | 2. Identify the media | Extracts links and title information, then performs TMDB matching, share checks, and filtering | The source's “Test identification” (「测试识别」) and the task's processing trace |
-| 3. Decide whether to save | Ignores ineligible items, requests approval for uncertain ones, and queues those eligible for automatic approval | “Pending approval” (「待审批」) in the console or a Telegram card |
+| 3. Decide whether to save | Ignores ineligible items, requests approval for uncertain ones, and queues those eligible for automatic approval | The console's “Screening desk” (「检片台」, or “More → Batch approval” (「更多 → 批量待审批」)) or a Telegram card |
 | 4. Transfer to 115 | Transfers a 115 share or sends ed2k links to 115 cloud download, then verifies the files | Task details and any exception notifications |
 | 5. Organize into the library | Classifies, renames, moves, and reads back the files to verify the result | “Media library” (「媒体库」), the 115 directory, and the completion notification |
 

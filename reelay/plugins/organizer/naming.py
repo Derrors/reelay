@@ -129,14 +129,20 @@ def validate_template(source: str, label: str = "模板") -> None:
 
 
 def render_path(source: str, values: dict[str, Any], *, label: str = "模板") -> str:
+    """渲染出相对路径。每一段去掉首尾空格与末尾的点：115 等网盘（与 Windows 一样）改名时会自动去掉它们，
+    计划里的名称须与网盘实际存下的一致，整理后读回核验才对得上（如片名「Alien.」）。"""
     try:
         rendered = _environment().from_string(source).render(**values).strip()
     except Exception as exc:
         raise ValueError(f"{label}渲染失败：{exc}") from exc
     if not rendered or len(rendered) > 2000 or "\\" in rendered or rendered.startswith("/"):
         raise ValueError(f"{label}渲染出了空路径、绝对路径或过长路径")
-    parts = list(PurePosixPath(rendered).parts)
-    if not parts or any(part in ("", ".", "..") for part in parts):
+    parts = [part.strip() for part in PurePosixPath(rendered).parts]
+    parts = [part for part in parts if part]  # 变量为空留下的空段（如「片名//文件名」）合并掉
+    if not parts or ".." in parts:
+        raise ValueError(f"{label}渲染结果包含无效路径片段")
+    parts = [part.rstrip(". ") for part in parts]
+    if not all(parts):
         raise ValueError(f"{label}渲染结果包含无效路径片段")
     if any(re.search(r'[\\:*?"<>|\x00-\x1f]', part) or len(part.encode('utf-8')) > 255 for part in parts):
         raise ValueError(f"{label}渲染结果包含非法文件名字符或超长片段")

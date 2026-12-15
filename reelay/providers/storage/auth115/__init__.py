@@ -1,34 +1,12 @@
-"""115 混合鉴权凭证管理：按职责拆分为 errors / rate / qr / writes / store，对外保持统一入口。"""
+"""115 混合鉴权凭证中心：按职责拆分为 errors / rate / qr / writes / store；这里只放进程级单例与常用入口，
+其余名字从定义它的子模块导入。"""
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 from ....core import paths
-from .errors import (
-    AUTH_ERRNOS,
-    BUSY_MARKERS,
-    BUSY_RETRY_SEC,
-    COOKIE_QR_APP,
-    DEFAULT_APP_ID,
-    MIN_QPS,
-    OAUTH_LIFETIME_SEC,
-    OAUTH_REFRESH_ADVANCE_SEC,
-    OPEN_AUTH_CODES,
-    QPS_DEFAULTS,
-    QR_TTL,
-    RISK_CODES,
-    RISK_COOLDOWN_SEC,
-    RISK_MARKERS,
-    AuthState,
-    _not_sent,
-    _rejected,
-    _still_busy,
-    is_auth_error,
-    is_auth_failure,
-)
-from .rate import _RateGate
+from .errors import AuthState, is_auth_failure
 from .store import CredentialStore
 
 CREDENTIALS_NAME = "115_credentials.json"
@@ -54,41 +32,13 @@ def get_store() -> CredentialStore:
     return _store
 
 
-def reset_store(store: CredentialStore | None = None) -> CredentialStore:
-    """替换进程级单例（主要给测试做隔离）；传 None 则惰性重建默认实例。"""
+def reset_store(store: CredentialStore | None = None) -> None:
+    """替换进程级单例（主要给测试做隔离）；传 None 则丢掉当前实例，下次 get_store() 时按当时的数据目录重建。"""
     global _store
     with _store_lock:
         _store = store
-    return get_store()
 
 
 paths.on_data_dir(reset_store)  # 数据目录变了就丢掉旧实例，下次使用时按新目录重建
 
-__all__ = [
-    "AUTH_ERRNOS",
-    "BUSY_MARKERS",
-    "BUSY_RETRY_SEC",
-    "COOKIE_QR_APP",
-    "CREDENTIALS_NAME",
-    "DEFAULT_APP_ID",
-    "MIN_QPS",
-    "OAUTH_LIFETIME_SEC",
-    "OAUTH_REFRESH_ADVANCE_SEC",
-    "OPEN_AUTH_CODES",
-    "QPS_DEFAULTS",
-    "QR_TTL",
-    "RISK_CODES",
-    "RISK_COOLDOWN_SEC",
-    "RISK_MARKERS",
-    "AuthState",
-    "CredentialStore",
-    "_RateGate",
-    "_not_sent",
-    "_rejected",
-    "_still_busy",
-    "get_store",
-    "is_auth_error",
-    "is_auth_failure",
-    "reset_store",
-    "time",
-]
+__all__ = ["CREDENTIALS_NAME", "AuthState", "CredentialStore", "get_store", "is_auth_failure", "reset_store"]

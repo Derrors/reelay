@@ -42,7 +42,7 @@ class TestLayering(unittest.TestCase):
 
     def test_the_checker_resolves_relative_imports(self):
         # 防止检查器自己失效：一个已知的相对导入必须被还原成绝对名
-        names = imported_modules(ROOT / "providers" / "storage" / "__init__.py")
+        names = imported_modules(ROOT / "providers" / "storage" / "p115.py")
         self.assertIn("reelay.providers.storage.auth115", names)
         self.assertIn("reelay.core.contracts", names)  # ``from ...core.contracts import``
 

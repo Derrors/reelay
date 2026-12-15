@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from reelay.control import manage
 from reelay.core import messages, secret_store, subscriptions
-from reelay.core.contracts import Decision, TaskState
+from reelay.core.contracts import Decision, TaskState, trail_message
 from reelay.core.service import ConflictError
 from reelay.providers.decision import LLMDecision, SubscriptionDecision
 
@@ -62,13 +62,14 @@ class TestSubscriptionDecision(ServiceCase):
         stored.ns("storage")["identity"] = {"cid": "2", "share_code": stored.parsed.share_code,
                                             "title": stored.parsed.title, "season": 1, "episodes": [3]}
         self.store.save_task(stored)
+        stored.ns("storage")["provider"] = "p115"
         self.store.finish_transfer(stored)
         duplicate = tv_ctx(msg_id="2", episodes=(3,))
         duplicate.source_rule["preferences"] = "只要 4K"
         provider = LLMDecision()
         provider._client = FakeAI({"decision": "save", "reason": "不该问到这里"})
         self.assertEqual(await self.decide(duplicate, provider), Decision.SKIP)
-        self.assertEqual(duplicate.trail[-1].split(" ", 1)[1], "去重命中：消息里的 S01 E03 都已入库，跳过")
+        self.assertEqual(trail_message(duplicate.trail[-1]), "去重命中：消息里的 S01 E03 都已入库，跳过")
         self.assertEqual(provider._client.calls, [])
         self.assertEqual(await self.decide(tv_ctx(msg_id="3", episodes=(3, 4))), Decision.SAVE)  # E04 是新的
         # TMDB 没匹配上时拿不准是不是同一部，仍交给你确认
@@ -82,6 +83,7 @@ class TestSubscriptionDecision(ServiceCase):
         remake.ns("storage")["identity"] = {"cid": "2", "share_code": remake.parsed.share_code,
                                             "title": remake.parsed.title, "season": 1, "episodes": [3]}
         self.store.save_task(remake)
+        remake.ns("storage")["provider"] = "p115"
         self.store.finish_transfer(remake)
         self.assertEqual(await self.decide(tv_ctx(msg_id="2", episodes=(3,))), Decision.SAVE)
         self.assertEqual([item["have"] for item in self.service.list_subscriptions()["items"]][0], [])
@@ -97,7 +99,7 @@ class TestSubscriptionDecision(ServiceCase):
         ctx = tv_ctx(msg_id="2")
         ctx.source_rule["preferences"] = "只要 4K"
         self.assertEqual(await self.decide(ctx, provider), Decision.ASK)
-        self.assertEqual([line.split(" ", 1)[1] for line in ctx.trail[-3:]],
+        self.assertEqual([trail_message(line) for line in ctx.trail[-3:]],
                          ["订阅《剧》第 1 季：新集自动放行", "AI 按偏好判断：交给你确认（拿不准， 需要确认）",
                           "偏好判断没有放行，撤回订阅《剧》的自动放行"])
 

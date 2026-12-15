@@ -5,10 +5,10 @@ import json
 import time
 from typing import Any
 
-from .base import _locked
+from .base import Database, _locked
 
 
-class SourceRepository:
+class SourceRepository(Database):
     """来源水位与读取请求。"""
 
     @_locked

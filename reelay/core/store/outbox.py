@@ -5,7 +5,7 @@ import json
 import time
 
 from ..contracts import PipelineContext
-from .base import SYSTEM_TASK, _dump_ctx, _locked
+from .base import Database, SYSTEM_TASK, _dump_ctx, _locked
 
 MAX_ATTEMPTS = 8  # 一般投递最多尝试几次（退避到 5 分钟，约 7 分钟内放弃）
 # 告警与恢复通知多半在 Telegram 断开时产生，那时 Bot 也发不出去：不按次数放弃，24 小时内每分钟重试，恢复后补发
@@ -19,12 +19,21 @@ LEASE_SEC = 60
 DAILY_LEASE_SEC = 210
 
 
-class OutboxRepository:
+class OutboxRepository(Database):
     """通知、事件与系统通知的投递记录。"""
 
     def claim_deliveries(self, limit: int = 20) -> list[dict]:
-        """有限批量租约；同一任务/接收器按事件生成顺序投递。"""
+        """有限批量租约；同一顺序流（同一任务的同一种投递、同一接收方；系统通知是同一类通知、同一接收方）
+        按生成顺序投递：前一条还没送达或放弃，后一条不领取。不同的流互不阻塞：一条告警发不出去，
+        不影响审批汇总、补拉提示等其他通知。"""
         now = time.time()
+        with self._lock:
+            # 空闲时（绝大多数轮询）只读一次就返回，不开写事务
+            due = self._conn.execute(
+                "SELECT 1 FROM outbox WHERE (status='pending' AND next_attempt<=?) "
+                "OR (status='delivering' AND lease_until<=?) LIMIT 1", (now, now)).fetchone()
+        if due is None:
+            return []
         with self._lock, self._conn:
             self._conn.execute("UPDATE outbox SET status='pending' WHERE status='delivering' AND lease_until<=?", (now,))
             rows = self._conn.execute(
@@ -90,6 +99,7 @@ class OutboxRepository:
 
     def _stage_notice(self, key: str, text: str, targets: list[str], event: str, html: bool = False,
                       buttons: list | None = None) -> None:
+        """系统通知的 task_id 是「system:<类别>」：同一类通知（如同一个告警与它的恢复）按顺序送达，类别之间互不等待。"""
         now = time.time()
         snapshot = json.dumps({"key": key, "text": text, **({"html": True} if html else {}),
                                **({"buttons": buttons} if buttons else {})}, ensure_ascii=False)
@@ -97,7 +107,7 @@ class OutboxRepository:
             self._conn.execute(
                 """INSERT INTO outbox (delivery_key, task_id, kind, event, target, snapshot, created_at, updated_at)
                 VALUES (?,?,?,?,?,?,?,?)""",
-                (f"notice:{key}:{target}:{time.time_ns()}", SYSTEM_TASK, "notice", event,
+                (f"notice:{key}:{target}:{time.time_ns()}", f"{SYSTEM_TASK}:{key}", "notice", event,
                  target, snapshot, now, now),
             )
 

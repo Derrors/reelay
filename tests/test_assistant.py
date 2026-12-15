@@ -80,6 +80,27 @@ class TestAssistant(ServiceCase):
         self.assertEqual(result["ok"], False)
         self.assertIn("任务不存在", result["error"])
 
+    async def test_a_failing_step_is_reported_and_the_rest_still_run(self):
+        """「执行」时某一步意外出错：照常回复用户，写明哪一步没完成、其余步骤的结果，并写日志。"""
+        first, second = self.pending("1"), self.pending("2", episodes=(4,))
+        self.parser._client = FakeToolAI(
+            {"tools": [("approve", {"task_ids": [first.task_id]}), ("reject", {"task_ids": [second.task_id]})]},
+            {"text": "请确认。"})
+        reply = await self.assistant.handle("批准第一条，忽略第二条")
+        original = self.assistant.tools.approve
+
+        async def broken(**kwargs):
+            raise RuntimeError("数据库暂时不可用")
+        self.assistant.tools.approve = broken
+        with self.assertLogs("reelay.control.assistant", "WARNING") as logs:
+            result = await self.assistant.execute(reply.plan_id)
+        self.assistant.tools.approve = original
+        self.assertEqual(result.splitlines(), ["❌ 没有完成：转存：《剧》E03（数据库暂时不可用）", "✅ 已忽略 1 条"])
+        self.assertIn("数据库暂时不可用", logs.output[0])
+        self.assertEqual(self.store.get_task(first.task_id).state, TaskState.PENDING_APPROVAL)
+        self.assertEqual(self.store.get_task(second.task_id).state, TaskState.SKIPPED)
+        self.assertIn("已过期或已处理", await self.assistant.execute(reply.plan_id))  # 不会重复执行
+
     async def test_subscribe_through_chat_and_cancel(self):
         self.parser._client = FakeToolAI({"tools": [("subscribe", {"title": "剧", "season": 1, "tmdbid": 100})]},
                                          {"text": "请确认订阅。"})

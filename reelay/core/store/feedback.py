@@ -6,10 +6,10 @@ import sqlite3
 import time
 from typing import Any
 
-from .base import _locked
+from .base import Database, _locked
 
 
-class FeedbackRepository:
+class FeedbackRepository(Database):
     """AI 调用记录与人工裁决样本。"""
 
     def record_llm_call(self, *, purpose: str, model: str | None, task_id: str | None, outcome: str,

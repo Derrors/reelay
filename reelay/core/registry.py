@@ -252,6 +252,13 @@ def register(kind: str, **kw: Any) -> Callable[[type], type]:
     """
 
     def deco(cls: type) -> type:
+        # 同一个模块被再次导入（如外部扩展重新加载，或 sys.modules 被清掉后重新导入）时会再声明一次：
+        # 用新导入的类替换原来那份，不能注册出两个同样的扩展（事件会处理两遍）
+        same = (kind, cls.__module__, cls.__qualname__, repr(sorted(kw.items())))
+        for index, (old_kind, old_kw, old_cls) in enumerate(_DECLARATIONS):
+            if (old_kind, old_cls.__module__, old_cls.__qualname__, repr(sorted(old_kw.items()))) == same:
+                _DECLARATIONS[index] = (kind, kw, cls)
+                return cls
         _DECLARATIONS.append((kind, kw, cls))
         return cls
 
@@ -353,6 +360,9 @@ def _load_external(errors: list[dict[str, str]], plugin_dirs: list[str | Path] |
 PLUGIN_PACKAGE = "reelay.plugins"
 
 
+PROVIDER_PACKAGE = "reelay.providers"
+
+
 @functools.cache
 def builtin_settings() -> dict[str, Any]:
     """内置插件自己的设置模块 ``reelay/plugins/<名>/settings.py``（包名即插件名）。
@@ -360,7 +370,29 @@ def builtin_settings() -> dict[str, Any]:
     提供 ``DEFAULTS`` 与 ``normalize(section)``。读配置文件、管理台校验时还没有实例化注册表，
     所以按包路径查找：只导入确实包含 settings 模块的插件，避免提前执行其他内置插件的 ``__init__.py``。
     """
-    package = importlib.import_module(PLUGIN_PACKAGE)
+    return _settings_modules(PLUGIN_PACKAGE)
+
+
+@functools.cache
+def provider_sections() -> dict[str, tuple[dict[str, Any], Callable[[dict], None]]]:
+    """内置 Provider 声明的系统配置段：``reelay/providers/<包>/settings.py`` 的 ``SECTIONS``
+    （段名 → (默认值, normalize(section))），如 115 存储的 ``p115`` 请求治理。
+
+    这些段写在配置文件的 ``system`` 下，与内核自己的系统配置并列；内核只负责合并默认值并调用 normalize，
+    不认识段里的键。段名不能与内核的系统配置重名，也不能在多个 Provider 之间重复。
+    """
+    found: dict[str, tuple[dict[str, Any], Callable[[dict], None]]] = {}
+    for package, module in _settings_modules(PROVIDER_PACKAGE).items():
+        for name, spec in getattr(module, "SECTIONS", {}).items():
+            if name in found:
+                raise RuntimeError(f"系统配置段 {name} 被多个 Provider 声明（{package}）")
+            found[name] = spec
+    return found
+
+
+def _settings_modules(package_name: str) -> dict[str, Any]:
+    """package_name 下各子包自己的 ``settings`` 模块（子包名 → 模块）；没有 settings 的子包不导入。"""
+    package = importlib.import_module(package_name)
     found: dict[str, Any] = {}
     for mod in pkgutil.iter_modules(package.__path__):
         if not mod.ispkg or mod.name.startswith("_"):
@@ -370,7 +402,7 @@ def builtin_settings() -> dict[str, Any]:
             sub_dir = Path(finder_path) / mod.name
             if not any(sub.name == "settings" for sub in pkgutil.iter_modules([str(sub_dir)])):
                 continue
-        module = f"{PLUGIN_PACKAGE}.{mod.name}.settings"
+        module = f"{package_name}.{mod.name}.settings"
         try:
             found[mod.name] = importlib.import_module(module)
         except ModuleNotFoundError as exc:
@@ -379,7 +411,7 @@ def builtin_settings() -> dict[str, Any]:
     return found
 
 
-def discover(packages: tuple[str, ...] = ("reelay.providers", PLUGIN_PACKAGE),
+def discover(packages: tuple[str, ...] = (PROVIDER_PACKAGE, PLUGIN_PACKAGE),
              plugin_dirs: list[str | Path] | None = None) -> Registry:
     """导入内置包与外部扩展，触发 ``@register``，再统一实例化。plugin_dirs 默认只有 data/plugins。"""
     for pkg_name in packages:

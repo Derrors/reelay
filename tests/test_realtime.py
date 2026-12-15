@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import unittest
 import unittest.mock
 
@@ -45,6 +46,47 @@ class TestSnapshot(RealtimeCase):
         # 文案变化时更新并通知前端
         self.assertFalse(self.store.raise_alert("source", "断开超过 5 分钟", ["console"]))
         self.assertIn("runtime", self.changed())
+
+
+    def test_every_displayed_heartbeat_change_is_pushed(self):
+        """顶栏与仪表盘显示的运行状态都来自心跳：卡住的任务、配置报错、控制 Bot、网盘凭证变化时都要推送。"""
+        self.store.heartbeat("worker", status="running", config_revision="r1", inflight=0)
+        self.changed()
+        for component, payload in (("worker", {"status": "running", "config_revision": "r1", "stalled": "t1"}),
+                                   ("worker", {"status": "running", "config_revision": "r1", "config_error": "坏了"}),
+                                   ("worker", {"status": "running", "config_revision": "r2"}),
+                                   ("source", {"status": "error", "error": "API ID 被拒绝"}),
+                                   ("control_bot", {"status": "connected"}),
+                                   ("p115_cookie", {"status": "expired", "error": "登录失效"})):
+            with self.subTest(component=component, payload=payload):
+                self.store.heartbeat(component, **payload)
+                self.assertEqual(self.changed(), ["runtime"])
+        # 正在处理的条数与写入时间不算显示状态的变化
+        self.store.heartbeat("worker", status="running", config_revision="r2", inflight=3)
+        self.assertEqual(self.changed(), [])
+
+
+    def test_heartbeats_going_stale_are_pushed_by_each_components_own_rule(self):
+        """心跳过期也是状态变化：常驻组件 30 秒，定时探活的两个探活周期，只在调用时记录的不过期。
+        与管理台连接状态的判断一致，不会在没变化时推送，也不会漏推真正的过期。"""
+        self.store.heartbeat("worker", status="running")
+        self.store.heartbeat("p115_cookie", status="active", check_interval=300)
+        self.store.heartbeat("llm", status="ok", event_driven=True)
+        self.changed()
+
+        def age(component, seconds):
+            with self.store._lock, self.store._conn:
+                self.store._conn.execute("UPDATE runtime_health SET updated_at=? WHERE component=?",
+                                         (time.time() - seconds, component))
+
+        age("p115_cookie", 35)
+        age("llm", 3600)
+        self.assertEqual(self.changed(), [])  # 都还在有效期内
+        age("p115_cookie", 605)
+        self.assertEqual(self.changed(), ["runtime"])
+        self.assertTrue(self.store.health_status()["p115_cookie"]["stale"])
+        age("worker", 35)
+        self.assertEqual(self.changed(), ["runtime"])
 
 
 class TestBroadcast(RealtimeCase):

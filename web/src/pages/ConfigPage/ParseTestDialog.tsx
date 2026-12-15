@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { splitTrail } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, CONFIDENCE_CHECK_LABELS, DECISION_META, resourceLinkMeta, TONE_CLASS, type Tone } from '@/lib/status';
 import { cn, errorMessage } from '@/lib/utils';
 import type { Obj } from '@/lib/values';
@@ -76,12 +77,12 @@ function Trail({ entries }: { entries: string[] }) {
     <Section title="处理记录">
       <ol className="relative space-y-2.5 before:absolute before:bottom-1.5 before:left-[3px] before:top-1.5 before:w-px before:bg-border">
         {entries.map((entry, i) => {
-          const match = /^(\d{1,2}:\d{2}:\d{2})\s+(.*)$/.exec(entry);
+          const { time, text } = splitTrail(entry);
           return (
             <li key={i} className="relative flex gap-3 pl-4 text-xs leading-5">
               <span className="absolute left-0 top-[7px] size-[7px] rounded-full bg-primary/70 ring-2 ring-card" />
-              {match ? <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{match[1]}</span> : null}
-              <span className="min-w-0 break-words text-foreground/85">{match ? match[2] : entry}</span>
+              {time ? <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">{time}</span> : null}
+              <span className="min-w-0 break-words text-foreground/85">{text}</span>
             </li>
           );
         })}

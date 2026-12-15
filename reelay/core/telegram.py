@@ -9,22 +9,43 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
-from typing import Any
+from typing import Any, Callable
 
 CLIENT_OPTIONS = {"auto_reconnect": False}  # 监听与控制 Bot 的 TelegramClient 都带上
 CONNECT_TIMEOUT = 60  # 一次连接（含确认登录）最多等多久
 RECONNECT_SEC = 5     # 断线后过多久重新连接；还连不上时按各自的重试间隔再试
 RECONNECT_MAX_SEC = 300  # 连上又很快断开时，重新连接的等待逐次翻倍，最长等这么久
 STABLE_SEC = 60       # 连上后撑过这么久才算稳定：之后再断开，等待从 RECONNECT_SEC 重新算起
+SETTINGS_POLL_SEC = 2  # 等待重试期间多久看一次设置：在管理台改好后不用等满重试间隔
 
 
 def transient(exc: BaseException) -> bool:
-    """网络或 Telegram 那边的临时问题（连不上、超时、连接被重置、限流、服务端出错）：稍后重试即可。"""
+    """网络或 Telegram 那边的临时问题（连不上、超时、连接被重置、代理出错、限流、服务端出错）：稍后重试即可。
+
+    代理拒绝转发（SOCKS 握手失败、HTTP 代理返回错误等）时 python-socks 抛 ``ProxyError``，它不是 OSError：
+    要单独认出来，否则代理故障会被当成 Telegram 拒绝了凭证。
+    """
     if isinstance(exc, (OSError, EOFError)):  # 含 ConnectionError、TimeoutError 与连接被关闭时的 IncompleteReadError
         return True
     from telethon.errors import FloodError, InvalidBufferError, ServerError  # 延迟导入
-    return isinstance(exc, (FloodError, InvalidBufferError, ServerError))
+    try:
+        from python_socks import ProxyError
+    except ImportError:  # 没装 python-socks 就不会走 SOCKS 代理，也就不会有它的错误
+        return isinstance(exc, (FloodError, InvalidBufferError, ServerError))
+    return isinstance(exc, (ProxyError, FloodError, InvalidBufferError, ServerError))
+
+
+def peer(ref: Any) -> Any:
+    """Telegram 会话的引用：数字 ID（含频道、群组的 ``-100…``）写成字符串时转成 int，用户名等原样返回。
+
+    Telethon 把数字字符串当作电话号码解析（找不到就抛 ValueError），设置与库里存的会话 ID 都是字符串，
+    发消息、改消息、读来源前都要经过这里。
+    """
+    if isinstance(ref, str) and re.fullmatch(r"-?\d+", ref.strip()):
+        return int(ref.strip())
+    return ref
 
 
 def retry_delay(exc: BaseException | None, default: float) -> float:
@@ -34,6 +55,33 @@ def retry_delay(exc: BaseException | None, default: float) -> float:
         if isinstance(exc, FloodWaitError):
             return max(default, exc.seconds + 1)
     return default
+
+
+def rejected_delay(rejections: int, base: float) -> float:
+    """同一组设置连续被 Telegram 拒绝（Token、API ID / Hash 不对）rejections 次后等多久：从 base 起逐次加倍。"""
+    return min(base * 2 ** max(0, rejections - 1), max(base, RECONNECT_MAX_SEC))
+
+
+async def wait_unless_changed(seconds: float, read: Callable[[], Any], tried: Any) -> bool:
+    """等 seconds 秒；其间 ``read()`` 读到的设置与 tried 不同了（如在管理台改好了 Token）就不再等。
+
+    返回设置是否已改动：改了的话调用方应把「被拒绝次数」清零后立即重试。
+    """
+    until = time.monotonic() + seconds
+    while (left := until - time.monotonic()) > 0:
+        if read() != tried:
+            return True
+        await asyncio.sleep(min(SETTINGS_POLL_SEC, left))
+    return read() != tried
+
+
+def api_credentials_rejected(exc: BaseException) -> str | None:
+    """API ID / API Hash 被 Telegram 拒绝时给 health 的说明；是其他原因时为 None。监听与控制 Bot 共用这份文案。"""
+    from telethon.errors import ApiIdInvalidError, ApiIdPublishedFloodError  # 延迟导入
+    if not isinstance(exc, (ApiIdInvalidError, ApiIdPublishedFloodError)):
+        return None
+    return (f"Telegram API ID / API Hash 不可用（{type(exc).__name__}：{describe(exc)}）："
+            "在管理台「设置 → Telegram」中检查并重新填写，改好后自动重新连接")
 
 
 class Backoff:

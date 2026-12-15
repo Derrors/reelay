@@ -8,7 +8,7 @@ Docker 部署不在这里升级（换镜像才是升级），管理台只提示�
 - 管理服务由 ``python -m reelay.web`` / ``reelay-web`` 启动（退出后才能原地重启，见 web/app.py 的 main）；
 - 项目目录是 git 克隆，已跟踪的文件没有本地改动。
 
-步骤在后台线程里执行，进度存在 ``plugin_state`` 的 ``kernel/upgrade``（旧版本存在 ``update_check`` 下，读取时兼容），
+步骤在后台线程里执行，进度存在 ``plugin_state`` 的 ``kernel/upgrade``（1.6.0 之前存在 ``update_check`` 下，打开数据库时由迁移 v5 移过来），
 命令输出写 ``data/upgrade.log``：
 1. ``git fetch --tags origin``（GitHub 走代理时 git 也走同一个代理），要求当前提交是 ``v<版本>`` 的祖先（只快进）；
 2. 快进到这个标签；
@@ -37,7 +37,6 @@ from . import paths, proxy, versions
 log = logging.getLogger("reelay.upgrade")
 
 NAMESPACE = "kernel"
-LEGACY_NAMESPACE = "update_check"  # 旧版本把升级记录存在检查更新插件的命名空间下
 STATE = "upgrade"
 RESTART = "restart"
 LOG_NAME = "upgrade.log"
@@ -84,15 +83,10 @@ def blocker(root: Path | None = None) -> str | None:
     return None
 
 
-def _get(store, key: str) -> Any:
-    found = store.state_get(NAMESPACE, key)
-    return found if found is not None else store.state_get(LEGACY_NAMESPACE, key)
-
-
 def status(store, data_dir: Path, root: Path | None = None) -> dict[str, Any]:
     """能否一键升级，以及最近一次升级的进度；失败时带上升级日志的末尾。"""
     reason = blocker(root)
-    record = _get(store, STATE)
+    record = store.state_get(NAMESPACE, STATE)
     if record and record.get("status") == "failed":
         record = {**record, "log": _tail(data_dir / LOG_NAME)}
     return {"supported": reason is None, "reason": reason, "state": record}
@@ -112,7 +106,7 @@ def start(store, target: str, *, data_dir: Path, root: Path | None = None) -> di
         reason = blocker(root)
         if reason:
             raise UpgradeError(reason)
-        current = _get(store, STATE) or {}
+        current = store.state_get(NAMESPACE, STATE) or {}
         if current.get("status") in ("running", "restarting"):
             raise UpgradeError("正在升级，请稍候")
         record = {"status": "running", "target": target, "from": __version__, "step": "fetch",
@@ -239,13 +233,13 @@ def request_restart(store) -> None:
 
 def restart_requested(store, since: float) -> bool:
     """主进程用：since（本进程启动时间）之后有没有请求重启。"""
-    request = _get(store, RESTART) or {}
+    request = store.state_get(NAMESPACE, RESTART) or {}
     return float(request.get("requested_at") or 0) > since
 
 
 def settle(store) -> None:
     """管理服务启动时核对上一次升级：重启后版本对得上记为完成；升级中途服务退出了记为失败。"""
-    record = _get(store, STATE)
+    record = store.state_get(NAMESPACE, STATE)
     if not record or record.get("status") not in ("running", "restarting"):
         return
     if record["status"] == "running":

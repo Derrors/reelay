@@ -36,7 +36,7 @@ export function useUpdateStatus(): UpdateState {
     localStorage.setItem(NOTICED_KEY, latest);
     if (pathname === UPDATE_PATH) return; // 已经在看了
     toast.info(`Reelay v${latest} 已发布`, {
-      description: '可以在侧栏底部或「版本更新」页查看更新说明与升级方法。',
+      description: '可以在「更多 → 版本更新」查看更新说明与升级方法，桌面端也可以点顶栏的新版本号。',
       duration: NOTICE_MS,
       action: { label: '查看', onClick: () => navigate(UPDATE_PATH) },
     });

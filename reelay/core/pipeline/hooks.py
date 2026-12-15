@@ -8,9 +8,10 @@ import logging
 import math
 import time
 
-from .. import messages
-from ..contracts import PipelineContext, StorageBusy, TaskState
+from .. import messages, runtime
+from ..contracts import PipelineContext, StorageBusy, TaskState, trail_message
 from ..store import _load_ctx
+from .config import _ConfigMixin
 
 log = logging.getLogger("reelay.pipeline")
 LATE_ALERT_SEC = 120  # 告警晚于发生这么久才送达时，注明发生的时间
@@ -18,7 +19,7 @@ DELIVERY_TIMEOUT_SEC = 30  # 单次通知与常规事件投递超时（秒）
 DAILY_DELIVERY_TIMEOUT_SEC = 180  # on_daily 系统事件（追更巡检、AI 日报）超时（秒）
 
 
-class _DeliveryMixin:
+class _DeliveryMixin(_ConfigMixin):
     """Hook 基础设施、事件发送与 Outbox 投递。"""
 
     async def run_hooks(self, stage: str, ctx: PipelineContext) -> bool:
@@ -26,7 +27,7 @@ class _DeliveryMixin:
         for hook in self.reg.hooks_for(stage, self.task_config(ctx)):
             try:
                 if stage == "after_save" and getattr(hook, "requires_storage", None):
-                    storage = self.reg.get_provider("storage", ctx.ns("storage").get("provider", "p115"))
+                    storage = self.reg.get_provider("storage", runtime.storage_name(ctx, self.task_config(ctx)))
                     missing = self.reg.missing_storage(hook, storage)
                     if missing:
                         raise ValueError(f"任务的存储 Provider 不提供 {missing}，无法整理")
@@ -72,7 +73,7 @@ class _DeliveryMixin:
         if event in ("on_failed", "on_saved"):
             # 任务结果也写进运行日志：排查时不必去数据库里翻轨迹；原因是轨迹的最后一行（去掉时间）
             title = (ctx.parsed.title if ctx.parsed else None) or "未识别片名"
-            reason = ctx.trail[-1][9:] if ctx.trail else ""
+            reason = trail_message(ctx.trail[-1]) if ctx.trail else ""
             if event == "on_saved":
                 log.info("任务 %s《%s》已入库", ctx.task_id, title)
             else:
@@ -93,63 +94,65 @@ class _DeliveryMixin:
         if persist:
             self.store.save_task(ctx)
 
-    async def dispatch_deliveries(self) -> int:
-        rows = self.store.claim_deliveries()
+    def start_deliveries(self, limit: int = 20) -> list[asyncio.Task]:
+        """领取到期的投递并各自开始发送，返回发送任务（Worker 的投递器同时跑多个，不必等一批全部送完）。"""
+        return [asyncio.create_task(self._deliver(row)) for row in self.store.claim_deliveries(limit)]
 
-        async def deliver(row: dict) -> None:
-            try:
-                if row["kind"] == "notice":
-                    # 系统通知（告警、审批汇总、日报）不绑定任务；渠道不支持则跳过。
-                    obj = self.reg.get_provider("notify", row["target"])
-                    if not hasattr(obj, "notice"):
+    async def _deliver(self, row: dict) -> None:
+        """送出一条投递；失败按 Outbox 的退避重试，不影响其他投递。"""
+        try:
+            if row["kind"] == "notice":
+                # 系统通知（告警、审批汇总、日报）不绑定任务；渠道不支持则跳过。
+                obj = self.reg.get_provider("notify", row["target"])
+                if not hasattr(obj, "notice"):
+                    self.store.finish_delivery(row["id"], skipped=True)
+                    return
+                notice = json.loads(row["snapshot"])
+                if row["event"] == "alert" and time.time() - row["created_at"] >= LATE_ALERT_SEC:
+                    # 断线期间发不出、恢复后补发的告警：写明发生的时间，不当成新的故障
+                    notice["text"] += (f"\n（{time.strftime('%m-%d %H:%M', time.localtime(row['created_at']))} "
+                                       "发生，当时发不出，恢复后补发）")
+                accepts = inspect.signature(obj.notice).parameters
+                extra = {"buttons": notice["buttons"]} if notice.get("buttons") and "buttons" in accepts else {}
+                if not notice.get("html"):
+                    callback = obj.notice(notice["text"], **extra)
+                elif "html" in accepts:
+                    callback = obj.notice(notice["text"], html=True, **extra)
+                else:  # 渠道只收纯文字
+                    callback = obj.notice(messages.plain(notice["text"]), **extra)
+                cfg = self.cfg
+            else:
+                ctx = _load_ctx(json.loads(row["snapshot"]))
+                cfg = self.task_config(ctx)
+                # 已处理的审批不再推过时按钮；接收器看到的是独立事件快照。
+                if row["kind"] == "notify":
+                    current = self.store.get_task(ctx.task_id)
+                    stale_generation = (not current or current.meta.get("task", {}).get("generation", 0)
+                                        != ctx.meta.get("task", {}).get("generation", 0))
+                    stale_approval = (row["event"] == "pending_approval" and current
+                                      and current.state != TaskState.PENDING_APPROVAL)
+                    if stale_generation or stale_approval:
                         self.store.finish_delivery(row["id"], skipped=True)
                         return
-                    notice = json.loads(row["snapshot"])
-                    if row["event"] == "alert" and time.time() - row["created_at"] >= LATE_ALERT_SEC:
-                        # 断线期间发不出、恢复后补发的告警：写明发生的时间，不当成新的故障
-                        notice["text"] += (f"\n（{time.strftime('%m-%d %H:%M', time.localtime(row['created_at']))} "
-                                           "发生，当时发不出，恢复后补发）")
-                    accepts = inspect.signature(obj.notice).parameters
-                    extra = {"buttons": notice["buttons"]} if notice.get("buttons") and "buttons" in accepts else {}
-                    if not notice.get("html"):
-                        callback = obj.notice(notice["text"], **extra)
-                    elif "html" in accepts:
-                        callback = obj.notice(notice["text"], html=True, **extra)
-                    else:  # 渠道只收纯文字
-                        callback = obj.notice(messages.plain(notice["text"]), **extra)
-                    cfg = self.cfg
+                    obj = self.reg.get_provider("notify", row["target"])
+                    callback = obj.notify(ctx, row["event"])
                 else:
-                    ctx = _load_ctx(json.loads(row["snapshot"]))
-                    cfg = self.task_config(ctx)
-                    # 已处理的审批不再推过时按钮；接收器看到的是独立事件快照。
-                    if row["kind"] == "notify":
-                        current = self.store.get_task(ctx.task_id)
-                        stale_generation = (not current or current.meta.get("task", {}).get("generation", 0)
-                                            != ctx.meta.get("task", {}).get("generation", 0))
-                        stale_approval = (row["event"] == "pending_approval" and current
-                                          and current.state != TaskState.PENDING_APPROVAL)
-                        if stale_generation or stale_approval:
-                            self.store.finish_delivery(row["id"], skipped=True)
-                            return
-                        obj = self.reg.get_provider("notify", row["target"])
-                        callback = obj.notify(ctx, row["event"])
-                    else:
-                        obj = next(obj for obj in self.reg.listeners_for(row["event"])
-                                   if self.reg.extension_name(obj) == row["target"])
-                        callback = obj.handle(ctx)
-                timeout = (DAILY_DELIVERY_TIMEOUT_SEC
-                           if row["kind"] == "event" and row["event"] == "on_daily" else DELIVERY_TIMEOUT_SEC)
-                with self.scope(cfg):
-                    await asyncio.wait_for(callback, timeout=timeout)
-            except Exception as exc:
-                category = type(exc).__name__
-                seconds = getattr(exc, "seconds", None)
-                delay = (min(seconds, 86400)
-                         if type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0 else None)
-                self.store.finish_delivery(row["id"], error=category, retry_after=delay)
-                log.warning("旁路投递失败 %s/%s，独立退避重试：%s", row["kind"], row["target"], category)
-            else:
-                self.store.finish_delivery(row["id"])
-
-        await asyncio.gather(*(deliver(row) for row in rows))
-        return len(rows)
+                    obj = next((obj for obj in self.reg.listeners_for(row["event"], cfg)
+                                if self.reg.extension_name(obj) == row["target"]), None)
+                    if obj is None:  # 监听的扩展已经关闭或卸载：这条事件没有人接收了
+                        self.store.finish_delivery(row["id"], skipped=True)
+                        return
+                    callback = obj.handle(ctx)
+            timeout = (DAILY_DELIVERY_TIMEOUT_SEC
+                       if row["kind"] == "event" and row["event"] == "on_daily" else DELIVERY_TIMEOUT_SEC)
+            with self.scope(cfg):
+                await asyncio.wait_for(callback, timeout=timeout)
+        except Exception as exc:
+            category = type(exc).__name__
+            seconds = getattr(exc, "seconds", None)
+            delay = (min(seconds, 86400)
+                     if type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0 else None)
+            self.store.finish_delivery(row["id"], error=category, retry_after=delay)
+            log.warning("旁路投递失败 %s/%s，独立退避重试：%s", row["kind"], row["target"], category)
+        else:
+            self.store.finish_delivery(row["id"])

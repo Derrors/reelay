@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import tempfile
 import time
@@ -25,7 +26,7 @@ from reelay.providers.notify import ConsoleNotify
 from reelay.providers.parser import LLMParser, RegexParser
 from reelay.providers.source import TelegramUserbotSource
 
-from tests.fakes import APITimeoutError, FakeAI, PipelineCase, SHARE, media, message
+from tests.fakes import APITimeoutError, FakeAI, PipelineCase, SHARE, deliver_all, deliver_once, ingest, media, message
 
 
 def context(msg_id="1"):
@@ -112,7 +113,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         reg.add_provider("decision", UnsafeDecision())
         pipeline = Pipeline(reg, self.store(), {"defaults": {"decision": "unsafe", "approval_mode": "auto"}})
         ctx = context()
-        await pipeline.process_new(ctx)
+        await ingest(pipeline, ctx)
         self.assertEqual(ctx.state, TaskState.PENDING_APPROVAL)
 
     async def test_natural_preferences_only_decide_whether_to_save_and_respect_manual(self):
@@ -152,7 +153,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         async def send(**kwargs):
             sent.append(kwargs)
         provider = ConsoleNotify()
-        provider.configure(sender=send, forward_cfg={"enabled": True, "target": "global", "template": "{title}"})
+        provider.configure(sender=send)
         pipeline = Pipeline(self.registry(), self.store(), {
             "forward": {"enabled": True, "target": "global", "template": "{title}"},
             "sources": [{"bot": "@test", "forward": {"target": "local"}},
@@ -323,6 +324,93 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         store.heartbeat("worker", status="stopped")
         self.assertFalse(check_worker(store.db_path))
 
+    async def test_worker_health_ignores_account_problems_but_not_stalls(self):
+        """还没配置或登录 Telegram 时主进程照常运行：消息源心跳新鲜就算健康；任务卡死（超时也停不下来）才不健康。"""
+        store = self.store("health2.db")
+        store.heartbeat("worker", status="running", stalled=None)
+        self.assertFalse(check_worker(store.db_path))  # 消息源循环没有心跳：主进程没起来
+        for status in ("not_configured", "not_logged_in", "disconnected", "connected"):
+            store.heartbeat("source", status=status)
+            self.assertTrue(check_worker(store.db_path), status)
+        store.heartbeat("worker", status="running", stalled="abc123")
+        self.assertFalse(check_worker(store.db_path))
+
+    def test_health_command_checks_the_process_running_in_the_container(self):
+        from reelay.core import health
+        for cmdline, role in ((b"/sbin/docker-init\0--\0python\0-m\0reelay.web\0", "web"),
+                              (b"python\0-m\0reelay.main\0", "worker"), (b"/usr/local/bin/reelay-web\0", "web"),
+                              (b"python\0-m\0reelay.webhooks\0", "worker"), (b"python\0/srv/reelay.web.bak/run.py\0", "worker")):
+            with self.subTest(cmdline=cmdline):
+                self.assertEqual(health.detect_role(cmdline), role)
+        with patch("reelay.core.health.Path.read_bytes", side_effect=OSError):
+            self.assertEqual(health.detect_role(), "worker")
+        with patch.object(health, "check_web", return_value=True) as web, \
+                patch.object(health, "check_worker", return_value=False) as worker:
+            self.assertEqual(health.main(["web"]), 0)
+            self.assertEqual(health.main(["worker"]), 1)
+            self.assertEqual(health.main(["other"]), 2)
+        web.assert_called_once()
+        worker.assert_called_once()
+
+    def test_web_health_uses_the_served_address_and_no_proxy(self):
+        from reelay.core import health
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        cases = (({}, "http://127.0.0.1:28080/api/health"),
+                 ({"REELAY_WEB_HOST": "0.0.0.0", "REELAY_WEB_PORT": "28181"}, "http://127.0.0.1:28181/api/health"),
+                 ({"REELAY_WEB_HOST": "192.168.1.5"}, "http://192.168.1.5:28080/api/health"),
+                 ({"REELAY_WEB_HOST": "::1", "REELAY_WEB_PORT": ""}, "http://[::1]:28080/api/health"),
+                 ({"REELAY_WEB_HOST": "", "REELAY_WEB_PORT": "abc"}, "http://127.0.0.1:28080/api/health"),
+                 ({"REELAY_WEB_HOST": "   "}, "http://127.0.0.1:28080/api/health"),
+                 ({"REELAY_WEB_HOST": "::"}, "http://[::1]:28080/api/health"))  # 只监听 IPv6 时 127.0.0.1 连不上
+        for env, url in cases:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True), \
+                    patch("reelay.core.paths.ENV_FILE", root / "missing.env"):
+                self.assertEqual(health.web_url(), url)
+        env_file = root / ".env"
+        env_file.write_text("REELAY_WEB_PORT=28282\n", encoding="utf-8")
+        with patch.dict(os.environ, {}, clear=True), patch("reelay.core.paths.ENV_FILE", env_file):
+            self.assertEqual(health.web_url(), "http://127.0.0.1:28282/api/health")  # 源码部署写在 .env 里
+
+        # 管理服务启动时读同一份设置：留空用默认值，写错时报错退出（不悄悄换端口）
+        for host in ("", "   "):  # 留空或只写了空白都按默认监听本机，不能变成监听所有网卡
+            with patch.dict(os.environ, {"REELAY_WEB_HOST": host, "REELAY_WEB_PORT": " "}, clear=True):
+                self.assertEqual(health.listen_address(), ("127.0.0.1", 28080))
+        for bad in ("abc", "0", "70000"):
+            with self.subTest(port=bad), patch.dict(os.environ, {"REELAY_WEB_PORT": bad}, clear=True):
+                with self.assertRaises(ValueError):
+                    health.listen_address()
+
+        import http.server
+        import socketserver
+        import threading
+
+        class Healthy(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        class Garbled(socketserver.BaseRequestHandler):
+            def handle(self):
+                self.request.recv(1024)
+                self.request.sendall(b"not http\r\n\r\n")  # 回的不是 HTTP：BadStatusLine
+
+        def serve(server):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            return f"http://127.0.0.1:{server.server_address[1]}/api/health"
+
+        url = serve(http.server.HTTPServer(("127.0.0.1", 0), Healthy))
+        with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9"}):
+            self.assertTrue(health.check_web(url))  # 环境变量里的代理不影响本机探活
+        self.assertFalse(health.check_web("http://127.0.0.1:9/api/health"))
+        self.assertFalse(health.check_web(serve(socketserver.TCPServer(("127.0.0.1", 0), Garbled))))
+
     async def test_storage_provider_checkpoint_survives_config_change(self):
         class Storage:
             def __init__(self, name):
@@ -343,12 +431,13 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
                "plugins": {"organizer": {"enabled": False}}, "providers": {"notify": []}}
         pipeline = Pipeline(reg, self.store(), cfg)
         ctx = context()
-        await pipeline.process_new(ctx)
+        await ingest(pipeline, ctx)
         with self.assertRaises(asyncio.CancelledError):
             await pipeline.execute_save(ctx)
         cfg["defaults"]["storage"] = "b"
         pipeline.apply_config(cfg)
-        restored = pipeline.store.recover_interrupted()[0]
+        pipeline.store.recover_interrupted()
+        restored = pipeline.store.get_task(ctx.task_id)
         restored.source_rule["storage"] = "b"
         await pipeline.execute_save(restored)
         self.assertEqual((a.saves, a.checks, b.saves, b.checks), (1, 1, 0, 0))
@@ -377,7 +466,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         self.stores.remove(store)
         reopened = self.store(path)
         pipeline = Pipeline(reg, reopened, {})
-        dispatch = asyncio.create_task(pipeline.dispatch_deliveries())
+        dispatch = asyncio.create_task(deliver_all(pipeline))
         await asyncio.wait_for(started.wait(), timeout=0.2)
         self.assertEqual(reopened.get_task(ctx.task_id).raw.text, ctx.raw.text)
         gate.set()
@@ -402,12 +491,12 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         store = self.store()
         pipeline = Pipeline(reg, store, {})
         await pipeline.accept(context())
-        await pipeline.dispatch_deliveries()
+        await deliver_all(pipeline)
         self.assertEqual(store.delivery_counts(), {"done": 1, "pending": 1})
         for _ in range(7):
             store._conn.execute("UPDATE outbox SET next_attempt=0 WHERE status='pending'")
             store._conn.commit()
-            await pipeline.dispatch_deliveries()
+            await deliver_all(pipeline)
         self.assertEqual(calls.count("good"), 1)
         self.assertEqual(store.delivery_counts(), {"done": 1, "failed": 1})
         failed = store.list_deliveries()[0]
@@ -445,7 +534,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         rows = store.claim_deliveries()
         peer = self.store("leases.db")
         self.assertEqual(peer.claim_deliveries(), [])
-        with patch("reelay.core.store.time.time", return_value=time.time() + 70):
+        with patch("reelay.core.store.outbox.time.time", return_value=time.time() + 70):
             reclaimed = peer.claim_deliveries()
         self.assertEqual(reclaimed[0]["id"], rows[0]["id"])
 
@@ -461,11 +550,11 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         reg.add_provider("notify", notify)
         pipeline = Pipeline(reg, self.store(), {"defaults": {"parser": "regex"}, "providers": {"notify": ["test"]}})
         ctx = context()
-        await pipeline.process_new(ctx)
-        await pipeline.dispatch_deliveries()
+        await ingest(pipeline, ctx)
+        await deliver_once(pipeline)  # 同一任务的通知按顺序：先只送出第一条
         self.assertEqual(notify.events, [("identified", TaskState.PENDING_APPROVAL)])
-        await pipeline.approve(ctx.task_id)
-        await pipeline.dispatch_deliveries()
+        pipeline.store.set_state(ctx.task_id, TaskState.QUEUED, expected=TaskState.PENDING_APPROVAL)
+        await deliver_all(pipeline)
         self.assertEqual(len(notify.events), 1)
         self.assertEqual(pipeline.store.delivery_counts(), {"done": 1, "skipped": 1})
 
@@ -538,7 +627,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         pipeline = Pipeline(reg, store, {})
         await pipeline.accept(context())
         before = time.time()
-        await pipeline.dispatch_deliveries()
+        await deliver_all(pipeline)
         row = store.list_deliveries(status="pending")[0]
         self.assertGreaterEqual(row["next_attempt"], before + 120)
         self.assertEqual(store.claim_deliveries(), [])
@@ -557,7 +646,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         pipeline = Pipeline(reg, self.store(), cfg)
         service = ManagementService(pipeline.store, pipeline, config_path=str(Path(self.temp.name) / "config.yaml"))
         ctx = context()
-        await pipeline.process_new(ctx)
+        await ingest(pipeline, ctx)
         self.assertTrue(pipeline.store.get_task(ctx.task_id).ns("parse")["fallback"])
         await service.save_config({"defaults": {"parser": "regex", "approval_mode": "auto"}, "providers": {"notify": ["test"]}})
         await service.reparse(ctx.task_id)
@@ -565,8 +654,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         await pipeline.process_received(fresh)
         self.assertEqual(fresh.state, TaskState.QUEUED)
         self.assertFalse(fresh.ns("parse").get("fallback"))
-        while await pipeline.dispatch_deliveries():
-            pass
+        await deliver_all(pipeline)
         self.assertEqual(notify.events, ["identified"])
 
     async def test_explicit_json_mode_still_requires_strict_local_validation(self):
@@ -612,7 +700,7 @@ class TestConfidence(PipelineCase):
                                   "defaults": {"save_to": "默认", "approval_mode": "auto",
                                                "confidence_threshold": 0.8}}, registry)
         ctx = message()
-        await pipeline.process_new(ctx)
+        await ingest(pipeline, ctx)
         stored = self.store.get_task(ctx.task_id)
         self.assertEqual(stored.parsed.raw_fields["parser_confidence"], 1.0)
         self.assertEqual(stored.parsed.confidence, 0.7)
@@ -714,7 +802,7 @@ class TestManualDirectoryChoice(PipelineCase):
             media(title="美人余", genre_ids=[18], origin_country=["CN"]))
 
     async def pending(self, msg_id="1"):
-        await self.pl.process_new(message(msg_id=msg_id))
+        await ingest(self.pl, message(msg_id=msg_id))
         task_id = self.store.list_by_state(TaskState.PENDING_APPROVAL, 10)[0]["task_id"]
         return task_id
 
@@ -797,7 +885,7 @@ class TestManualDirectoryChoice(PipelineCase):
         with secret_store.override(llm_api_key="k"), patch("time.time", return_value=later):
             self.assertEqual(self.service.connection_status()["llm"]["status"], "connected")
         self.registry.get_provider("parser", "llm")._client = FakeAI(ValueError("bad request"))
-        await self.pl.process_new(message(text=f"另一部剧 第1集 {SHARE}", msg_id="2"))
+        await ingest(self.pl, message(text=f"另一部剧 第1集 {SHARE}", msg_id="2"))
         llm = self.service.connection_status()["llm"]
         self.assertEqual((llm["status"], llm["error"]), ("failed", "ValueError"))
 
@@ -861,7 +949,7 @@ class TestRefreshMetadataAfterTmdbConfigured(PipelineCase):
             self.assertEqual(sorted(result["rejected"]), sorted([first, second]))  # 待审批里同一部一并忽略
             self.assertEqual(service.list_ignored_works()["items"], [work])
             self.assertNotIn("ignored_works", service.get_config())  # 用户数据在数据库里，不改配置
-            await self.pl.process_new(message(msg_id="3"))  # 之后的消息：识别后直接忽略
+            await ingest(self.pl, message(msg_id="3"))  # 之后的消息：识别后直接忽略
         later = next(c for row in self.store.list_tasks() if (c := self.store.get_task(row["task_id"])).raw.msg_id == "3")
         self.assertEqual(later.state, TaskState.SKIPPED)
         self.assertIn("你已设置不再接收《美人余》", "\n".join(later.trail))
@@ -917,7 +1005,7 @@ class TestRefreshMetadataAfterTmdbConfigured(PipelineCase):
         self.pl.reg.get_provider("parser", "llm")._client = FakeAI(media(title="美人余", is_ad=True))
         ctx = message(msg_id=msg_id)
         with patch.object(tmdb, "best_match", return_value=(hit, [hit] if hit else [])):
-            await self.pl.process_new(ctx)
+            await ingest(self.pl, ctx)
         return self.store.get_task(ctx.task_id)
 
     async def test_matched_resource_judged_as_ad_still_reaches_approval(self):
@@ -940,9 +1028,10 @@ class TestRefreshMetadataAfterTmdbConfigured(PipelineCase):
 
     async def test_snapshot_refresh_gives_up_when_task_changed_meanwhile(self):
         task_id = self.task("美人余")
-        ctx = self.store.get_task(task_id)
-        self.assertFalse(self.store.refresh_snapshot(ctx, updated_at=self.updated_at(task_id) - 1))
-        self.assertTrue(self.store.refresh_snapshot(ctx, updated_at=self.updated_at(task_id)))
+        stale, ctx = self.store.get_task(task_id), self.store.get_task(task_id)
+        self.assertTrue(self.store.refresh_snapshot(ctx))
+        self.assertFalse(self.store.refresh_snapshot(stale))  # 读出之后被改过：放弃
+        self.assertTrue(self.store.refresh_snapshot(ctx))  # 自己写过之后版本跟着更新
 
     async def test_nothing_to_refresh_without_tmdb_key(self):
         self.task("美人余")
@@ -986,7 +1075,7 @@ class TestConfigReload(PipelineCase):
 
     def test_unchanged_file_is_not_parsed_again(self):
         self.assertFalse(self.peer.reload_config())
-        with patch("reelay.core.pipeline.load_config") as load:
+        with patch("reelay.core.pipeline.config.load_config") as load:
             self.assertFalse(self.peer.reload_config())
         load.assert_not_called()
 

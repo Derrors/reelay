@@ -158,7 +158,7 @@ export function RecognitionTab({ config, setField }: {
                     onChange={e => setSuggest('max_correct_rate', e.target.value === '' ? '' : Number(e.target.value) / 100)} />
                 </Field>
               </div>
-              <p className="mt-1.5 text-xs leading-5 text-muted-foreground">达到门槛的来源会在「监听来源」和总览里提示；只是建议，由你决定是否切换。</p>
+              <p className="mt-1.5 text-xs leading-5 text-muted-foreground">达到门槛的来源会在「监听来源」和检片台里提示；只是建议，由你决定是否切换。</p>
             </div>
           </div>
         </Panel>

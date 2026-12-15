@@ -18,7 +18,7 @@ export default function PluginsPage() {
   return (
     <ConfigFrame
       draft={draft}
-      title="插件"
+      title="扩展插件"
       description="选择各环节的实现方式，开关附加功能并调整参数。开关立即生效，参数修改需保存。"
       dirtyLabels={dirtyLabels}
       onSave={() => void draft.save(`${dirtyLabels.join('、') || '设置'}已保存，新任务将按新设置执行`)}

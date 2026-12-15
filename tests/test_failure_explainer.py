@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from reelay.core.contracts import TaskState
 
-from tests.fakes import FakeAI, ServiceCase, tv_ctx
+from tests.fakes import FakeAI, ServiceCase, deliver_all, tv_ctx
 
 
 class TestFailureExplainer(ServiceCase):
@@ -22,8 +22,9 @@ class TestFailureExplainer(ServiceCase):
         return self.store.state_get("failure_explainer", f"task:{ctx.task_id}")
 
     def notices(self):
-        return [json.loads(r[0])["text"] for r in self.store._conn.execute(
-            "SELECT snapshot FROM outbox WHERE kind='notice' AND snapshot LIKE '%failure_explainer%'")]
+        """失败解释发出的通知（已送达的快照已清空，只剩空串）。"""
+        return [json.loads(r[0])["text"] if r[0] else "" for r in self.store._conn.execute(
+            "SELECT snapshot FROM outbox WHERE kind='notice' AND task_id='system:failure_explainer' ORDER BY id")]
 
     async def test_unknown_transfer_result_points_to_reconcile_and_notifies_once(self):
         ctx = tv_ctx()
@@ -73,14 +74,14 @@ class TestFailureExplainer(ServiceCase):
         ctx.state = TaskState.QUEUED
         self.store.save_task(ctx)
         await self.pl._fail(ctx, "转存准备失败：ConnectionError", retry_from=TaskState.QUEUED)
-        await self.pl.dispatch_deliveries()
+        await deliver_all(self.pl)
         self.assertEqual(self.store.state_get("failure_explainer", f"task:{ctx.task_id}")["action"], "retry")
         self.assertEqual(self.notices(), [])  # 还会自动重试，不打扰
         # 同一轮里再次失败（如自动重试后）：事件仍要送到，失败解释据此更新并通知
         again = self.store.get_task(ctx.task_id)
         await self.pl._fail(again, "转存前校验未通过，需人工处理：无法从文件名识别集号：a.mp4",
                             retry_from=TaskState.QUEUED, auto_retry=False)
-        await self.pl.dispatch_deliveries()
+        await deliver_all(self.pl)
         explanation = self.store.state_get("failure_explainer", f"task:{ctx.task_id}")
         self.assertEqual((explanation["action"], explanation["state"]), ("fix_and_retry", "failed"))
         self.assertEqual(len(self.notices()), 1)

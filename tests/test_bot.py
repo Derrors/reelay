@@ -18,7 +18,7 @@ from reelay.core import messages, secret_store
 from reelay.core.messages import parse_callback
 from reelay.core.contracts import TaskState
 
-from tests.fakes import ServiceCase, bot_for, tv_ctx
+from tests.fakes import ServiceCase, bot_for, deliver_all, tv_ctx
 
 
 class TestParseCorrection(unittest.TestCase):
@@ -113,9 +113,26 @@ class TestLists(ServiceCase):
         self.assertIn("📌 <b>待处理</b>\n待审批 1 · 待人工 0 · 失败 0", text)
         self.assertEqual(buttons, [[("📋 待处理 1", "pl:0")], [("🔄 刷新", "st")]])
         self.assertEqual((await bot_for(self.service).callback("st"))[0], text)
+        self.assertIn("⚫ 115", text)  # 默认存储 115 还没配置
         text, _ = manage.help_view(self.service)
         self.assertIn("/pending　待审批与待人工", text)
         self.assertNotIn("/help", text)
+
+    async def test_status_shows_the_configured_default_storage(self):
+        drive = types.SimpleNamespace(name="gdrive", display_name="Google Drive", ready=lambda: True)
+        self.registry.add_provider("storage", drive)
+        self.configure({**self.CFG, "defaults": {**self.CFG["defaults"], "storage": "gdrive"},
+                        "plugins": {"organizer": {"enabled": False}}})  # 媒体库整理要 115 的网盘接口
+        text, _ = manage.status_view(self.service)
+        self.assertIn("⚪ Google Drive", text)  # 按默认存储的展示名列出，不写死 115
+        self.assertNotIn("⚫ 115", text)
+
+    def test_status_problems_are_escaped_and_translated(self):
+        """/status 以 HTML 发出：说明里的「<...>」要转义（否则被当成标签吞掉或整条发不出），状态要译成中文。"""
+        self.assertEqual(manage._health("监听", "not_logged_in", "执行 python -m reelay.login <会话>"),
+                         ("🔴 监听", "监听：未登录（执行 python -m reelay.login &lt;会话&gt;）"))
+        self.assertEqual(manage._health("A<B>", "error"), ("🔴 A&lt;B&gt;", "A&lt;B&gt;：出错"))
+        self.assertEqual(manage._health("115", "unknown")[1], "115：状态未知")
 
     async def test_digest_and_backfill_notices_carry_the_button(self):
         sent = []
@@ -127,7 +144,7 @@ class TestLists(ServiceCase):
         console.configure(sender=sender)
         self.addCleanup(console.configure)
         self.store.stage_notice("approval_digest", "⏳ 2 条资源等待审批", ["console"], buttons=messages.PENDING_BUTTONS)
-        await self.pl.dispatch_deliveries()
+        await deliver_all(self.pl)
         self.assertEqual(sent[-1]["buttons"], [[["📋 查看待审批", "pl:0"]]])
 
     async def test_subscriptions_and_ignored_works(self):
@@ -203,8 +220,12 @@ class TestCardSync(ServiceCase):
 
         class Client:
             fail = None
+            chats = []
 
             async def send_message(self, chat, text, **kwargs):
+                if isinstance(chat, str) and chat.lstrip("-").isdigit():  # 与 Telethon 一样：数字字符串当成电话号码
+                    raise ValueError(f"Cannot find any entity corresponding to \"{chat}\"")
+                self.chats.append(chat)
                 sent.append(text)
                 return types.SimpleNamespace(id=len(sent))
 
@@ -238,6 +259,14 @@ class TestCardSync(ServiceCase):
         self.assertEqual([m for _, m, _, _ in edits[-2:]], [2, 3])
         self.assertTrue(all(text.endswith("⛔ <b>已忽略</b>，之后《剧》的消息不再处理") for _, _, text, _ in edits[-2:]))
 
+    async def test_numeric_chat_ids_written_as_text_are_sent_as_ids(self):
+        """转发目标、卡片记录里的会话 ID 是字符串（如频道「-1001234567890」）：发出前转成 int。"""
+        bot, _ = self.bot()
+        await bot.send("转发", chat="-1001234567890")
+        await bot.send("给 owner")
+        await bot.send("给用户名", chat="@example_channel")
+        self.assertEqual(bot._client.chats, [-1001234567890, 42, "@example_channel"])
+
     async def test_cards_answered_on_telegram_or_gone_are_dropped(self):
         first, second = await self.pending("1"), await self.pending("2")
         bot, edits = self.bot()
@@ -258,29 +287,74 @@ class TestCardSync(ServiceCase):
 
 
 class TestReconnect(ServiceCase):
-    """控制 Bot 与 Telegram 断开后在进程里重新连接；启动时连不上也不退出。"""
+    """控制 Bot 与 Telegram 断开后在进程里重新连接；启动时连不上、还没配置、Token 或 API ID / Hash 被拒绝都不退出，
+    改好设置后自动接上。"""
 
-    async def until(self, check, timeout=2):
-        async def poll():
-            while not check():
-                await asyncio.sleep(0.005)
-        await asyncio.wait_for(poll(), timeout)
+    TOKEN = "123:abc"
 
-    async def test_bot_reconnects_instead_of_exiting(self):
-        clients, failures = [], [ConnectionError("blocked")]  # 启动时代理不通
+    def setUp(self):
+        super().setUp()
+        self.configure({**self.CFG, "telegram": {"owner_id": "42"}})
+        self.secrets = secret_store.override(control_bot_token=self.TOKEN, telegram_api_id="1", telegram_api_hash="h")
+        self.store_secrets = self.secrets.__enter__()
+        self.addCleanup(self.secrets.__exit__, None, None, None)
+        for patcher in (patch("reelay.core.telegram.RECONNECT_SEC", 0.01), patch("reelay.control.bot.RETRY_SECONDS", 0.01),
+                        patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.005)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.clients, self.failures = [], []
+        self.session = {"bot": None}  # 会话文件里登录着哪个 Bot（Bot ID）
+        self.session_locked = False  # 会话文件删不掉
+        self.logout_ok = True  # Telegram 是否接受退出登录（RPCError 时 Telethon 的 log_out 返回 False）
+        self.hang = None  # 卡在登录的哪一步（"start" 或 "get_me"），模拟没有回应的连接
+        self.telethon = self.fake_telethon()
+        self.telethon.start()
+        self.addCleanup(self.telethon.stop)
+        self.runner = None
+        self.addCleanup(self.stop_runner)
+
+    async def stop_runner(self):
+        if self.runner:
+            self.runner.cancel()
+            await asyncio.gather(self.runner, return_exceptions=True)
+
+    def fake_telethon(self):
+        test = self
 
         class Client:
+            """Telethon 客户端的替身：start 与 Telethon 一样，会话里已登录某个 Bot 时沿用它、不用新 Token 登录。"""
+
             def __init__(self, *args, **kwargs):
-                self.options, self.connected, self.gone = kwargs, False, None
-                clients.append(self)
+                self.args, self.options, self.connected, self.gone, self.disconnects = args, kwargs, False, None, 0
+                self.session = types.SimpleNamespace(
+                    delete=lambda: False if test.session_locked else test.session.update(bot=None) or True)
+                test.clients.append(self)
 
             def on(self, event):
                 return lambda handler: handler
 
             async def start(self, bot_token):
-                if failures:
-                    raise failures.pop(0)
+                if test.failures:
+                    raise test.failures.pop(0)
+                if test.hang == "start":
+                    await asyncio.Event().wait()
+                if test.session["bot"] is None:
+                    test.session["bot"] = bot_token.split(":")[0]
                 self.connected = True
+
+            async def get_me(self, input_peer=False):
+                if test.hang == "get_me":
+                    await asyncio.Event().wait()
+                return types.SimpleNamespace(user_id=int(test.session["bot"]))
+
+            async def log_out(self):
+                """与 Telethon 一致：成功时断开并删除会话文件、返回 True；被拒绝（RPCError）时什么都不做、返回 False。"""
+                if not test.logout_ok:
+                    return False
+                await self.disconnect()
+                self.session.delete()
+                self.session = None
+                return True
 
             async def __call__(self, request):  # 命令菜单
                 return None
@@ -298,6 +372,7 @@ class TestReconnect(ServiceCase):
 
             async def disconnect(self):
                 self.connected = False
+                self.disconnects += 1
                 if self.gone and not self.gone.done():
                     self.gone.set_result(None)
 
@@ -306,26 +381,157 @@ class TestReconnect(ServiceCase):
         module.events = types.SimpleNamespace(NewMessage=lambda **kwargs: None, CallbackQuery=lambda **kwargs: None)
         module.functions = types.SimpleNamespace(bots=types.SimpleNamespace(SetBotCommandsRequest=lambda **kw: kw))
         module.types = types.SimpleNamespace(BotCommandScopeDefault=lambda: None, BotCommand=lambda **kw: kw)
-        bot = bot_for(self.service)
-        bot._token, bot._owner, bot._problem = "123:abc", "42", None
+        return patch.dict("sys.modules", {"telethon": module})
+
+    async def until(self, check, timeout=2):
+        async def poll():
+            while not check():
+                await asyncio.sleep(0.005)
+        await asyncio.wait_for(poll(), timeout)
+
+    async def started(self) -> ControlBot:
+        """像主进程那样：先 start（不抛出），再让 run_forever 常驻。"""
+        bot = ControlBot(self.service)
+        await bot.start()
+        self.runner = asyncio.create_task(bot.run_forever())
+        return bot
+
+    async def test_bot_reconnects_instead_of_exiting(self):
+        self.failures.append(ConnectionError("blocked"))  # 启动时代理不通
+        bot = ControlBot(self.service)
+        await bot.start()  # 启动时连不上：不退出，稍后自己连
+        self.assertEqual(bot.health(), {"status": "disconnected", "error": "连不上 Telegram：blocked"})
+        self.runner = asyncio.create_task(bot.run_forever())
+        await self.until(lambda: bot.health()["status"] == "connected")
+        self.assertIs(self.clients[-1].options["auto_reconnect"], False)  # 断线由 Bot 自己重连
         throttled = lambda: InvalidBufferError(struct.pack("<i", -429))  # noqa: E731
-        with patch.dict("sys.modules", {"telethon": module}), patch("reelay.core.telegram.RECONNECT_SEC", 0.01), \
-                patch("reelay.control.bot.RETRY_SECONDS", 0.01):
-            await bot.start()  # 启动时连不上：不退出，稍后自己连
-            self.assertEqual(bot.health(), {"status": "disconnected", "error": "连不上 Telegram：blocked"})
-            runner = asyncio.create_task(bot.run_forever())
-            await self.until(lambda: bot.health()["status"] == "connected")
-            self.assertIs(clients[-1].options["auto_reconnect"], False)  # 断线由 Bot 自己重连
-            failures.append(throttled())  # 恢复时被 Telegram 限流：稍后再连
-            clients[-1].drop(throttled())
-            await self.until(lambda: bot.health()["status"] == "connected" and not failures)
-            clients[-1].drop()  # 心跳没有回应：run_until_disconnected 正常结束，同样重连
-            await self.until(lambda: len(clients) == 5 and bot.health()["status"] == "connected")
-            self.assertFalse(runner.done())
-            failures.append(ValueError("Bot Token 失效"))  # 不是网络的问题：照常抛出
-            clients[-1].drop()
-            with self.assertRaises(ValueError):
-                await asyncio.wait_for(runner, 2)
+        self.failures.append(throttled())  # 恢复时被 Telegram 限流：稍后再连
+        self.clients[-1].drop(throttled())
+        await self.until(lambda: bot.health()["status"] == "connected" and not self.failures)
+        self.clients[-1].drop()  # 心跳没有回应：run_until_disconnected 正常结束，同样重连
+        await self.until(lambda: len(self.clients) == 5 and bot.health()["status"] == "connected")
+        self.assertFalse(self.runner.done())
+
+    async def test_token_revoked_at_runtime_is_reported_and_picked_up_once_fixed(self):
+        from telethon.errors import AccessTokenInvalidError
+        bot = await self.started()
+        await self.until(lambda: self.clients[-1].gone is not None)  # 连上并在收消息
+        with patch("reelay.control.bot.RETRY_SECONDS", 60):  # 被拒绝后要等很久：改好设置后不用等满
+            self.session["bot"] = None  # 在 BotFather 撤销了 Token：会话失效，旧 Token 登录被拒绝
+            self.failures.append(AccessTokenInvalidError(request=None))
+            self.clients[-1].drop()
+            await self.until(lambda: bot.health()["status"] == "error")
+            health = bot.health()
+            self.assertIn("控制 Bot Token 无效或已被撤销", health["error"])
+            self.assertIn("设置 → Telegram", health["error"])
+            self.assertFalse(self.runner.done())  # 进程里的常驻任务照常运行
+            with self.assertRaises(ConnectionError):  # 发不出的通知交给通知队列稍后重发，不当作已送达
+                await bot.send("告警")
+            self.store_secrets.update({"control_bot_token": "456:new"})
+            await self.until(lambda: bot.health()["status"] == "connected", timeout=1)
+        self.assertEqual(self.session["bot"], "456")
+
+    async def test_invalid_token_at_start_does_not_raise(self):
+        from telethon.errors import AccessTokenInvalidError
+        self.failures.append(AccessTokenInvalidError(request=None))
+        bot = await self.started()
+        self.assertEqual(bot.health()["status"], "error")
+        self.assertIn("AccessTokenInvalidError", bot.health()["error"])
+        await self.until(lambda: bot.health()["status"] == "connected")  # 下次重试成功
+        self.assertFalse(self.runner.done())
+
+    async def test_missing_or_rejected_api_id_is_reported_not_raised(self):
+        from telethon.errors import ApiIdInvalidError
+        self.store_secrets.update({"telegram_api_id": None, "telegram_api_hash": None})  # 只填了 Token 与 owner
+        bot = await self.started()
+        self.assertEqual(bot.health()["status"], "not_configured")
+        self.assertIn("API ID / API Hash", bot.health()["error"])
+        self.assertEqual(self.clients, [])  # 没有凭证不建客户端
+        self.failures.append(ApiIdInvalidError(request=None))
+        self.store_secrets.update({"telegram_api_id": "1", "telegram_api_hash": "wrong"})
+        await self.until(lambda: bot.health()["status"] == "error")
+        self.assertIn("API ID / API Hash 不可用", bot.health()["error"])
+        self.store_secrets.update({"telegram_api_id": "1", "telegram_api_hash": "right"})
+        await self.until(lambda: bot.health()["status"] == "connected")
+        self.assertFalse(self.runner.done())
+
+    async def test_unconfigured_bot_waits_for_settings(self):
+        self.store_secrets.update({"control_bot_token": None})
+        bot = await self.started()
+        self.assertEqual(bot.health()["status"], "not_configured")
+        self.assertFalse(bot.enabled)
+        with self.assertLogs("reelay.control.bot", "INFO"):
+            await bot.send("没配置控制 Bot：只记日志")
+        self.store_secrets.update({"control_bot_token": self.TOKEN})  # 在管理台填好：不用重启
+        await self.until(lambda: bot.health()["status"] == "connected")
+        self.assertTrue(bot.enabled)
+
+    async def test_changed_token_replaces_the_bot_kept_in_the_session(self):
+        self.session["bot"] = "999"  # 会话文件里还登录着换 Token 之前的 Bot
+        bot = await self.started()
+        self.assertEqual(bot.health()["status"], "connected")
+        self.assertEqual(self.session["bot"], "123")  # 退出旧 Bot 后用新 Token 登录
+        self.assertEqual(len(self.clients), 2)
+        self.assertIs(bot._client, self.clients[1])
+        self.assertEqual(self.clients[0].disconnects, 1)  # 退出时已断开，不再重复断开
+
+    async def test_refused_logout_still_switches_to_the_new_bot(self):
+        """Telegram 拒绝退出旧 Bot（log_out 返回 False，不断开也不删会话文件）：断开旧客户端、删掉会话文件后
+        用新 Token 登录，不会连回旧 Bot、也不留下旧连接。"""
+        self.session["bot"], self.logout_ok = "999", False
+        bot = await self.started()
+        self.assertEqual(bot.health()["status"], "connected")
+        self.assertEqual(self.session["bot"], "123")
+        self.assertEqual(len(self.clients), 2)
+        self.assertIs(bot._client, self.clients[1])
+        self.assertEqual((self.clients[0].disconnects, self.clients[0].connected), (1, False))
+
+    async def test_bot_kept_in_an_undeletable_session_is_reported(self):
+        self.session["bot"], self.logout_ok, self.session_locked = "999", False, True
+        bot = ControlBot(self.service)
+        await bot.start()
+        self.assertEqual(bot.health()["status"], "error")  # 没有把旧 Bot 当成登录成功
+        self.assertIn("没能换成新 Token 的 Bot", bot.health()["error"])
+        self.assertIsNone(bot._client)
+        self.assertEqual(len(self.clients), 2)
+        self.assertTrue(all(client.disconnects and not client.connected for client in self.clients))
+
+    async def test_client_is_handed_over_only_after_login_and_login_steps_time_out(self):
+        self.hang = "get_me"  # 登录后读自己的账号没有回应
+        with patch("reelay.core.telegram.CONNECT_TIMEOUT", 0.05):
+            bot = ControlBot(self.service)
+            start = asyncio.create_task(bot.start())
+            await self.until(lambda: self.clients and self.clients[0].connected)
+            self.assertIsNone(bot._client)  # 还没确认登录的是哪个 Bot：不交给发消息与卡片同步
+            with self.assertRaises(ConnectionError):
+                await bot.send("告警")
+            await asyncio.wait_for(start, 1)  # 有超时：启动不会一直卡在这里
+        self.assertEqual(bot.health(), {"status": "disconnected", "error": "连不上 Telegram：连接超时"})
+        self.assertEqual((self.clients[0].disconnects, bot._client), (1, None))
+
+    async def test_drop_disconnects_at_once_and_shutdown_waits_for_card_sync(self):
+        with patch("reelay.core.telegram.RECONNECT_SEC", 30):  # 断开后要等很久才重连
+            bot = await self.started()
+            await self.until(lambda: self.clients[-1].gone is not None)
+            first = self.clients[-1]
+            first.gone.set_exception(RuntimeError("处理更新出错"))  # 客户端其实还连着
+            await self.until(lambda: first.disconnects == 1)
+            self.assertFalse(first.connected)  # 等待重连期间不留着出错的客户端
+            self.assertIsNone(bot._client)
+            health = bot.health()
+            self.assertEqual(health["status"], "disconnected")
+            self.assertIn("RuntimeError：处理更新出错", health["error"])
+            with self.assertRaises(ConnectionError):  # 通知排队重发
+                await bot.send("告警")
+            sync = [task for task in asyncio.all_tasks()
+                    if getattr(task.get_coro(), "__qualname__", "") == "ControlBot._sync_loop"]
+            self.assertEqual(len(sync), 1)
+            self.runner.cancel()
+            await asyncio.gather(self.runner, return_exceptions=True)
+            self.assertTrue(sync[0].done())  # run_forever 返回前卡片同步已停下，不与 close() 交错
+            await bot.close()
+            await bot.close()
+        self.assertEqual(first.disconnects, 1)  # 关闭时不重复断开
 
     async def test_failed_open_clears_disconnected_future_exception(self):
         """控制 Bot 握手断开时消费 client.disconnected 异常，避免 GC 刷 Future exception was never retrieved。"""
@@ -360,8 +566,7 @@ class TestReconnect(ServiceCase):
         module.TelegramClient, module.Button = FailingClient, None
         module.events = types.SimpleNamespace(NewMessage=lambda **kwargs: None, CallbackQuery=lambda **kwargs: None)
         try:
-            bot = bot_for(self.service)
-            bot._token, bot._owner, bot._problem = "123:abc", "42", None
+            bot = ControlBot(self.service)
             with patch.dict("sys.modules", {"telethon": module}):
                 await bot.start()
             self.assertEqual(bot.health()["status"], "disconnected")
@@ -427,8 +632,8 @@ class TestFindShow(ServiceCase):
                 return lambda handler: handlers.setdefault(event.get("pattern"), handler)
 
         events = types.SimpleNamespace(NewMessage=lambda **kw: kw, CallbackQuery=lambda **kw: kw)
-        self.bot._client, self.bot._owner, self.bot._Button = Client(), "42", None
-        self.bot._register_handlers(events)
+        self.bot._owner, self.bot._Button = "42", None
+        self.bot._register_handlers(Client(), events)
         pattern = next(p for p in handlers if p and "subs" in p)
         self.resolved(self.SHOW)
 
@@ -458,8 +663,8 @@ class TestOwnerOnly(ServiceCase):
 
         events = types.SimpleNamespace(NewMessage=lambda **kw: kw, CallbackQuery=lambda **kw: kw)
         bot = bot_for(self.service)
-        bot._client, bot._owner, bot._Button = Client(), owner, None
-        bot._register_handlers(events)
+        bot._owner, bot._Button = owner, None
+        bot._register_handlers(Client(), events)
         for name in ("chat", "open", "confirm", "send", "find_show", "correct"):
             setattr(bot, name, AsyncMock(return_value=("文字", None)))
         self.service.retry = AsyncMock()

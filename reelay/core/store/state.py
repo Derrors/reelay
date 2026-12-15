@@ -5,10 +5,10 @@ import json
 import time
 from typing import Any
 
-from .base import _locked
+from .base import Database, _locked
 
 
-class PluginStateRepository:
+class PluginStateRepository(Database):
     """扩展私有状态。"""
 
     @_locked

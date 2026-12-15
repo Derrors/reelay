@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import enum
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -119,12 +120,23 @@ class ShareUnavailable(NeedsManual):
 class TransferRejected(RuntimeError):
     """115 明确拒绝了转存请求，且暂存目录为空：确定没有发生转存，可以安全地重新发送。
 
-    permanent 表示分享本身已不可用，重试也不会成功。
+    permanent 表示分享本身已不可用，重试也不会成功；busy 表示是风控这类暂时拒绝（冷却已经结束）：
+    与 StorageBusy 一样不算失败、不消耗重试次数，回到发送前直接重发；restage 表示暂存目录已不在了（还什么都
+    没发出）：内核丢掉清单，下次重试从准备开始、建新的暂存目录。
+
+    抛出它的存储要保证：清单里不留下这次拒绝的记录。内核会回到发送前，下一次发送前写入数据库的检查点里若还带着
+    旧的拒绝，发送途中重启后核验读到空目录就会据它再发一次，造成重复转存。
     """
 
-    def __init__(self, reason: str, *, permanent: bool = False) -> None:
+    def __init__(self, reason: str, *, permanent: bool = False, busy: bool = False, restage: bool = False) -> None:
         super().__init__(reason)
-        self.permanent = permanent
+        self.permanent, self.busy, self.restage = permanent, busy, restage
+
+
+# 网盘凭证探活间隔（秒）：Worker 按它探活（凭证失效、暂停转存期间改为 AUTH_PAUSED_CHECK_SEC），探活心跳据此
+# 判断是否过期（见 store.health_status）；管理服务手动探活写心跳时沿用同一个周期
+AUTH_CHECK_SEC = 300
+AUTH_PAUSED_CHECK_SEC = 30
 
 
 # --------------------------------------------------------------------------- #
@@ -221,11 +233,13 @@ class PipelineContext:
     source_rule: dict[str, Any] = field(default_factory=dict)
     # 插件私有命名空间
     meta: dict[str, Any] = field(default_factory=dict)
-    # 供追溯：一路走过的关键事件
+    # 供追溯：一路走过的关键事件，每条是「MM-DD HH:MM:SS 内容」（1.6 及以前只有「HH:MM:SS」），取内容用 trail_message
     trail: list[str] = field(default_factory=list)
+    # 库里这份快照的版本号（每次写入加一），乐观并发用：读出后被别处改过，按旧版本写回会被拒绝。不写进快照
+    version: int = field(default=0, compare=False)
 
     def log(self, msg: str) -> None:
-        self.trail.append(f"{time.strftime('%H:%M:%S')} {msg}")
+        self.trail.append(f"{time.strftime('%m-%d %H:%M:%S')} {msg}")
 
     def ns(self, plugin: str) -> dict[str, Any]:
         """取某插件的私有命名空间字典。"""
@@ -238,6 +252,14 @@ class PipelineContext:
             return [(int(season), int(ep)) for season, ep in pairs]
         p = self.parsed
         return [(p.season if p.season is not None else 1, ep) for ep in p.episodes] if p else []
+
+
+_TRAIL_STAMP = re.compile(r"^(?:\d{2}-\d{2} )?\d{1,2}:\d{2}:\d{2} ")
+
+
+def trail_message(line: str) -> str:
+    """轨迹一行去掉开头的时间（「MM-DD HH:MM:SS」或旧格式「HH:MM:SS」）后的内容。"""
+    return _TRAIL_STAMP.sub("", line, count=1)
 
 
 # --------------------------------------------------------------------------- #
@@ -309,12 +331,16 @@ class StorageProvider(Protocol):
     #   iterdir 遇到目录已不存在时抛 FileNotFoundError）；
     # - ``inspect_share(parsed, describe=...)``：只读查询分享是否可用、有哪些季集（share_probe 用）；
     # - ``browse(cid, offset, limit)``：列出子目录（管理台选目录用）；
-    # - ``cooldown() -> (until, reason) | None`` / ``restore_cooldown(until, reason)`` / ``sync_cooldown(saved)``：风控冷却；
-    # - ``probe_auth()`` / ``is_auth_failure(error) -> bool``：凭证探活与鉴权失效判定（供 Worker 暂停/恢复）；
-    # - ``connection_info(health) -> dict``：向总览页回报连接/凭证状态；
+    # - ``cooldown() -> (until, reason) | None`` / ``sync_cooldown(saved)``：风控冷却（saved 是库里记下的 {until, reason}，
+    #   由 core/cooldown.py 在 Web 与 Worker 进程之间同步）；``cooldown_state_key``：冷却记录的扩展状态键；
+    # - ``task_interval(cfg) -> float``：相邻两个任务开始转存/整理至少间隔的秒数（拉开集中发出的请求），没有时不限制；
+    # - ``probe_auth()`` / ``is_auth_failure(error) -> bool``：凭证探活与鉴权失效判定（供 Worker 暂停/恢复）。
+    #   两者必须覆盖同一组凭证：is_auth_failure 判为失效的错误，probe_auth 要能探出同样的失效，否则会反复暂停又恢复；
+    #   ``auth_alert_key`` / ``cooldown_alert_key``：告警类别；
+    # - ``connection_info(health) -> dict``：向管理台「运行状态与连接」回报连接/凭证状态；
     # - ``relogin_hint``：凭证失效时告诉用户去哪里重新登录（如「在管理台「设置 → 115 网盘」重新扫码登录」）；
-    # - ``web_router(service) -> APIRouter | None``：这个存储自己的管理台接口（登录、扫码等），管理服务启动时挂载；
-    #   Worker 不会调用它，所以 fastapi 在方法内部再导入。
+    # - ``web_router(service) -> APIRouter | None``（实例方法）：这个存储自己的管理台接口（登录、扫码等），管理服务启动时
+    #   挂载，路径必须以 /api/ 开头；Worker 不会调用它，所以 fastapi 在方法内部再导入。
 
 
 @runtime_checkable

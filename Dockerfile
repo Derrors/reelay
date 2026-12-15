@@ -25,4 +25,7 @@ RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -c constraints.txt "
     && chown -R reelay:reelay /app/data
 COPY --from=frontend /build/web/dist/ ./web/dist/
 USER reelay
+# worker 与 web 两个容器共用：按容器里运行的进程分别检查（见 reelay/core/health.py）。NAS 面板只用镜像、不带 compose 的
+# healthcheck 时也有健康状态；compose.yaml 里明确写了各容器的检查对象
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 CMD ["python", "-m", "reelay.core.health"]
 CMD ["python", "-m", "reelay.main"]

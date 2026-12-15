@@ -58,14 +58,15 @@ async def _run_dry() -> int:
     pipeline = Pipeline(reg, store, cfg)
 
     async def emit(raw: RawMessage) -> None:
-        await pipeline.process_new(PipelineContext(raw=raw))
+        await pipeline.accept(PipelineContext(raw=raw))
 
     await reg.get_provider("source", "dryrun").listen(emit)
-    # 模拟人工：把所有 pending_approval 都批准，演示完整转存链路
+    # 与正式运行走同一条路径：Worker 识别并转存，排干队列后退出
+    await Worker(pipeline, store, concurrency=2).run(drain=True)
+    # 模拟人工：把所有 pending_approval 都批准，再排干一次，演示完整转存链路
     for r in store.list_by_state(TaskState.PENDING_APPROVAL, 100):
         log.info("模拟人工确认：%s（%s）", r["task_id"], r["title"])
-        await pipeline.approve(r["task_id"])
-    # 消费者：把队列排干
+        store.set_state(r["task_id"], TaskState.QUEUED, expected=TaskState.PENDING_APPROVAL)
     await Worker(pipeline, store, concurrency=2).run(drain=True)
 
     counts = store.counts_by_state()
@@ -205,10 +206,10 @@ async def _run_live() -> int:
     bot = ControlBot(service)
     tasks = []
     try:
-        await bot.start()
+        await bot.start()  # 连不上（含还没配置）也不抛出：由 run_forever 接着连，在管理台填好后自动上线
         console = reg.providers.get("notify", {}).get("console")
         if console and hasattr(console, "configure"):
-            console.configure(sender=bot.send if bot.enabled else None)
+            console.configure(sender=bot.send)  # 没配置 Bot 时 send 只记日志
 
         async def emit(raw: RawMessage) -> None:
             await pipeline.accept(PipelineContext(raw=raw))
@@ -238,10 +239,8 @@ async def _run_live() -> int:
 
         watch = asyncio.create_task(_restart_watch(store, started))
         tasks = [watch, *(asyncio.create_task(coro) for coro in (
-            _source_loop(pipeline, emit), worker.run(), sweep_loop(),
+            _source_loop(pipeline, emit), worker.run(), sweep_loop(), bot.run_forever(),
         ))]
-        if bot.enabled:
-            tasks.append(asyncio.create_task(bot.run_forever()))
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         if watch in done:
             log.info("已升级到新版本，主进程重启")

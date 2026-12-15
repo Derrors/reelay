@@ -281,9 +281,15 @@ class TestSourceUpgrade(PipelineCase):
         self.assertIn("管理服务退出", self.store.state_get(upgrade.NAMESPACE, upgrade.STATE)["error"])
 
     def test_record_left_by_an_older_version_under_the_plugin_name_is_still_settled(self):
-        # 旧版本把升级记录写在 update_check 命名空间下，升级重启后的新版本要认得它
-        self.store.state_set(upgrade.LEGACY_NAMESPACE, upgrade.STATE,
-                             {"status": "restarting", "target": __version__, "from": "1.0.0"})
+        # 旧版本把升级记录写在 update_check 命名空间下；升级重启后打开数据库时迁移到 kernel，新版本照样认得它
+        from reelay.core.store import migrations
+        conn = self.store._conn
+        with conn:
+            conn.execute("PRAGMA user_version=4")
+            self.store.state_set("update_check", upgrade.STATE,
+                                 {"status": "restarting", "target": __version__, "from": "1.0.0"})
+            migrations.migrate(conn)
+        self.assertIsNone(self.store.state_get("update_check", upgrade.STATE))
         self.assertEqual(upgrade.status(self.store, self.root)["state"]["status"], "restarting")
         upgrade.settle(self.store)
         self.assertEqual(self.store.state_get(upgrade.NAMESPACE, upgrade.STATE)["status"], "done")

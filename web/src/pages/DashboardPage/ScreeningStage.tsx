@@ -11,7 +11,7 @@ import { ConflictButtons } from '@/components/OrganizeConflict';
 import { Button } from '@/components/ui/button';
 import { confirmAbandon, type ConflictChoice } from '@/lib/conflict';
 import { compactEpisodes, episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
-import { CONFIDENCE_CAP_LABELS, connectionMeta, modeLabels } from '@/lib/status';
+import { CONFIDENCE_CAP_LABELS, connectionMeta, modeLabels, workerStatus as workerStatusOf } from '@/lib/status';
 import { allows, type PostedAction } from '@/lib/taskActions';
 import type { IDashboard, IInboxItem, TaskActionName } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -416,8 +416,7 @@ export function ScreeningStage({
 
 /** 队列清空时的暗房静默态：展示当日吞吐、连接健康与 AI 建议，不留空白大洞。 */
 export function EmptyScreeningStage({ dashboard }: { dashboard: IDashboard | null }) {
-  const worker = dashboard?.runtime.worker;
-  const workerStatus = !worker ? 'stopped' : worker.stale ? 'stale' : worker.status;
+  const workerStatus = workerStatusOf(dashboard?.runtime.worker);
   return (
     <section className="screening-glow flex min-h-0 min-w-0 flex-col justify-between bg-background px-6 py-7 sm:px-10 sm:py-9 lg:overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl lg:my-auto">

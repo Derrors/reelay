@@ -12,7 +12,7 @@ from reelay.core.registry import Registry
 from reelay.core.service import ConflictError
 from reelay.providers.notify import ConsoleNotify
 
-from tests.fakes import PipelineCase, message
+from tests.fakes import PipelineCase, deliver_all, message
 
 
 def tv(**fields) -> PipelineContext:
@@ -418,11 +418,11 @@ class TestNoticeDelivery(PipelineCase):
         registry.add_provider("notify", plain)
         pipeline = self.pipeline(registry=registry)
         self.store.stage_notice("x", "你好", ["console", "plain"])
-        await pipeline.dispatch_deliveries()
+        await deliver_all(pipeline)
         self.assertEqual(sent, [{"text": "你好"}])
         self.assertEqual(self.store.delivery_counts(), {"done": 1, "skipped": 1})
         self.store.stage_notice("y", "<b>日报</b>", ["console"], html=True)
-        await pipeline.dispatch_deliveries()
+        await deliver_all(pipeline)
         self.assertEqual(sent[-1], {"text": "<b>日报</b>", "html": True})
 
 

@@ -18,15 +18,18 @@
 - 对外暴露 ``send(...)``：给 NotifyProvider 用来推确认卡片（带按钮）与结果通知
 - 审批卡片的同步：发出时记下消息（``send(card=...)``），每 ``CARD_SYNC_SEC`` 秒检查一次，任务在管理台、对话助手、
   批量操作或「不再接收」里处理掉后，把卡片改成处理结果并去掉审批按钮，见 ``sync_cards``
-- 与 Telegram 断开后在进程里重新连接（见 ``run_forever`` 与 ``core/telegram.py``）；启动时连不上也不退出，稍后再连
+- 与 Telegram 断开后在进程里重新连接（见 ``run_forever`` 与 ``core/telegram.py``）；连不上、还没配置、Token 或
+  API ID / Hash 被拒绝都不让进程退出：原因写进 ``health``，稍后再试，每次都重新读取设置，在管理台改好后自动接上
 
-未配置 token（dry-run / 未接入）时，本模块不启动，通知走 ConsoleNotify 打印。
+未配置 token 或 owner（dry-run / 未接入）时只记日志，不连接 Telegram。
 消息只发给 ``telegram.owner_id``（你自己的数字 id），不广播。
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import inspect
 import logging
 import re
 import time
@@ -45,67 +48,138 @@ CAPTION_LIMIT = 960
 
 CORRECTION_TTL = 600  # 点「修正」后多久内发的消息当作修正内容
 CARD_SYNC_SEC = 5  # 多久检查一次在别处处理过的审批卡片
-RETRY_SECONDS = 30  # 连不上 Telegram 时多久重试一次
+RETRY_SECONDS = 30  # 连不上 Telegram、还没配置时多久重试一次；Token 等被拒绝时从这里起逐次加倍
+NOT_CONFIGURED = "未配置：在「设置 → Telegram」填写控制 Bot Token 与你的数字 ID，填好后自动连接"
 _CORRECTION_RE = re.compile(re.escape(messages.CORRECTION_MARK.strip()) + r"\s*([0-9a-zA-Z_-]{4,64})")
+
+
+class SessionMismatchError(RuntimeError):
+    """退出旧 Bot、删掉会话文件后重新登录，会话里仍不是控制 Bot Token 对应的 Bot。"""
 
 
 class ControlBot:
     def __init__(self, service: ManagementService):
         self.service = service
         self.assistant = Assistant(service)
-        # 在管理台「设置」填写；改了要重启主进程
-        self._token = secret_store.get("control_bot_token")
-        self._owner = service.pipeline.cfg["telegram"]["owner_id"] or None
+        self._owner = self._settings()[1] or None  # 每次连接前按当前设置更新
         self._client = None
         self._Button = None
         self._correcting: dict[str, tuple[str, float]] = {}  # 会话 → (正在修正的任务, 过期时间)
         self._card_lock = asyncio.Lock()  # 点按钮改卡片与同步卡片不交错，点出的结果不会被同步覆盖
-        self._problem: str | None = None  # 连不上 Telegram 的原因，连上后清空
+        self._problem: tuple[str, str] | None = None  # 没连上的 (状态, 说明)，连上后清空，见 health
+        self._tried: tuple | None = None  # 上一次连接用的设置：等待重试期间设置变了就立即再试
+        self._wait = float(RETRY_SECONDS)  # 上一次没连上时，下一次之前要等多久
+        self._rejections = 0  # 同一组设置连续被 Telegram 拒绝的次数
+
+    def _settings(self) -> tuple:
+        """连接用到的设置：Bot Token、owner、API ID / Hash 与代理。都在管理台填写，每次连接前重新读取。"""
+        owner = self.service.pipeline.cfg["telegram"]["owner_id"]
+        return (secret_store.get("control_bot_token") or "", str(owner) if owner else "",
+                (secret_store.get("telegram_api_id") or "").strip(), secret_store.get("telegram_api_hash") or "",
+                proxy.telethon())
 
     @property
     def enabled(self) -> bool:
-        return bool(self._token and self._owner)
+        """填了 Bot Token 与 owner（按当前设置）。"""
+        token, owner = self._settings()[:2]
+        return bool(token and owner)
 
     async def start(self) -> None:
-        if not self.enabled:
-            log.info("控制 bot 未配置（缺 token/owner），跳过；通知走控制台")
-            return
+        """启动时连一次。连不上（网络、还没配置、Token 或 API ID / Hash 不对）都不抛出：原因见 health，由 run_forever 再试。"""
         from telethon import Button  # 延迟导入
         self._Button = Button
+        if await self._connect():
+            log.info("控制 bot 已上线")
+
+    async def _connect(self) -> bool:
+        """按当前设置新建客户端并登录，连上返回 True；连不上时记下 (状态, 说明) 与下次重试前要等多久，返回 False。"""
+        settings = self._settings()
+        token, owner, api_id, api_hash, via = settings
+        if settings != self._tried:
+            self._rejections = 0
+        self._tried, self._owner, self._wait = settings, owner or None, float(RETRY_SECONDS)
+        await self._drop_client()
+        if not (token and owner):
+            problem = ("not_configured", NOT_CONFIGURED)
+        elif not (api_id and api_hash):
+            problem = ("not_configured", "未配置 Telegram API ID / API Hash（控制 Bot 也用它连接 Telegram）："
+                                         "在管理台「设置 → Telegram」中填写，填好后自动连接")
+        else:
+            try:
+                await self._open(token, int(api_id), api_hash, via)
+            except Exception as exc:
+                if telegram.transient(exc):
+                    hint = "，请检查代理是否可用" if via else ""
+                    problem = ("disconnected", f"连不上 Telegram：{telegram.describe(exc)}{hint}")
+                    self._wait = telegram.retry_delay(exc, RETRY_SECONDS)  # 被限流时等够它要求的时间
+                else:  # Token、API ID / Hash 被拒绝等：重试多半没用，逐次拉长等待，设置改了立即再试
+                    problem = ("error", _rejected(exc))
+                    self._rejections += 1
+                    self._wait = telegram.rejected_delay(self._rejections, RETRY_SECONDS)
+            else:
+                self._problem, self._rejections = None, 0
+                return True
+        if problem != self._problem:
+            (log.info if problem[0] == "not_configured" else log.warning)("控制 bot 没有连上：%s", problem[1])
+        self._problem = problem
+        return False
+
+    async def _open(self, token: str, api_id: int, api_hash: str, via: dict | None) -> None:
+        """新建客户端、登记命令与按钮的处理，用 Bot Token 登录；确认登录的就是这个 Token 的 Bot 后才交给 self._client。
+
+        会话文件里还登录着换 Token 之前的 Bot 时，Telethon 会沿用旧 Bot 而不用新 Token：先退出旧 Bot（Telethon 会
+        断开并删除会话文件）再登录。Telegram 拒绝退出时（log_out 返回 False，会话文件还在）断开后自己删除会话文件，
+        否则新客户端打开的还是旧 Bot。每一步都有超时：启动时主进程在等这里。
+        """
+        from telethon import TelegramClient, events  # 延迟导入
+        bot_id = token.split(":", 1)[0]
+        client = None
         try:
-            await self._open()
-        except Exception as exc:
-            if not telegram.transient(exc):
-                raise
-            self._problem = telegram.describe(exc)
-            log.warning("控制 bot 暂时连不上 Telegram（%s），稍后自动重试", self._problem)
-            return
-        log.info("控制 bot 已上线")
+            for attempt in range(2):
+                client = TelegramClient(str(paths.CONTROL_BOT_SESSION), api_id, api_hash, proxy=via,
+                                        **telegram.CLIENT_OPTIONS)
+                self._register_handlers(client, events)
+                if await asyncio.wait_for(self._signed_in_as(client, token), telegram.CONNECT_TIMEOUT) == bot_id:
+                    break
+                if attempt:  # 退出旧 Bot、删掉会话文件后登录的仍不是这个 Token 的 Bot
+                    raise SessionMismatchError("用新 Token 重新登录后，会话里仍不是这个 Token 对应的 Bot")
+                log.info("控制 bot 的会话还登录着之前的 Bot，退出后用新填写的 Token 登录")
+                if await asyncio.wait_for(client.log_out(), telegram.CONNECT_TIMEOUT):
+                    client = None  # 已断开并删除会话文件
+                    continue
+                log.warning("Telegram 拒绝了旧 Bot 的退出登录：断开后删除会话文件，再用新 Token 登录")
+                await telegram.disconnect(client)
+                deleted = client.session.delete()
+                if inspect.isawaitable(deleted):  # 自定义的异步会话
+                    await deleted
+                client = None
+            await self._set_commands(client)
+        except BaseException:
+            await telegram.disconnect(client)
+            raise
+        self._client = client
+
+    @staticmethod
+    async def _signed_in_as(client, token: str) -> str:
+        """连接并用 Token 登录（会话里已登录某个 Bot 时 Telethon 沿用它），返回会话实际登录的 Bot ID。"""
+        await client.start(bot_token=token)
+        me = await client.get_me(input_peer=True)
+        return str(getattr(me, "user_id", ""))
+
+    @staticmethod
+    async def _set_commands(client) -> None:
+        """登记命令菜单（输入 / 时列出）；超时或出错只记日志，不影响连接。"""
         try:
             from telethon import functions, types
-            await self._client(functions.bots.SetBotCommandsRequest(
+            await asyncio.wait_for(client(functions.bots.SetBotCommandsRequest(
                 scope=types.BotCommandScopeDefault(), lang_code="",
-                commands=[types.BotCommand(command=name, description=text) for name, text in manage.COMMAND_MENU]))
+                commands=[types.BotCommand(command=name, description=text) for name, text in manage.COMMAND_MENU])),
+                telegram.CONNECT_TIMEOUT)
         except Exception as exc:  # noqa: BLE001 - 命令菜单只是方便输入
             log.warning("设置控制 bot 命令菜单失败：%s", exc)
 
-    async def _open(self) -> None:
-        """新建客户端、登记命令与按钮的处理，用 Bot Token 登录（断开后重新连接也走这里）。"""
-        from telethon import TelegramClient, events  # 延迟导入
-        api_id = int(secret_store.get("telegram_api_id") or 0)
-        api_hash = secret_store.get("telegram_api_hash") or ""
-        self._client = TelegramClient(str(paths.CONTROL_BOT_SESSION), api_id, api_hash, proxy=proxy.telethon(),
-                                      **telegram.CLIENT_OPTIONS)
-        self._register_handlers(events)
-        try:
-            await asyncio.wait_for(self._client.start(bot_token=self._token), telegram.CONNECT_TIMEOUT)
-        except BaseException:
-            await telegram.disconnect(self._client)
-            raise
-        self._problem = None
-
-    def _register_handlers(self, events) -> None:
-        c = self._client
+    def _register_handlers(self, c, events) -> None:
+        """在客户端 c 上登记命令、对话与按钮的处理。处理里用事件自己的客户端（e.client），不依赖 self._client。"""
 
         views = {"pending": manage.pending_list, "failed": manage.failed_list, "subs": manage.subs_list,
                  "ignored": manage.ignored_list, "status": manage.status_view, "help": manage.help_view,
@@ -174,9 +248,9 @@ class ControlBot:
                     if text is None:
                         if buttons:  # 只换按钮，正文不动
                             from telethon import functions
-                            await self._client(functions.messages.EditMessageRequest(
+                            await e.client(functions.messages.EditMessageRequest(
                                 peer=await e.get_input_chat(), id=e.message_id,
-                                reply_markup=self._client.build_reply_markup(self._buttons(buttons))))
+                                reply_markup=e.client.build_reply_markup(self._buttons(buttons))))
                     else:
                         await e.edit(text, buttons=self._buttons(buttons) or None, parse_mode="html")
                 except MessageNotModifiedError:
@@ -529,11 +603,15 @@ class ControlBot:
                    card: str | None = None) -> None:
         """供 NotifyProvider 调用：把消息发给 owner（或指定 chat）。html=True 时按 HTML 解析（模板见 core/messages.py）；
         按钮见 _buttons。photo 是图片地址（如 TMDB 海报）：以图片发送、正文作为说明；说明超出 Telegram 的
-        长度限制或图片发送失败时退回纯文字。card 是审批卡片对应的任务：记下这条消息，任务在别处处理后改成结果。"""
+        长度限制或图片发送失败时退回纯文字。card 是审批卡片对应的任务：记下这条消息，任务在别处处理后改成结果。
+
+        没配置控制 Bot 时只记日志；配置了但还没连上时抛出，由通知队列稍后重发。"""
         if not self._client:
-            log.info("[控制bot未启用] %s", (messages.plain(text) if html else text).replace("\n", " / "))
-            return
-        target = chat or int(self._owner)
+            if not self.enabled:
+                log.info("[控制bot未启用] %s", (messages.plain(text) if html else text).replace("\n", " / "))
+                return
+            raise ConnectionError(f"控制 bot 没有连上 Telegram：{self._problem[1] if self._problem else '正在连接'}")
+        target = telegram.peer(chat) if chat else int(self._owner)  # 如转发目标「-100…」：数字字符串要转成 int
         sent = await self._deliver(target, text, buttons, "html" if html else (), photo)
         if card and sent is not None:
             self.service.store.card_add(card, str(target), sent.id)
@@ -563,7 +641,7 @@ class ControlBot:
                     work = ignored.match(store.ignored_works(), ctx.parsed, ctx.meta.get("tmdb", {}))
                     try:
                         await self._client.edit_message(
-                            int(chat) if chat.lstrip("-").isdigit() else chat, row["message_id"],
+                            telegram.peer(chat), row["message_id"],
                             messages.settled_card(ctx, ignored=work is not None), parse_mode="html",
                             buttons=self._buttons(self._result_buttons(ctx)))
                         changed += 1
@@ -578,6 +656,8 @@ class ControlBot:
         reported = None
         while True:
             await asyncio.sleep(CARD_SYNC_SEC)
+            if not (self._client and self._client.is_connected()):
+                continue  # 还没连上：连上后再改
             try:
                 await self.sync_cards()
                 reported = None
@@ -587,56 +667,84 @@ class ControlBot:
                 reported = str(exc)
 
     async def run_forever(self) -> None:
-        """保持控制 bot 长驻（在 gather 里与监听/worker 并发），同时同步审批卡片。
+        """长驻（与监听、Worker 并发）：保持与 Telegram 的连接，同时同步审批卡片；只会被取消，不会自己结束。
 
-        与 Telegram 断开（连接被重置、心跳没有回应、处理更新出错）后在进程里重新连接，不让进程退出。
+        与 Telegram 断开（连接被重置、心跳没有回应、处理更新出错）后用新的客户端重新连接；启动时没连上
+        （还没配置、Token 或 API ID / Hash 被拒绝、网络不通）的也在这里接着连，见 _reconnect。
         """
-        if not self._client:
-            return
         sync = asyncio.create_task(self._sync_loop())
         backoff = telegram.Backoff()
         try:
             while True:
-                delay = telegram.RECONNECT_SEC
-                if self._client.is_connected():
-                    backoff.connected()
-                    error = None
-                    try:
-                        await self._client.run_until_disconnected()
-                        reason = "连接已断开"
-                    except Exception as exc:  # noqa: BLE001
-                        error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
-                    delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
-                    log.info("控制 bot 与 Telegram 断开（%s），%.0f 秒后重新连接", reason, delay)
+                if not (self._client and self._client.is_connected()):
+                    await self._reconnect(self._wait)
+                    continue
+                backoff.connected()
+                error = None
+                try:
+                    await self._client.run_until_disconnected()
+                    reason = "连接已断开"
+                except Exception as exc:  # noqa: BLE001
+                    error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
+                delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
+                log.info("控制 bot 与 Telegram 断开（%s），%.0f 秒后重新连接", reason, delay)
+                # 处理更新出错时客户端可能还连着：立即断开，等待期间通知改为排队重发，不再用这个客户端
+                await self._drop_client()
+                self._problem = ("disconnected", f"与 Telegram 断开（{reason}），正在重新连接")
                 await self._reconnect(delay)
         finally:
             sync.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sync  # 卡片同步停下后再返回，不与随后的 close()、关闭数据库交错
 
     async def _reconnect(self, delay: float) -> None:
-        """用新的客户端重新连接，连不上时每 RETRY_SECONDS 秒再试（被限流时等够它要求的时间）；
-        Bot Token 失效等不是网络的问题照常抛出。"""
+        """等 delay 秒后用新的客户端重新连接，直到连上。
+
+        没连上时按原因再等（见 _connect）：网络问题与还没配置每 RETRY_SECONDS 秒（被限流时等够它要求的时间），
+        Token、API ID / Hash 被拒绝时逐次加倍、最长 RECONNECT_MAX_SEC 秒；等待期间设置有改动就立即再试。
+        """
         while True:
-            await asyncio.sleep(delay)
-            await telegram.disconnect(self._client)
-            try:
-                await self._open()
-            except Exception as exc:
-                if not telegram.transient(exc):
-                    raise
-                if telegram.describe(exc) != self._problem:
-                    log.warning("控制 bot 连不上 Telegram：%s，每 %s 秒重试一次", telegram.describe(exc), RETRY_SECONDS)
-                self._problem, delay = telegram.describe(exc), telegram.retry_delay(exc, RETRY_SECONDS)
-            else:
-                log.info("控制 bot 已重新连上")
+            await self._pause(delay)
+            if await self._connect():
+                log.info("控制 bot 已连上 Telegram")
                 return
+            delay = self._wait
+
+    async def _pause(self, seconds: float) -> None:
+        """等 seconds 秒；其间设置与上一次连接用的不同了（如在管理台改好 Token）就不再等。"""
+        await telegram.wait_unless_changed(seconds, self._settings, self._tried)
 
     def health(self) -> dict:
-        if not self.enabled:  # 没配置不算断开：总览显示「未配置」而不是连接中断
-            return {"status": "not_configured",
-                    "error": "未配置：在「设置 → Telegram」填写控制 Bot Token 与你的数字 ID，重启主进程后生效"}
+        """连接状态：connected；没连上时带原因——not_configured（没配置不算断开，管理台显示「未配置」）、
+        error（Token、API ID / Hash 被拒绝）、disconnected（网络问题，或断开后正在重连）。"""
         if self._client and self._client.is_connected():
             return {"status": "connected"}
-        return {"status": "disconnected", **({"error": f"连不上 Telegram：{self._problem}"} if self._problem else {})}
+        if self._problem:
+            status, error = self._problem
+            return {"status": status, "error": error}
+        if not self.enabled:
+            return {"status": "not_configured", "error": NOT_CONFIGURED}
+        return {"status": "disconnected"}
 
     async def close(self) -> None:
-        await telegram.disconnect(self._client)
+        await self._drop_client()
+
+    async def _drop_client(self) -> None:
+        """断开并丢弃当前客户端；之后 send 抛 ConnectionError（通知排队重发），重复调用不会重复断开。"""
+        client, self._client = self._client, None
+        await telegram.disconnect(client)
+
+
+def _rejected(exc: Exception) -> str:
+    """Telegram 拒绝了登录（不是网络问题）时给 health 的说明：哪项设置不对、去哪里改。"""
+    from telethon.errors import AccessTokenExpiredError, AccessTokenInvalidError  # 延迟导入
+    if (api := telegram.api_credentials_rejected(exc)) is not None:
+        return api
+    if isinstance(exc, (AccessTokenInvalidError, AccessTokenExpiredError)):
+        problem, fix = "控制 Bot Token 无效或已被撤销", "重新填写控制 Bot Token"
+    elif isinstance(exc, SessionMismatchError):
+        problem, fix = "控制 Bot 没能换成新 Token 的 Bot", "核对控制 Bot Token 是否完整（形如 123456:ABC…）"
+    else:
+        problem, fix = "Telegram 拒绝了控制 Bot 的登录", "检查控制 Bot Token 与 API ID / API Hash"
+    return (f"{problem}（{type(exc).__name__}：{telegram.describe(exc)}）：在管理台「设置 → Telegram」中{fix}，"
+            "改好后自动重新连接")

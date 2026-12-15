@@ -72,9 +72,26 @@ def make_client() -> tuple[Any | None, str]:
         client = client_for(base_url)
         if client is None:
             return None, model
-        _CLIENTS.clear()  # 换了 key、地址或代理，旧客户端不再使用
+        for old in _CLIENTS.values():  # 换了 key、地址或代理，旧客户端不再使用
+            _retire(old)
+        _CLIENTS.clear()
         _CLIENTS[cache_key] = client
     return client, model
+
+
+def _retire(client: Any) -> None:
+    """进行中的调用结束后（proxy.RETIRE_GRACE_SEC）关闭旧客户端的连接池；不在事件循环里时交给 SDK 的析构处理。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def close() -> None:
+        try:
+            await client.close()
+        except Exception:  # noqa: BLE001 - 只影响一个已弃用的连接池
+            pass
+    loop.call_later(proxy.RETIRE_GRACE_SEC, lambda: loop.create_task(close()))
 
 
 class UsesAI:

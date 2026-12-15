@@ -12,9 +12,9 @@ def is_video(name: str) -> bool:
 
 
 def size_text(size: int) -> str:
-    """字节数 → 「2.6 GB」「650 MB」。"""
-    gb = size / 1024 ** 3
-    return f"{gb:.1f} GB" if gb >= 1 else f"{size / 1024 ** 2:.0f} MB"
+    """字节数 → 「2.6 GB」「650 MB」。按四舍五入后的 MB 判断，略小于 1 GB 时不会显示成「1024 MB」。"""
+    mb = int(size / 1024 ** 2 + 0.5)
+    return f"{size / 1024 ** 3:.1f} GB" if mb >= 1024 else f"{mb} MB"
 
 
 def strip_ext(name: str) -> str:

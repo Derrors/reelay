@@ -7,9 +7,10 @@ from typing import Any
 from ..contracts import TaskState
 from ..media import planned_pairs
 from .base import _load_ctx, _locked
+from .tasks import TaskRepository
 
 
-class ReportRepository:
+class ReportRepository(TaskRepository):
     """汇总查询。"""
 
     @_locked
@@ -54,10 +55,10 @@ class ReportRepository:
         top = [dict(r) for r in self._conn.execute(
             "SELECT title, COUNT(*) count, SUM(state='done') done FROM tasks WHERE updated_at>=? AND title<>'' "
             "GROUP BY title ORDER BY count DESC LIMIT 15", (since,))]
-        sizes = [r[0] for r in self._conn.execute(
+        sizes = self._cached("done_sizes", lambda: tuple(r[0] for r in self._conn.execute(
             "SELECT json_extract(snapshot,'$.parsed.size') FROM tasks WHERE state='done' "
-            "AND json_extract(snapshot,'$.parsed.size') IS NOT NULL")]
-        return {"daily": daily, "top_titles": top, "done_sizes": sizes}
+            "AND json_extract(snapshot,'$.parsed.size') IS NOT NULL")))
+        return {"daily": daily, "top_titles": top, "done_sizes": list(sizes)}
 
     @_locked
     def snapshots_since(self, since: float, limit: int = 20000) -> list[dict[str, Any]]:
@@ -90,18 +91,18 @@ class ReportRepository:
 
     @_locked
     def title_media_types(self) -> dict[str, str]:
-        """已入库片名 → 识别出的媒体类型（追更提醒显示类型图标用）。"""
-        return {r["title"]: r["media_type"] for r in self._conn.execute(
+        """已入库片名 → 识别出的媒体类型（追更提醒显示类型图标用）。结果共享，调用方只读。"""
+        return self._cached("title_media_types", lambda: {r["title"]: r["media_type"] for r in self._conn.execute(
             "SELECT title, json_extract(snapshot,'$.parsed.media_type') media_type FROM tasks "
             "WHERE state=? AND title IS NOT NULL AND media_type IS NOT NULL ORDER BY updated_at",
-            (TaskState.DONE.value,))}
+            (TaskState.DONE.value,))})
 
     @_locked
     def library_titles(self, media_type: str) -> list[str]:
         """已入库任务的片名（按识别出的媒体类型）。"""
-        return [r["title"] for r in self._conn.execute(
+        return list(self._cached(("library_titles", media_type), lambda: tuple(r["title"] for r in self._conn.execute(
             "SELECT DISTINCT title FROM tasks WHERE state=? AND title IS NOT NULL "
-            "AND json_extract(snapshot,'$.parsed.media_type')=?", (TaskState.DONE.value, media_type))]
+            "AND json_extract(snapshot,'$.parsed.media_type')=?", (TaskState.DONE.value, media_type)))))
 
     @_locked
     def work_genres(self, tmdbid: int | None, titles: list[str]) -> tuple[list[int], str | None] | None:
@@ -130,7 +131,7 @@ class ReportRepository:
 
     @_locked
     def recent_counts(self, since: float) -> dict[str, int]:
-        """总览页过去 N 小时新收与入库条数：只做带索引的 COUNT(*)，不反序列化任务快照。"""
+        """检片台过去 N 小时新收与入库条数：只做带索引的 COUNT(*)，不反序列化任务快照。"""
         received = self._conn.execute(
             "SELECT COUNT(*) FROM tasks WHERE created_at>=?", (since,)).fetchone()[0]
         done = self._conn.execute(

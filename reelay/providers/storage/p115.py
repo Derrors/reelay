@@ -1,14 +1,28 @@
 """115 存储 Provider：独占暂存目录、持久化清单、分享转存、电驴云下载与完整读回核验。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
-import sys
+import threading
 import time
-from typing import Any
+from typing import Any, NoReturn
 
+from . import auth115
 from .auth115 import AuthState, is_auth_failure
+from .auth115.errors import (
+    AUTH_ERRNOS,
+    HTTP_UNAUTHORIZED,
+    NO_COOKIE,
+    AuthExpired,
+    RiskRefused,
+    http_status,
+    is_auth_error,
+    rejected,
+    rejection,
+)
+from .auth115.writes import WriteTargetMissing
 from ...core.contracts import (
     NeedsManual,
     PipelineContext,
@@ -20,19 +34,25 @@ from ...core.contracts import (
 from ...core.io import cancelled, run_blocking, wait_cancel
 from ...core.media import is_video
 from ...core.registry import register
-from .cloud import CLOUD_DONE, CLOUD_EXISTS, CLOUD_WAIT, _cloud_drop, _cloud_results, _cloud_tasks
-from .drive import DirectoryMissing, P115Drive, browse_dirs, list_dir
-from .selection import (
-    ShareStorage,
-    _file_record,
-    _landing_progress,
-    _verified_files,
-    business_error,
-    describe_ed2k,
-    ed2k_listing,
+from .cloud import CLOUD_DONE, CLOUD_EXISTS, cloud_drop, cloud_results, cloud_tasks
+from .drive import (
+    DirectoryMissing,
+    P115Drive,
+    P115Share,
+    browse_dirs,
+    list_dir,
+    make_dir,
     share_check,
     share_problem,
+)
+from .selection import (
+    ShareStorage,
+    describe_ed2k,
+    describe_share,
+    ed2k_listing,
+    file_record,
     share_root_facts,
+    verified_files,
 )
 
 log = logging.getLogger('reelay.storage')
@@ -40,6 +60,7 @@ log = logging.getLogger('reelay.storage')
 # 115 接受转存后在后台陆续落地文件（实测 23 集的分享 5 秒后一个都没到），期间目录列表可能不全或不稳定：
 # 核验不通过时退避重查，最多等这么久，仍不通过交给只读核验与人工。
 LANDING_WAIT = 180.0
+CLOUD_WAIT = 60.0  # 电驴链接加进云下载后等多久看文件到没到（115 已有这个文件时几秒内就到）
 
 
 def _response_text(response: Any, limit: int = 300) -> str:
@@ -48,25 +69,53 @@ def _response_text(response: Any, limit: int = 300) -> str:
     return text if len(text) <= limit else text[:limit] + '…'
 
 
-def _await_landing(verify, wait: float | None = None):
-    pkg = sys.modules[__package__]
-    default_wait = getattr(pkg, 'LANDING_WAIT', LANDING_WAIT)
-    sleep_fn = getattr(pkg, '_sleep', time.sleep)
-    deadline = time.monotonic() + (default_wait if wait is None else wait)
+def _auth_refusal(exc: BaseException) -> TransferRejected | None:
+    """cookie 登录失效或没有配置导致的失败：115 不会替没有登录的请求转存或添加云下载，确定什么都没有发生。
+
+    返回给任务的 TransferRejected（可以重发），消息带 is_auth_failure 认得的字样：Worker 据此暂停存储，
+    重新登录后从发送前重来，不消耗重试次数。只认结构化的信号（AuthExpired、HTTP 401、115 回应里的登录失效），
+    不在异常文字里猜——转存发出后误判会让任务重发。其余失败返回 None。
+    """
+    if isinstance(exc, AuthExpired) or NO_COOKIE in str(exc):
+        return TransferRejected(str(exc))
+    refused = rejection(exc)
+    if refused is not None and is_auth_error(refused, AUTH_ERRNOS):
+        return TransferRejected(str(AuthExpired(rejected(refused) or '')))
+    if http_status(exc) == HTTP_UNAUTHORIZED:
+        return TransferRejected(str(AuthExpired(f'HTTP {HTTP_UNAUTHORIZED}')))
+    return None
+
+
+# 115 明确拒绝了这次转存、却没来得及读回暂存目录确认为空时，清单里记下的拒绝（见 _verify_sync）。
+# 只在 receiving 期间存在：读回有了结论（为空回到发送前，或已有文件落地）就清掉，回到发送前落库的清单里
+# 一定没有它，下一次发送前落库的 receiving 快照也就不会带着上一次的拒绝。
+_REFUSAL_KEYS = ('refused', 'refused_busy')
+
+
+def _remember_refusal(manifest: dict, reason: str, *, busy: bool = False) -> None:
+    manifest['refused'] = reason
+    if busy:
+        manifest['refused_busy'] = True  # 风控不算失败：确认没有转存后直接重发，不消耗重试次数
+    else:
+        manifest.pop('refused_busy', None)
+
+
+def _forget_refusal(manifest: dict) -> None:
+    for key in _REFUSAL_KEYS:
+        manifest.pop(key, None)
+
+
+def _await_landing(verify, wait: float):
+    """反复核验直到通过：115 后台落地期间核验不通过（TransferUncertain）时退避重查，最多等 wait 秒；
+    任务被取消时立即停止。"""
+    deadline = time.monotonic() + wait
     delay = 2.0
     while True:
         try:
             return verify()
         except TransferUncertain:
-            if cancelled():
+            if cancelled() or time.monotonic() + delay > deadline or wait_cancel(delay):
                 raise
-            if time.monotonic() + delay > deadline:
-                raise
-            if sleep_fn is time.sleep:
-                if wait_cancel(delay):
-                    raise
-            else:
-                sleep_fn(delay)
             delay = min(delay * 1.5, 20.0)
 
 
@@ -80,13 +129,24 @@ class P115Storage(ShareStorage):
     cooldown_alert_key = 'p115_cooldown'
     relogin_hint = '在管理台「设置 → 115 网盘」重新扫码登录'
 
-    def __init__(self) -> None:
-        # 读写都经过凭证中心：分享枚举/转存只能走 cookie，建目录走混合鉴权。
-        # 测试替换 ``_auth`` 为伪凭证中心，与生产走同一条代码路径。
-        self._auth = sys.modules[__package__].get_store()
+    def __init__(self, auth=None) -> None:
+        # 读写都经过凭证中心：分享枚举/转存只能走 cookie，建目录走混合鉴权。不传时用进程级单例。
+        self._auth = auth if auth is not None else auth115.get_store()
+        self._fs_lock = threading.Lock()
+        self._fs: tuple[Any, Any] | None = None  # (cookie 客户端, 它的 P115FileSystem)
 
-    def _cookie_client(self):
-        return self._auth.cookie_client()
+    @property
+    def credentials(self):
+        """这个存储使用的 115 凭证中心（管理台的登录、扫码接口也用它）。"""
+        return self._auth
+
+    def _filesystem(self, client):
+        """client 对应的 SDK 文件系统对象（取属性、路径用）：按客户端缓存，凭证变了（客户端重建）时跟着换。"""
+        with self._fs_lock:
+            if self._fs is None or self._fs[0] is not client:
+                from p115client import P115FileSystem
+                self._fs = (client, P115FileSystem(client))
+            return self._fs[1]
 
     def ready(self) -> bool:
         """转存与读取分享需要的 cookie 已配置。"""
@@ -99,20 +159,10 @@ class P115Storage(ShareStorage):
             raise ValueError('115 目录 CID 必须是十进制非负整数')
         return text
 
-    @staticmethod
-    def extract_links(text: str, urls: list[str]) -> dict[str, Any] | None:
-        from ...core.parse_rules import parse_115_url, parse_ed2k
-        share_url, share_code, recv = parse_115_url(text, urls)
-        ed2k = [] if share_code else parse_ed2k(text, urls)
-        if not share_code and not ed2k:
-            return None
-        return {'share_url': share_url, 'share_code': share_code, 'receive_code': recv, 'ed2k': ed2k}
-
-    @staticmethod
-    def web_router(service):
+    def web_router(self, service):
         """管理台接口 /api/auth115/*（登录状态、扫码、探活）；管理服务启动时挂载。"""
         from .p115_routes import router
-        return router(service)
+        return router(service, self)
 
     def connection_info(self, health: dict[str, Any]) -> dict[str, Any]:
         return {'configured': self.ready(), 'label': '115 网盘', 'health_key': 'p115_cookie'}
@@ -121,26 +171,34 @@ class P115Storage(ShareStorage):
         """当前风控冷却状态（结束时间, 原因），供 Worker 暂停转存/整理。"""
         return self._auth.cooldown()
 
-    def restore_cooldown(self, until: float, reason: str) -> None:
-        """恢复持久化的风控冷却窗口（主进程重启或跨进程同步）。"""
-        self._auth.restore_cooldown(until, reason)
-
     def sync_cooldown(self, saved: dict | None) -> None:
-        """从数据库同步跨进程风控冷却状态（供 Web 目录浏览与状态接口使用）。"""
-        if hasattr(self._auth, 'sync_cooldown'):
-            self._auth.sync_cooldown(saved)
+        """采用库里记下的风控冷却（另一个进程触发的，或重启前没结束的），见 core/cooldown.py。"""
+        self._auth.sync_cooldown(saved)
+
+    @staticmethod
+    def task_interval(cfg: dict[str, Any]) -> float:
+        """相邻两个任务开始转存/整理至少间隔的秒数（系统配置 p115.task_interval_sec，0 不限制）。"""
+        return max(0.0, float((cfg.get('p115') or {}).get('task_interval_sec') or 0))
 
     @staticmethod
     def is_auth_failure(error: str | None) -> bool:
+        """cookie 鉴权失效（见 auth115.is_auth_failure）：与 probe_auth 一样只认 cookie。"""
         return is_auth_failure(error)
 
     async def probe_auth(self) -> dict[str, Any]:
-        """探活 115 cookie 与 OAuth，并按需主动续期 OAuth；返回给 Worker 的状态与告警判断。"""
-        import asyncio
+        """探活 115 cookie 与 OAuth，并按需主动续期 OAuth；返回给 Worker 的状态与告警判断。
+
+        暂停与恢复只看 cookie，与 is_auth_failure 覆盖同一组凭证：读分享、转存、列目录都只能走 cookie，
+        OAuth 失效时写请求自动改走 cookie，不会让任务以鉴权失效失败，所以 OAuth 只回报状态、不暂停。
+        风控冷却期间不发探活请求：没探出结果的一方不回报心跳，也不恢复（resume 只认这一次探出的 ACTIVE），
+        否则会拿暂停前的旧状态解除暂停、发出虚假的恢复通知。
+        """
         auth = self._auth
         auth.reload_if_changed()
         try:
             await asyncio.to_thread(auth.refresh_oauth_if_due)
+        except StorageBusy:
+            log.info('115 风控冷却中，OAuth 冷却结束后再续期')
         except Exception as exc:  # noqa: BLE001
             log.warning('115 OAuth 主动续期失败：%s', exc)
         cookie_state, oauth_state = await asyncio.gather(
@@ -153,33 +211,30 @@ class P115Storage(ShareStorage):
         elif cookie_state == AuthState.EXPIRED:
             pause_reason = (f'115 cookie 已失效（{auth.cookie_error or "需要重新登录"}），转存与整理已暂停；'
                             '请在管理台「设置 → 115 网盘」重新扫码，恢复后自动继续')
-        return {
-            'pause_reason': pause_reason,
-            'resume': cookie_state == AuthState.ACTIVE,
-            'heartbeats': [
-                ('p115_oauth', {'status': oauth_state, 'error': auth.oauth_error, 'configured': auth.has_oauth}),
-                ('p115_cookie', {'status': cookie_state, 'error': auth.cookie_error, 'with_interval': True}),
-            ],
-        }
+        heartbeats = []
+        if oauth_state != AuthState.UNKNOWN or not auth.has_oauth:
+            heartbeats.append(('p115_oauth', {'status': oauth_state, 'error': auth.oauth_error,
+                                              'configured': auth.has_oauth, 'with_interval': True}))
+        if cookie_state != AuthState.UNKNOWN or not auth.has_cookie:
+            heartbeats.append(('p115_cookie', {'status': cookie_state, 'error': auth.cookie_error,
+                                               'with_interval': True}))
+        return {'pause_reason': pause_reason, 'resume': cookie_state == AuthState.ACTIVE, 'heartbeats': heartbeats}
 
     def dir_path(self, cid: str) -> str | None:
-        """目录在网盘中的完整路径（如 /测试/剧集），供管理台显示真实去向。"""
-        from p115client import P115FileSystem
-        return P115FileSystem(self._cookie_client()).get_path(int(cid))
+        """目录在网盘中的完整路径（如 /测试/剧集），供管理台显示真实去向。每次都向 115 读最新的路径：
+        文件系统对象按客户端缓存，用缓存会在目录改名、移动后一直显示旧路径。"""
+        return self._filesystem(self._require_client()).get_path(int(cid), refresh=True)
 
     def library(self) -> P115Drive:
         """整理用的网盘接口；没有 cookie 时抛 RuntimeError（读核验需要 cookie，写操作可走 OAuth）。"""
-        client = self._cookie_client()
-        if client is None:
-            raise RuntimeError('整理需要 115 cookie：读核验走 cookie，写操作可走 OAuth')
-        return P115Drive(client, self._auth)
+        client = self._require_client()
+        return P115Drive(client, self._auth, self._filesystem(client))
 
     def inspect_share(self, parsed, *, describe: bool) -> dict[str, Any]:
         """只读查询分享：是否过期、取消或违规；describe 时再列出分享，按文件名得到季、集与大小（见 describe_share）。"""
         if not parsed.share_code and parsed.ed2k:
             return describe_ed2k(parsed)
-        from p115client import P115ShareFileSystem
-        client = self._cookie_client()
+        client = self._require_client()
         problem, entries, complete = share_check(client, parsed.share_code, parsed.receive_code)
         if problem:
             return {'status': 'unavailable', 'note': f'分享无法访问：{problem}'}
@@ -187,16 +242,18 @@ class P115Storage(ShareStorage):
         extra = share_root_facts(entries, complete)
         if not describe:
             return {'status': 'available', **extra}
-        describer = sys.modules[__package__].describe_share
-        return {**describer(P115ShareFileSystem(client, parsed.share_code, parsed.receive_code), parsed), **extra}
+        return {**describe_share(P115Share(client, parsed.share_code, parsed.receive_code), parsed), **extra}
 
     def browse(self, cid: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
         """管理台选目录：列出 cid 下的子目录（分页）与面包屑。"""
         return browse_dirs(self._auth, cid, offset, limit)
 
-    def _require_client(self) -> None:
-        if self._cookie_client() is None:
-            raise RuntimeError('115 客户端不可用：分享枚举/转存需要配置 cookie（写操作可走 OAuth）')
+    def _require_client(self):
+        """cookie 客户端；没有 cookie 时抛 RuntimeError（Worker 据 NO_COOKIE 判为鉴权问题并暂停）。"""
+        client = self._auth.cookie_client()
+        if client is None:
+            raise RuntimeError(f'115 客户端不可用：读分享、转存与读回核验{NO_COOKIE}（写操作可走 OAuth）')
+        return client
 
     async def prepare(self, ctx: PipelineContext) -> dict[str, Any]:
         self._require_client()
@@ -218,78 +275,88 @@ class P115Storage(ShareStorage):
 
     def _discard_sync(self, stage: int) -> None:
         try:
-            if list_dir(self._cookie_client(), stage):
+            if list_dir(self._require_client(), stage):
                 return
-        except DirectoryMissing:
-            return  # 已经不在了
-        self._auth.delete([stage])
+            self._auth.delete([stage])
+        except FileNotFoundError:
+            return  # 已经不在了（列目录时 DirectoryMissing，删除时 WriteTargetMissing）
 
     async def reconcile_partial(self, ctx: PipelineContext) -> dict[str, Any]:
         """人工选了「按已到的文件继续」：只读核验，暂存目录里的文件都与清单对得上就按这些文件出回执，
         回执的 missing 是没到的文件名。不发任何写请求，没到的文件不会补转存。"""
         manifest = ctx.ns('storage')['manifest']
-        self._require_client()
-        return await run_blocking(self._reconcile_partial_sync, manifest)
+        return self._partial_receipt(manifest, await run_blocking(self._staged, manifest))
 
-    def _reconcile_partial_sync(self, manifest: dict) -> dict[str, Any]:
-        actual = [_file_record(x) for x in list_dir(self._cookie_client(), manifest['staging_cid'])]
-        if len(actual) == len(manifest['files']):
-            return {**self._receipt(manifest, _verified_files(manifest['files'], actual)), 'missing': []}
-        progress = _landing_progress(manifest['files'], actual)
-        if not progress:
-            raise TransferUncertain('暂存目录里的文件与转存清单对不上，不能按已到的文件继续，请核验')
-        return {**self._receipt(manifest, progress['landed']), 'missing': progress['missing']}
+    def _staged(self, manifest: dict) -> list[dict]:
+        """暂存目录里现在的文件（与清单同样的记录结构）。"""
+        return [file_record(x) for x in list_dir(self._require_client(), manifest['staging_cid'])]
 
     async def abandon(self, ctx: PipelineContext) -> None:
         """人工选了「放弃这次转存」：把独占暂存目录（连同已到的文件）移进 115 回收站，并读回确认已不在。
         删除可以重复执行：结果不明时再点一次即可。"""
         manifest = ctx.ns('storage')['manifest']
-        self._require_client()
         if not ctx.parsed.share_code:
             await run_blocking(self._cloud_cancel_sync, manifest)
         await run_blocking(self._abandon_sync, int(manifest['staging_cid']), int(manifest['to_cid']))
 
     def _cloud_cancel_sync(self, manifest: dict) -> None:
         """放弃电驴链接的转存：删掉还在云下载里的任务（已下到暂存目录的文件随目录一起删）。"""
-        client = self._cookie_client()
-        _cloud_drop(client, sorted(_cloud_tasks(client, {f['id'] for f in manifest['files']})))
+        client = self._require_client()
+        cloud_drop(client, sorted(cloud_tasks(client, {f['id'] for f in manifest['files']})))
 
     def _abandon_sync(self, stage: int, parent: int) -> None:
-        client = self._cookie_client()
+        client = self._require_client()
         if not any(x['id'] == stage for x in list_dir(client, parent)):
             return  # 上次已删除
-        self._auth.delete([stage])
+        try:
+            self._auth.delete([stage])
+        except WriteTargetMissing:
+            pass  # 列出之后被别处删掉了：下面读回确认
         if any(x['id'] == stage for x in list_dir(client, parent)):
             raise RuntimeError('删除暂存目录后读回仍在，请稍后再试')
 
     async def save(self, ctx: PipelineContext) -> dict[str, Any]:
-        self._require_client()
         return await run_blocking(self._receive_sync, ctx)
 
     async def reconcile(self, ctx: PipelineContext) -> dict[str, Any]:
-        self._require_client()
         return await run_blocking(self._verify_sync, ctx)
 
     def _verify_sync(self, ctx: PipelineContext) -> dict[str, Any]:
-        """只读核验。暂存目录为空且分享已不可用时，转存确定没有发生、以后也不会发生，按失败处理。"""
+        """只读核验。暂存目录为空且 115 明确说分享已不可用时，转存确定没有发生、以后也不会发生，按失败处理；
+        登录失效、风控等查不清分享状态的情况照常抛出（见 share_check），不按失败处理。"""
         manifest, p = ctx.ns('storage')['manifest'], ctx.parsed
         if not p.share_code:
             return self._cloud_verify_sync(manifest)
-        client = self._cookie_client()
-        if not list_dir(client, manifest['staging_cid']):
+        client = self._require_client()
+        if list_dir(client, manifest['staging_cid']):
+            _forget_refusal(manifest)  # 已有文件落地：之前的拒绝不再说明什么，只按清单核验
+            return self._reconcile_sync(manifest)
+        refused, busy = manifest.get('refused'), bool(manifest.get('refused_busy'))
+        try:
             problem = share_problem(client, p.share_code, p.receive_code)
-            if problem:
-                raise TransferRejected(problem, permanent=True)
+        except (StorageBusy, AuthExpired):
+            raise  # 冷却结束、重新登录后再核验（拒绝记录留着）
+        except Exception:
+            if not refused:
+                raise
+            problem = None  # 查不清分享状态，但 115 已明确拒绝过：按可以重发处理
+        if problem:
+            _forget_refusal(manifest)
+            raise TransferRejected(problem, permanent=True)
+        if refused:
+            # 115 明确拒绝了上次转存（发送时没来得及读回暂存目录），现在暂存目录仍为空：确定没有转存，回到发送前重发。
+            # 先清掉拒绝记录：回到发送前落库的清单里不能有它（见 _REFUSAL_KEYS）
+            _forget_refusal(manifest)
+            raise TransferRejected(refused, busy=busy)
         return self._reconcile_sync(manifest)
 
     def _list_share_sync(self, ctx: PipelineContext) -> list[dict]:
-        from p115client import P115ShareFileSystem
         p = ctx.parsed
-        client = self._cookie_client()
+        client = self._require_client()
         problem = share_problem(client, p.share_code, p.receive_code)
         if problem:
             raise ShareUnavailable(problem)
-        return self._collect_share_videos(P115ShareFileSystem(client, p.share_code, p.receive_code))
+        return self._collect_share_videos(P115Share(client, p.share_code, p.receive_code))
 
     def _stage_sync(self, ctx: PipelineContext, selection: dict) -> dict[str, Any]:
         files = selection['files']
@@ -297,41 +364,57 @@ class P115Storage(ShareStorage):
             raise NeedsManual('分享内视频文件重名，需人工选择后再转存')
         parent = int(ctx.save_dir_cid)
         name = f'.reelay-{ctx.task_id}'
-        matches = [x for x in list_dir(self._cookie_client(), parent) if x['name'] == name]
-        if matches:
-            if len(matches) != 1 or not matches[0]['is_dir']:
-                raise RuntimeError('暂存目录名称冲突，需人工处理')
-            stage = matches[0]
-        else:
-            stage = self._auth.mkdir(parent, name)
-        return {'to_cid': parent, 'staging_cid': int(stage['id']), **selection}
+        client = self._require_client()
+        matches = [x for x in list_dir(client, parent) if x['name'] == name]
+        if len(matches) > 1 or (matches and not matches[0]['is_dir']):
+            raise RuntimeError('暂存目录名称冲突，需人工处理')
+        stage = matches[0]['id'] if matches else make_dir(self._auth, client, parent, name)
+        return {'to_cid': parent, 'staging_cid': int(stage), **selection}
 
     def _receive_sync(self, ctx: PipelineContext) -> dict[str, Any]:
-        from p115client import P115ShareFileSystem
-        client = self._cookie_client()
+        """发出一次转存（或云下载）。契约（见 TransferRejected / TransferUncertain / StorageBusy）：
+        只有确定请求没有发出时才抛 StorageBusy；115 明确拒绝且读回暂存目录为空时抛 TransferRejected；
+        发出后读不回、结果说不清时抛 TransferUncertain 或原样抛出，由内核只读核验，绝不重发。"""
         manifest = ctx.ns('storage')['manifest']
         p = ctx.parsed
-        if not p.share_code:
-            return self._cloud_receive_sync(client, manifest)
-        # 独占目录非空时只能核验，绝不追加一份转存。
-        if list_dir(client, manifest['staging_cid']):
-            return self._reconcile_sync(manifest)
-        share_fs = P115ShareFileSystem(client, p.share_code, p.receive_code)
-        # SDK check_response 检查业务状态；异常结果交给 reconcile，不能自动重发。
-        try:
-            recv = share_fs.receive([x['id'] for x in manifest['files']],
-                                    to_pid=manifest['staging_cid'])
+        try:  # 发出转存之前：还没有发出任何写请求
+            client = self._require_client()
+            staged = list_dir(client, manifest['staging_cid'])
         except StorageBusy:
-            raise  # 风控冷却：请求没有发出
+            raise  # 冷却期间被挡下：什么都没发出，到点再来
         except Exception as exc:
-            reason = business_error(exc)
-            # 115 明确拒绝且暂存目录仍为空：确定没有转存。其余情况（超时、已有文件落地）交给 reconcile 只读核验。
-            if reason is None or list_dir(client, manifest['staging_cid']):
-                raise
-            problem = share_problem(client, p.share_code, p.receive_code)
-            raise TransferRejected(problem or reason, permanent=bool(problem)) from None
+            expired = _auth_refusal(exc)
+            if expired is not None:
+                raise expired from None
+            if isinstance(exc, DirectoryMissing):
+                # 暂存目录在网盘里被删了：清单指着一个不存在的目录，原地重试只会一直失败。转存还没发出，
+                # 让内核丢掉这份清单、下次从准备开始（重新建暂存目录，新清单先落库再发送），不在这里新建目录
+                raise TransferRejected(f'暂存目录已不在网盘里（{str(exc)[:80]}），下次重新准备转存',
+                                       restage=True) from exc
+            # 读不了暂存目录，转存还没发出：确定没有转存，按可重试的拒绝退避后再来（计入重试次数）。
+            # 不能当成结果不明转人工：那样会一直复查一个什么都不会出现的空目录
+            raise TransferRejected(f'发送前读不了暂存目录：{str(exc)[:120]}') from exc
+        if not p.share_code:
+            return self._cloud_receive_sync(client, manifest, staged)
+        # 独占目录非空时只能核验，绝不追加一份转存。
+        if staged:
+            return self._reconcile_sync(manifest)
+        # check_response 检查业务状态；异常结果交给 reconcile，不能自动重发。
         try:
-            receipt = _await_landing(lambda: self._reconcile_sync(manifest))
+            recv = P115Share(client, p.share_code, p.receive_code).receive(
+                [x['id'] for x in manifest['files']], manifest['staging_cid'])
+        except RiskRefused as risk:
+            # 请求到了 115、被风控拒绝，冷却已经开始：读不回暂存目录，确认不了什么都没转存。冷却结束后只读核验，
+            # 暂存目录仍为空时据这条拒绝记录重发（见 _verify_sync）
+            reason = f'115 以风控拒绝了转存（{risk.reason[:80]}）'
+            _remember_refusal(manifest, reason, busy=True)
+            raise TransferUncertain(f'{reason}，冷却结束后读回暂存目录再决定是否重发') from None
+        except StorageBusy:
+            raise  # 冷却期间被请求治理挡下：请求没有发出
+        except Exception as exc:
+            self._raise_refusal(client, ctx, manifest, exc)
+        try:
+            receipt = _await_landing(lambda: self._reconcile_sync(manifest), LANDING_WAIT)
         except StorageBusy as busy:
             # 转存请求已经发出，只是核验被风控冷却挡住了：结果不明，之后只读核验
             uncertain = TransferUncertain(f'转存请求已发出，核验时 {busy}')
@@ -344,17 +427,49 @@ class P115Storage(ShareStorage):
         receipt['received'] = recv
         return receipt
 
-    def _cloud_receive_sync(self, client, manifest: dict) -> dict[str, Any]:
+    def _raise_refusal(self, client, ctx: PipelineContext, manifest: dict, exc: Exception) -> NoReturn:
+        """转存请求抛出异常后据此决定怎么报（总是抛出）。登录失效：没登录的请求不会转存，抛 TransferRejected（Worker
+        暂停存储）。115 明确拒绝：读回暂存目录仍为空时抛 TransferRejected（分享不可用时 permanent），已有文件落地时
+        原样抛出；读回暂存目录失败（冷却、登录失效、超时、列不全等），或查分享状态被风控冷却、登录失效挡下时，记下拒绝
+        并抛 TransferUncertain，保持 receiving，之后由 _verify_sync 读回再决定是否重发（已有文件落地时它清掉拒绝记录）。
+        转存请求本身结果不明（超时、连接中断）时原样抛出，交给只读核验。"""
+        p = ctx.parsed
+        expired = _auth_refusal(exc)
+        if expired is not None:
+            raise expired from None
+        refused = rejection(exc)
+        if refused is None:
+            raise exc
+        reason = rejected(refused) or '115 拒绝了转存'
+        try:
+            landed = list_dir(client, manifest['staging_cid'])
+        except Exception as error:
+            # 115 已经明确拒绝，只是这次读不回暂存目录：记下拒绝，之后读回为空时据它重发，不会卡在待人工。
+            # 登录失效时内核紧接着只读核验，同样读不了暂存目录，按鉴权失效暂停存储，重新登录后再核验
+            _remember_refusal(manifest, reason)
+            raise TransferUncertain(f'115 拒绝了转存（{reason}），读回暂存目录时失败：'
+                                    f'{type(error).__name__}: {str(error)[:120]}') from None
+        if landed:
+            raise exc
+        try:
+            problem = share_problem(client, p.share_code, p.receive_code)
+        except (StorageBusy, AuthExpired) as error:
+            # 查不了分享状态，说不清是可以重试还是分享已不可用：不在这里猜，冷却结束或重新登录后读回再决定
+            _remember_refusal(manifest, reason)
+            raise TransferUncertain(f'115 拒绝了转存（{reason}），查询分享状态时 {error}') from None
+        except Exception as error:  # noqa: BLE001 - 查不清分享状态：按可以重试的拒绝处理，不当作结果不明
+            log.warning('转存被拒后查询分享状态失败，按可以重试处理：%s', error)
+            problem = None
+        raise TransferRejected(problem or reason, permanent=bool(problem)) from None
+
+    def _cloud_receive_sync(self, client, manifest: dict, staged: list[dict]) -> dict[str, Any]:
         """把电驴链接交给 115 云下载，下到独占暂存目录。115 已有这个文件时几秒内就到；
         没到时结果不明，交给 reconcile 只读核验（之后后台按云下载的进度复查）。"""
-        stage = manifest['staging_cid']
-        if list_dir(client, stage):
+        if staged:
             return self._cloud_verify_sync(manifest)  # 独占目录非空：已经发过，只核验
-        files = manifest['files']
-        resp = self._cloud_add(client, files, stage)
-        cloud_wait = getattr(sys.modules[__package__], 'CLOUD_WAIT', CLOUD_WAIT)
+        resp = self._cloud_add(client, manifest['files'], manifest['staging_cid'])
         try:
-            receipt = _await_landing(lambda: self._cloud_verify_sync(manifest, just_added=True), cloud_wait)
+            receipt = _await_landing(lambda: self._cloud_verify_sync(manifest, just_added=True), CLOUD_WAIT)
         except StorageBusy as busy:
             uncertain = TransferUncertain(f'云下载任务已添加，核验时 {busy}')
             uncertain.response = _response_text(resp)
@@ -367,27 +482,51 @@ class P115Storage(ShareStorage):
 
     def _cloud_add(self, client, files: list[dict], stage: int) -> dict:
         """批量添加云下载任务。同一个链接已有任务时（115 不会再下一份），已完成或失败的旧记录删掉再添加；
-        还在下载的不动，稍后重试。一个都没加上时抛 TransferRejected（没有发生下载，可以安全地重新发送）。"""
+        还在下载的不动，稍后重试。一个都没加上时抛 TransferRejected（没有发生下载，可以安全地重新发送）。
+
+        第一次添加已有链接被接受时，后面处理已有任务（查询、删除旧记录、重新添加）的任何失败都抛 TransferUncertain：
+        已经有文件在往暂存目录下载，不能当作什么都没发生而回到发送前（StorageBusy、TransferRejected）。
+        """
         def add(items):
             payload = {f'url[{i}]': f['url'] for i, f in enumerate(items)}
             return client.clouddownload_task_add_urls({**payload, 'wp_path_id': stage})
 
-        resp = add(files)
-        results = _cloud_results(resp, files)
+        try:
+            # 被风控拒绝（RiskRefused）时同样原样抛出：一个都没加上，115 对同一链接不会再下一份，到点重发是安全的
+            resp = add(files)
+            results = cloud_results(resp, files)
+        except Exception as exc:
+            expired = _auth_refusal(exc)
+            if expired is None:
+                raise
+            raise expired from None
+        accepted = [f['name'] for f in files if results[f['id']].get('state')]
         existing = [f for f in files if int(results[f['id']].get('errcode') or 0) == CLOUD_EXISTS]
         if existing:
-            tasks = _cloud_tasks(client, {f['id'] for f in existing})
-            busy = [f['name'] for f in existing
-                    if f['id'] in tasks and 0 <= int(tasks[f['id']].get('status') or 0) < CLOUD_DONE]
-            if busy:
-                raise TransferRejected(f'「{busy[0]}」已在 115 云下载里下载中，等它下完后自动重试')
-            _cloud_drop(client, [f['id'] for f in existing])
-            retried = _cloud_results(add(existing), existing)
+            try:
+                tasks = cloud_tasks(client, {f['id'] for f in existing})
+                busy = [f['name'] for f in existing
+                        if f['id'] in tasks and 0 <= int(tasks[f['id']].get('status') or 0) < CLOUD_DONE]
+                if busy:
+                    raise TransferRejected(f'「{busy[0]}」已在 115 云下载里下载中，等它下完后自动重试')
+                cloud_drop(client, [f['id'] for f in existing])
+                retried = cloud_results(add(existing), existing)
+            except Exception as exc:
+                if accepted:
+                    uncertain = TransferUncertain(
+                        f'已有 {len(accepted)} 个链接加进云下载，处理其余已有任务时失败（{type(exc).__name__}: {exc}）')
+                    uncertain.response = _response_text(resp)
+                    raise uncertain from exc
+                expired = _auth_refusal(exc)
+                if expired is None:
+                    raise
+                raise expired from None
             results.update(retried)
             resp = {'first': resp, 'retried': retried}
         failed = {f['name']: results[f['id']] for f in files if not results[f['id']].get('state')}
         if len(failed) == len(files):
-            reason = next(iter(failed.values())).get('error_msg') or '115 没有接受云下载任务'
+            first = next(iter(failed.values()))
+            reason = rejected({**first, 'state': False}) or '115 没有接受云下载任务'
             raise TransferRejected(f'115 云下载没有接受：{reason}')
         return resp
 
@@ -395,11 +534,11 @@ class P115Storage(ShareStorage):
         """只读核验电驴链接的转存：暂存目录里的文件与清单（文件名、大小）都对得上就通过；没到齐时看云下载任务——
         下载失败且一个都没到时抛 TransferRejected（permanent），任务不见了且一个都没到时可以重新发送，
         还在下载时抛 TransferUncertain 并写明进度。核验通过后删掉云下载里的任务记录（不删文件）。"""
-        client = self._cookie_client()
-        actual = [_file_record(x) for x in list_dir(client, manifest['staging_cid'])]
+        client = self._require_client()
+        actual = self._staged(manifest)
         expected = manifest['files']
         try:
-            landed = _verified_files(expected, actual)
+            landed = verified_files(expected, actual)
         except TransferUncertain as uncertain:
             # 只有空目录或严格匹配的部分文件才能按下载进度等待；名称、大小等不符时
             # 保留原始核验原因，不能误报成「还在下载」，更不能据任务消失判定可以重发。
@@ -409,7 +548,7 @@ class P115Storage(ShareStorage):
             missing = [f for f in expected if f['name'] not in names]
             if not missing:
                 raise
-            tasks = _cloud_tasks(client, {f['id'] for f in missing})
+            tasks = cloud_tasks(client, {f['id'] for f in missing})
             failed = [f['name'] for f in missing if f['id'] in tasks and int(tasks[f['id']].get('status') or 0) < 0]
             absent = [f['name'] for f in missing if f['id'] not in tasks]
             arrived = len(expected) - len(missing)
@@ -443,15 +582,13 @@ class P115Storage(ShareStorage):
             error.partial = getattr(uncertain, 'partial', None)
             raise error from None
         try:
-            _cloud_drop(client, [f['id'] for f in expected])
+            cloud_drop(client, [f['id'] for f in expected])
         except Exception as exc:  # noqa: BLE001 - 记录删不掉不影响已入库的文件
             log.warning('删除云下载任务记录失败：%s', exc)
         return self._receipt(manifest, landed, via='cloud_download')
 
     def _reconcile_sync(self, manifest: dict) -> dict[str, Any]:
-        actual = [_file_record(x) for x in list_dir(self._cookie_client(), manifest['staging_cid'])]
-        landed = _verified_files(manifest['files'], actual)
-        return self._receipt(manifest, landed)
+        return self._full_receipt(manifest, self._staged(manifest))
 
     @staticmethod
     def _collect_share_videos(share_fs, root: int = 0, max_depth: int = 3) -> list[dict]:
@@ -463,6 +600,6 @@ class P115Storage(ShareStorage):
                         raise NeedsManual('分享目录过深，不能完整核验视频清单')
                     walk(item['id'], depth + 1)
                 elif is_video(item.get('name', '')):
-                    out.append(_file_record(item))
+                    out.append(file_record(item))
         walk(root, 0)
         return out

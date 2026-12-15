@@ -133,7 +133,7 @@ class SourceMixin(ServiceBase):
                             **{key: parsed.get(key) for key in ("title", "media_type", "season", "episodes",
                                                                 "resolution", "reason")}})
         # 样例只是几条，草案的关键词过滤再拿这个来源批准过的消息核对：会挡掉你要过的资源时列出来
-        from ..parse_rules import prefilter_reason
+        from ..parse_rules import keyword_filter_reason
         checked, blocked = 0, []
         for row in self.store.recent_feedback(source=bot, kinds=("approve",), limit=200):
             past = self.store.get_task(row["task_id"])
@@ -141,7 +141,7 @@ class SourceMixin(ServiceBase):
                 continue
             checked += 1
             probe = PipelineContext(raw=past.raw, source_rule={"filters": result["draft"].get("filters", {})})
-            reason = prefilter_reason(probe, "share")  # 只核对关键词，不看有没有链接
+            reason = keyword_filter_reason(probe)
             if reason:
                 blocked.append({"preview": (ai.scrub(past.raw.text).splitlines() or [""])[0][:80], "reason": reason})
         return {**result, "results": results, "approved_checked": checked, "blocked_approved": blocked,
