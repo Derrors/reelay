@@ -307,7 +307,7 @@ class TestStoreMaintenance(PipelineCase):
             conn.execute("PRAGMA user_version=5")
             conn.execute("INSERT INTO plugin_state VALUES ('organizer', 'file:1', '{}', 0)")
         conn.close()
-        calls, real = [], migrations._organizer_task_state
+        calls, real = [], migrations.MIGRATIONS[-1]
 
         def slow_step(conn):
             calls.append(threading.get_ident())
@@ -334,6 +334,37 @@ class TestStoreMaintenance(PipelineCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual({s._conn.execute("PRAGMA user_version").fetchone()[0] for s in stores},
                          {migrations.SCHEMA_VERSION})
+
+    def test_upgrading_turns_the_single_subtitle_format_into_a_list(self):
+        """v7：任务快照、待投递快照与人工裁决样本里的发布版本信息，单值字幕形式都改成数组；其他内容不动。"""
+        old = {"subtitles": ["chs"], "subtitle_format": "embedded", "audio": [], "hdr": [], "source": None,
+               "codec": None, "packaging": None, "group": None}
+        unknown = {**old, "subtitle_format": None}
+        ctx = message()
+        ctx.parsed = ParsedResource(is_media=True, media_type="tv", title="剧", release=dict(old),
+                                    raw_fields={"llm_raw": {"release": unknown}})
+        ctx.meta.update(share={"release": dict(old)}, note={"subtitle_format": "不是版本信息"})
+        ctx.state = TaskState.DONE
+        self.store.save_task(ctx)  # 旧版本写下的快照
+        conn = self.store._conn
+        with conn:
+            conn.execute("INSERT INTO feedback (task_id, kind, parsed, label, created_at) VALUES (?,?,?,?,0)",
+                         (ctx.task_id, "approve", json.dumps({"release": old}), "{}"))
+            conn.execute("INSERT INTO tasks (task_id, state, snapshot, created_at, updated_at) VALUES (?,?,?,0,0)",
+                         ("t2", "done", '{"text": "subtitle_format"}'))
+            conn.execute("PRAGMA user_version=6")
+            migrations.migrate(conn)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], migrations.SCHEMA_VERSION)
+        task = json.loads(conn.execute("SELECT snapshot FROM tasks WHERE task_id=?", (ctx.task_id,)).fetchone()[0])
+        new = {**{k: v for k, v in old.items() if k != "subtitle_format"}, "subtitle_formats": ["embedded"]}
+        self.assertEqual(task["parsed"]["release"], new)
+        self.assertEqual(task["meta"]["share"]["release"], new)
+        self.assertEqual(task["parsed"]["raw_fields"]["llm_raw"]["release"]["subtitle_formats"], [])
+        self.assertEqual(task["meta"]["note"], {"subtitle_format": "不是版本信息"})
+        self.assertEqual(json.loads(conn.execute("SELECT parsed FROM feedback").fetchone()[0])["release"], new)
+        self.assertEqual(conn.execute("SELECT snapshot FROM tasks WHERE task_id='t2'").fetchone()[0],
+                         '{"text": "subtitle_format"}')
+        self.assertEqual(self.store.get_task(ctx.task_id).parsed.release, new)
 
     def test_upgrading_drops_the_organizers_per_file_state(self):
         self.store.state_set("organizer", "file:1", {"rank": 1})

@@ -131,8 +131,7 @@ def _facts(ctx: PipelineContext) -> list[str]:
     resolution = _resolution(ctx)
     video = [*([resolution] if resolution else []), *(label(x, x) for x in info.get("hdr") or [])]
     source = [label(x, x) for x in (info.get("source"), info.get("codec")) if x]
-    subtitles = [label(x, x) for x in info.get("subtitles") or []] + (
-        [label(info["subtitle_format"], info["subtitle_format"])] if info.get("subtitle_format") else [])
+    subtitles = [label(x, x) for x in (info.get("subtitles") or []) + (info.get("subtitle_formats") or [])]
     join = lambda items, sep=" · ": sep.join(esc(x) for x in items) or None  # noqa: E731
     strings = lambda key: [x for x in fields.get(key) or [] if isinstance(x, str)]  # noqa: E731
     unknown = "未标注" if p and p.is_media else None
