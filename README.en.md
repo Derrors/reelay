@@ -42,27 +42,32 @@ Documentation is available in **English and Simplified Chinese**. The web consol
 The console uses a Film Screening Desk layout with darkroom dark and warm light themes (automatically adapting to your GitHub theme below), keyboard navigation (`J / K` to move, `Enter` to approve), and live transfer & recent-library rails:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desk-dark.png">
-  <img src="docs/assets/desk-light.png" alt="Reelay Screening Desk console (pending queue, TMDB & rule advice, 35mm episode rail, and live transfer bar)">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desk-dark.webp">
+  <img src="docs/assets/desk-light.webp" alt="Reelay Screening Desk console (pending queue, AI recommendation & TMDB match, message excerpt, and recent-library rail)">
 </picture>
 
 <details>
-<summary>More screenshots: 35mm series subscriptions rail &amp; light/dark comparison</summary>
+<summary>More screenshots: detail &amp; edit drawer, series subscriptions, media library, and light/dark comparison</summary>
 
 <br>
 
-**Series subscriptions (35mm episode progress rail &amp; suggestions):**
+**Detail &amp; correction drawer (TMDB match, save directory, and editable season/episode fields):**
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/subscriptions-dark.png">
-  <img src="docs/assets/subscriptions-light.png" alt="Reelay Series Subscriptions page with 35mm episode tracks">
-</picture>
+![Reelay detail and correction drawer](docs/assets/detail-dark.webp)
+
+**Series subscriptions (35mm episode progress rail, missing-episode tracking &amp; blocked list):**
+
+![Reelay Series Subscriptions page](docs/assets/subscriptions-dark.webp)
+
+**Media library (poster wall overview with hover details):**
+
+![Reelay Media Library poster wall](docs/assets/library-dark.webp)
 
 **Darkroom dark vs. warm light theme:**
 
 | Dark theme | Light theme |
 | --- | --- |
-| ![Screening Desk dark](docs/assets/desk-dark.png) | ![Screening Desk light](docs/assets/desk-light.png) |
+| ![Screening Desk dark](docs/assets/desk-dark.webp) | ![Screening Desk light](docs/assets/desk-light.webp) |
 
 </details>
 

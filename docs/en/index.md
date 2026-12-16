@@ -46,17 +46,24 @@ features:
 
 <div class="home-showcase">
   <h2>Console preview: the Screening Desk</h2>
-  <p class="intro">Built with a darkroom dark theme and a warm light theme (toggle appearance in the top bar to compare). Review items with <code>J / K</code> navigation and <code>Enter</code> to approve, and track season progress on a continuous 35mm episode rail.</p>
+  <p class="intro">Built with a darkroom dark theme and a warm light theme (toggle appearance in the top bar to switch the Screening Desk theme). Review items with <code>J / K</code> navigation and <code>Enter</code> to approve, refine metadata in the detail drawer, track season progress on a continuous 35mm episode rail, and browse your library wall.</p>
   <div class="home-showcase-grid">
     <figure class="home-shot">
-      <img class="reelay-shot-dark" src="../assets/desk-dark.png" alt="Reelay Screening Desk (dark theme)" loading="lazy" />
-      <img class="reelay-shot-light" src="../assets/desk-light.png" alt="Reelay Screening Desk (light theme)" loading="lazy" />
-      <figcaption>Screening Desk: pending queue, TMDB &amp; rule recommendations, season episode rail, and live transfer strip (illustrative demo data; console UI is in Chinese)</figcaption>
+      <img class="reelay-shot-dark" src="../assets/desk-dark.webp" alt="Reelay Screening Desk (dark theme)" loading="lazy" />
+      <img class="reelay-shot-light" src="../assets/desk-light.webp" alt="Reelay Screening Desk (light theme)" loading="lazy" />
+      <figcaption>Screening Desk: pending queue, AI recommendation &amp; TMDB match, message excerpt, and recent-library rail (console UI is in Chinese)</figcaption>
     </figure>
     <figure class="home-shot">
-      <img class="reelay-shot-dark" src="../assets/subscriptions-dark.png" alt="Reelay Series Subscriptions (dark theme)" loading="lazy" />
-      <img class="reelay-shot-light" src="../assets/subscriptions-light.png" alt="Reelay Series Subscriptions (light theme)" loading="lazy" />
-      <figcaption>Series subscriptions: track stored, missing, and upcoming episodes per season, with automatic subscription suggestions</figcaption>
+      <img src="../assets/detail-dark.webp" alt="Reelay detail and correction drawer" loading="lazy" />
+      <figcaption>Detail &amp; correction drawer: inspect TMDB metadata and adjust title, season, episodes, resolution, or 115 save directory</figcaption>
+    </figure>
+    <figure class="home-shot">
+      <img src="../assets/subscriptions-dark.webp" alt="Reelay Series Subscriptions page" loading="lazy" />
+      <figcaption>Series subscriptions: track stored, missing, and upcoming episodes per season on a 35mm rail, alongside suggestions and blocked titles</figcaption>
+    </figure>
+    <figure class="home-shot">
+      <img src="../assets/library-dark.webp" alt="Reelay Media Library poster wall" loading="lazy" />
+      <figcaption>Media library: poster wall grouped by title, with category filters, view toggle, and hover metadata preview</figcaption>
     </figure>
   </div>
 </div>

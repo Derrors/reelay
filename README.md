@@ -37,30 +37,35 @@ Reelay 是一个**自托管的 Telegram → 115 资源整理工具**，适合在
 
 ## 界面预览
 
-管理台采用「胶片检片台」设计，支持默认深色暗房与暖白浅色双主题（下图随 GitHub 主题自动切换），`J / K` 快捷切条、`Enter` 直接转存，底部实时显示接力进度与最近入库胶片轨：
+管理台采用「胶片检片台」设计，支持默认深色暗房与暖白浅色双主题（下图随 GitHub 主题自动切换），`J / K` 快捷切条、`Enter` 直接转存，底部实时显示接力通道与最近入库胶片轨：
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desk-dark.png">
-  <img src="docs/assets/desk-light.png" alt="Reelay 胶片检片台首页（待审批队列、TMDB 与规则建议、35mm 单季收录轨、底部实时接力轨）">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/desk-dark.webp">
+  <img src="docs/assets/desk-light.webp" alt="Reelay 胶片检片台首页（待审批队列、AI 判定与 TMDB 匹配、原始消息节选、底部最近入库胶片轨）">
 </picture>
 
 <details>
-<summary>查看更多界面：35mm 追剧订阅进度轨与双主题预览</summary>
+<summary>查看更多界面：修正详情抽屉、追剧订阅进度轨、媒体库海报墙与双主题对比</summary>
 
 <br>
 
-**追剧订阅（35mm 连续进度轨与订阅建议）：**
+**识别修正与详情抽屉（查看 TMDB 匹配、调整落盘目录与季集字段）：**
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/subscriptions-dark.png">
-  <img src="docs/assets/subscriptions-light.png" alt="Reelay 追剧订阅页（按季追踪已入库、缺集与未播集数）">
-</picture>
+![Reelay 识别修正与详情抽屉](docs/assets/detail-dark.webp)
+
+**追剧订阅（35mm 连续进度轨、缺集追踪与不再接收列表）：**
+
+![Reelay 追剧订阅页](docs/assets/subscriptions-dark.webp)
+
+**媒体库（海报墙汇总与悬停详情预览）：**
+
+![Reelay 媒体库海报墙](docs/assets/library-dark.webp)
 
 **检片台深色暗房 / 暖白浅色对比：**
 
 | 深色暗房 | 暖白浅色 |
 | --- | --- |
-| ![检片台深色暗房](docs/assets/desk-dark.png) | ![检片台暖白浅色](docs/assets/desk-light.png) |
+| ![检片台深色暗房](docs/assets/desk-dark.webp) | ![检片台暖白浅色](docs/assets/desk-light.webp) |
 
 </details>
 
