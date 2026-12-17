@@ -15,7 +15,7 @@ import logging
 import re
 import time
 
-from ...core import ai, runtime
+from ...core import ai, link_text, runtime
 from ...core.contracts import MAX_AUTO_RETRIES, PipelineContext, TaskState
 from ...core.registry import register
 
@@ -171,7 +171,8 @@ class FailureExplainer(ai.UsesAI, _Base):
         text, source = rule_text(f, act, storage_name), "rule"
         if self._client is not None:
             try:
-                text = await asyncio.wait_for(self._phrase(f, act, ctx.task_id, storage_name), timeout=15)
+                text = await asyncio.wait_for(self._phrase(
+                    ai.scrub_data(f, codes=link_text.task_credentials(current)), act, ctx.task_id, storage_name), timeout=15)
                 source = "ai"
             except (ai.AIError, asyncio.TimeoutError):
                 pass  # 规则文案兜底

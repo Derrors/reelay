@@ -17,9 +17,10 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
-from ..core import ai, rules, runtime, subscriptions, works
+from ..core import ai, link_text, rules, runtime, subscriptions, works
 from ..core.contracts import ApprovalMode, Decision, PipelineContext
 from ..core.media import pairs_label, pairs_text, planned_pairs
+from ..core.parse_rules import keyword_filter_reason
 from ..core.registry import register
 from .parser import missing_link_text, storage_for
 
@@ -55,18 +56,9 @@ class DefaultDecision:
             return Decision.SKIP
 
         filters = rule.get("filters", {}) or {}
-        text = ctx.raw.text or ""
-        must = filters.get("must_have") or []
-        if must and not any(
-            keyword in content
-            for keyword in must
-            for content in [text, *ctx.raw.urls]
-        ):
-            ctx.log("过滤：未命中 must_have")
-            return Decision.SKIP
-        blocks = filters.get("block_keywords") or []
-        if any(b in text for b in blocks):
-            ctx.log("过滤：命中黑名单关键词")
+        filtered = keyword_filter_reason(ctx, has_115_share=bool(p.share_code))
+        if filtered:
+            ctx.log(f"过滤：{filtered}")
             return Decision.SKIP
         verdict = rules.check(filters, p)
         if verdict and verdict[0] == "skip":
@@ -177,7 +169,8 @@ def decision_history(ctx: PipelineContext, limit: int) -> list[dict]:
     if limit <= 0:
         return []
     try:
-        rows = runtime.services().recent_feedback(source=ctx.raw.source, kinds=("approve", "reject"), limit=limit)
+        services = runtime.services()
+        rows = services.recent_feedback(source=ctx.raw.source, kinds=("approve", "reject"), limit=limit)
     except RuntimeError:
         return []
     fields = ctx.parsed.raw_fields or {}
@@ -192,7 +185,9 @@ def decision_history(ctx: PipelineContext, limit: int) -> list[dict]:
             continue
         item = {"decision": row["kind"], **{key: parsed.get(key) for key in (
             "title", "media_type", "year", "season", "episodes", "resolution", "release") if parsed.get(key)}}
-        out.append(item)
+        task = services.task(row["task_id"])
+        codes = link_text.task_credentials(task) if task is not None else link_text.credentials(row["text"])
+        out.append(ai.scrub_data(item, codes=codes))
     return out
 
 
@@ -261,10 +256,12 @@ class LLMDecision(ai.UsesAI, SubscriptionDecision):
             return data
 
         history = decision_history(ctx, int(runtime.get("ai.history", 20)))
-        payload = {"preferences": preferences, "resource": _resource(ctx.parsed)}
+        codes = link_text.task_credentials(ctx)
+        payload = ai.scrub_data({"preferences": preferences, "resource": _resource(ctx.parsed)}, codes=codes)
         subscribed = ctx.meta.get("subscription")  # 规则判断时订阅放行了这一集（见 SubscriptionDecision.promote）
         if subscribed:
-            payload["subscribed"] = {"title": subscribed["title"], "season": subscribed["season"]}
+            payload["subscribed"] = ai.scrub_data({"title": subscribed["title"], "season": subscribed["season"]},
+                                                 codes=codes)
         if history:
             payload["history"] = history
         try:

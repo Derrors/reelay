@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from ...core import tmdb
+from ...core import link_text, tmdb
 from ...core.contracts import PipelineContext
 from ...core.registry import register
 
@@ -69,6 +69,13 @@ class TmdbEnrich:
             ns["note"] = "未配 TMDB key，沿用识别出的标题"
             return True
 
+        # 历史识别结果或人工输入也可能误把分享凭证填进标题，不能用原值发起外部查询。
+        title = link_text.mask_credentials(link_text.metadata_text(p.title), link_text.task_credentials(ctx),
+                                           mask="").strip()
+        if not title:
+            ns["matched"] = False
+            return True
+
         from ...core import runtime
         language = runtime.get("tmdb.language", "zh-CN")
         timeout = runtime.get("tmdb.timeout", 10)
@@ -77,7 +84,7 @@ class TmdbEnrich:
         try:
             for kind in search_kinds(p.media_type, bool(p.episodes or p.season)):
                 found, found_candidates = await asyncio.to_thread(
-                    tmdb.best_match, kind, p.title, p.year, language=language, timeout=timeout)
+                    tmdb.best_match, kind, title, p.year, language=language, timeout=timeout)
                 if found and (hit is None or found["_score"] > hit["_score"]):
                     hit, candidates = found, found_candidates
                 elif not candidates:
@@ -95,7 +102,7 @@ class TmdbEnrich:
         ns["candidates"] = candidates
         if not hit:
             ns["matched"] = False
-            ctx.log(f"TMDB 无可信匹配「{p.title}」，保留原标题")
+            ctx.log(f"TMDB 无可信匹配「{title}」，保留原标题")
             return True
 
         # 回填规范元数据

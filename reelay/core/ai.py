@@ -17,10 +17,11 @@ import json
 import logging
 import re
 import time
+from collections.abc import Collection
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import proxy, runtime, secret_store
+from . import link_text, proxy, runtime, secret_store
 from .config import DEFAULT_LLM_MODEL as DEFAULT_MODEL
 
 # 瞬时错误（超时、限流、5xx）的退避重试次数与首次间隔（秒）
@@ -239,14 +240,10 @@ async def complete_json(client, *, model: str, purpose: str, messages: list[dict
 # --------------------------------------------------------------------------- #
 # 交给 AI 与写入样本前的脱敏
 # --------------------------------------------------------------------------- #
-_URL_RE = re.compile(r"https?://\S+|115(?:cdn)?\.(?:com|cn)/s/\S+")
-_CODE_RE = re.compile(r"((?:访问码|password|pwd|提取码)[:：]?\s*)[0-9a-zA-Z]{4}", re.I)
-
-
 def _link_host(url: str) -> str | None:
     """只对 http/https 或无协议的常规域名提取 host；拒绝 ed2k/magnet 等非 HTTP URI，防止载荷与哈希泄露给模型。"""
     raw = (url or "").strip()
-    if not raw:
+    if not raw or any(char.isspace() for char in raw):
         return None
     try:
         if "://" in raw:
@@ -262,15 +259,23 @@ def _link_host(url: str) -> str | None:
         return None
 
 
-def scrub(text: str | None, *, keep_host: bool = False) -> str:
-    """去掉链接与访问码：样本与提示词只需要正文语义，不需要分享凭证。
-
-    keep_host=True 时链接只留下域名（``<链接:115.com>``）：识别推广、频道链接时模型要区分链接类型，但看不到分享码。
-    """
+def scrub(text: str | None, *, keep_host: bool = False, codes: Collection[str] = ()) -> str:
+    """去掉链接与访问码；给结构化字段脱敏时可传入原消息里已知的凭证。"""
     def replace(match: re.Match) -> str:
         host = _link_host(match.group(0)) if keep_host else None
         return f"<链接:{host}>" if host else "<链接>"
-    return _CODE_RE.sub(r"\1****", _URL_RE.sub(replace, text or "")).strip()
+    return link_text.mask_credentials(link_text.redact(text, replace), codes).strip()
+
+
+def scrub_data(value: Any, *, codes: Collection[str] = ()) -> Any:
+    """对将要发送的结构化数据脱敏，保留字段名和非文本值。"""
+    if isinstance(value, str):
+        return scrub(value, codes=codes)
+    if isinstance(value, list):
+        return [scrub_data(item, codes=codes) for item in value]
+    if isinstance(value, dict):
+        return {key: scrub_data(item, codes=codes) for key, item in value.items()}
+    return value
 
 
 def link_hosts(urls: list[str]) -> list[str]:

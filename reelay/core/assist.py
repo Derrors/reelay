@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import ai
+from . import ai, link_text
 from .contracts import PipelineContext
 from .media import episode_of, is_extra
 
@@ -88,10 +88,11 @@ async def propose_selection(client, model: str, ctx: PipelineContext, listing: l
         size = item.get("size")
         files.append({"name": name, "size_mb": round(size / 2 ** 20) if type(size) is int else None,
                       "season": season, "episode": episode, "extra": is_extra(name)})
+    codes = link_text.task_credentials(ctx)
     payload = {
-        "problem": problem,
-        "message": ai.scrub(ctx.raw.text)[:1500],
-        "resource": {"title": p.title, "media_type": p.media_type, "season": p.season,
+        "problem": ai.scrub(problem, codes=codes),
+        "message": ai.scrub(ctx.raw.text, codes=codes)[:1500],
+        "resource": {"title": ai.scrub_data(p.title, codes=codes), "media_type": p.media_type, "season": p.season,
                      "episodes": p.episodes, "resolution": p.resolution},
         "files": files,
     }

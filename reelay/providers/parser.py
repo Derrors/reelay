@@ -21,7 +21,7 @@ import json
 import time
 from collections import OrderedDict
 
-from ..core import ai, parse_rules, release, runtime
+from ..core import ai, link_text, parse_rules, release, runtime
 from ..core.parse_rules import AD_KEYWORDS, keyword_filter_reason, parse_115_url, parse_ed2k, regex_fields
 from ..core.ai import response_format
 from ..core.contracts import ParsedResource, PipelineContext
@@ -103,7 +103,7 @@ def _regex_parse(ctx: PipelineContext) -> ParsedResource:
         episodes=fields["episodes"],
         resolution=fields["resolution"],
         size=fields["size"],
-        release=release.from_text(text) if is_media else {},
+        release=release.from_text(link_text.metadata_text(text)) if is_media else {},
         share_code=share_code,
         receive_code=recv,
         ed2k=ed2k,
@@ -165,8 +165,8 @@ _HINT_FIELDS = ("title", "year", "season", "episodes", "media_type", "resolution
 
 def rule_hint(ctx: PipelineContext) -> dict:
     """规则识别的结果（去掉空字段），作为 AI 识别的参考。"""
-    resource = _regex_parse(ctx)
-    return {key: value for key in _HINT_FIELDS if (value := getattr(resource, key)) not in (None, "", [])}
+    fields = regex_fields(ctx.raw.text or "", (ctx.source_rule or {}).get("parse_rules"))
+    return {key: fields[key] for key in _HINT_FIELDS if fields[key] not in (None, "", [])}
 
 
 def correction_examples(ctx: PipelineContext) -> list[dict]:
@@ -186,7 +186,11 @@ def correction_examples(ctx: PipelineContext) -> list[dict]:
         except ValueError:
             continue
         if row["text"]:
-            examples.append({"id": row["id"], "text": row["text"], "expected": expected})
+            # 旧样例已去掉正文的链接，但标签可能保留了从原文捕获的裸代码。
+            task = services.task(row["task_id"])
+            codes = link_text.task_credentials(task) if task is not None else link_text.credentials(row["text"])
+            examples.append({"id": row["id"], "text": ai.scrub(row["text"], codes=codes),
+                             "expected": ai.scrub_data(expected, codes=codes)})
     return examples
 
 
@@ -207,12 +211,18 @@ class LLMParser(ai.UsesAI):
         system = _SYSTEM_PROMPT + (_EXAMPLES_PROMPT if examples else "") + (_HINT_PROMPT if hint else "")
         out = [{"role": "system", "content": system}]
         for item in examples:
-            out += [{"role": "user", "content": json.dumps({"text": item["text"], "urls": []}, ensure_ascii=False)},
-                    {"role": "assistant", "content": json.dumps(item["expected"], ensure_ascii=False)}]
-        # 分享码与访问码只由确定性代码提取，模型不需要也不该看到：正文去掉链接与访问码，超链接只留域名
+            codes = link_text.credentials(item["text"])
+            out += [{"role": "user", "content": json.dumps(
+                        {"text": ai.scrub(item["text"], codes=codes), "urls": []}, ensure_ascii=False)},
+                    {"role": "assistant", "content": json.dumps(ai.scrub_data(item["expected"], codes=codes),
+                                                               ensure_ascii=False)}]
+        # 脱敏必须覆盖正文、确定性提示与历史样例，而不是只改原始正文。
+        codes = link_text.task_credentials(ctx)
         out.append({"role": "user", "content": json.dumps(
-            {"text": ai.scrub(ctx.raw.text, keep_host=True), "urls": ai.link_hosts(ctx.raw.urls),
-             **({"rule_hint": hint} if hint else {})}, ensure_ascii=False)})
+            {"text": ai.scrub(ctx.raw.text, keep_host=True, codes=codes),
+             "urls": ai.scrub_data(ai.link_hosts(ctx.raw.urls), codes=codes),
+             **({"rule_hint": ai.scrub_data(hint, codes=codes)} if hint else {})},
+            ensure_ascii=False)})
         return out
 
     async def _complete(self, ctx: PipelineContext, examples: list[dict], hint: dict) -> dict:
@@ -232,7 +242,8 @@ class LLMParser(ai.UsesAI):
         request = ctx.meta.pop("parse_request", {})
         bypass_cache = bool(request.get("bypass_cache"))
         has_link = share_code or ed2k or any(links.values())
-        reason = keyword_filter_reason(ctx) if has_link else missing_link_text(storage_for(ctx))
+        reason = (keyword_filter_reason(ctx, has_115_share=bool(share_code)) if has_link
+                  else missing_link_text(storage_for(ctx)))
         if reason:
             ctx.ns("parse")["prefilter"] = reason
             resource = _regex_parse(ctx)
@@ -276,7 +287,8 @@ class LLMParser(ai.UsesAI):
             resolution=data.get("resolution"),
             size=data.get("size"),
             # LLM 为主，正文里明确的标记（HDR、WEB-DL、内封简繁等）补上 LLM 留空的项
-            release=release.fill(data.get("release"), release.from_text(ctx.raw.text)) if data["is_media"] else {},
+            release=(release.fill(data.get("release"), release.from_text(link_text.metadata_text(ctx.raw.text)))
+                     if data["is_media"] else {}),
             share_code=share_code,          # 以确定性结果为准
             receive_code=recv,
             ed2k=ed2k,

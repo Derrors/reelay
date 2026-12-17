@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 
-from .. import ai, inbox, messages, release, subscriptions, tmdb
+from .. import ai, inbox, link_text, messages, release, subscriptions, tmdb
 from ..config import find_source, source_bots
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..media import multi_season
@@ -135,7 +135,8 @@ class ReviewMixin(ServiceBase):
             facts, act, _ = self._advice_facts(ctx, context)
             fp = inbox.fingerprint(facts, act)
             if (context["cache"].get(task_id) or {}).get("fingerprint") != fp:
-                entries.append({"id": task_id, "facts": facts, "action": act, "fingerprint": fp})
+                safe_facts = ai.scrub_data(facts, codes=link_text.task_credentials(ctx))
+                entries.append({"id": task_id, "facts": safe_facts, "action": act, "fingerprint": fp})
         if not entries:
             return {}
         # 分批并发：一次写 30 条理由要输出约 2000 token，实测要 80 秒以上；某一批失败只影响这一批。

@@ -42,7 +42,7 @@ system:
       #   title: '^名称：(.+?)\s*\(\d{4}\)'
       #   episodes: 'E(\d+)'
       filters:
-        must_have: ["115.com", "115.cn"]
+        must_have: ["115.com", "115.cn", "115cdn.com", "115cdn.cn"]
         block_keywords: ["广告", "招商", "投稿", "频道"]
         # 结构化规则（可用管理台「用一句话生成规则」起草）：识别与 TMDB 补全后按字段判断
         # allow: [{origin_country: "CN,HK,TW"}]     # 命中任一条才收
