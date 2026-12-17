@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .. import ai, runtime
+from .. import ai, link_text, runtime
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..pipeline import Pipeline
 from ..store import Store
@@ -64,8 +64,11 @@ class ServiceBase:
         return self.pipeline.services
 
     def _record(self, ctx: PipelineContext, kind: str, label: dict, advice: str | None = None) -> None:
-        self.store.add_feedback(task_id=ctx.task_id, source=ctx.raw.source, kind=kind, text=ai.scrub(ctx.raw.text),
-                                parsed=parsed_sample(ctx.parsed), label=label, advice=advice)
+        codes = link_text.task_credentials(ctx)
+        self.store.add_feedback(task_id=ctx.task_id, source=ctx.raw.source, kind=kind,
+                                text=ai.scrub(ctx.raw.text, codes=codes),
+                                parsed=ai.scrub_data(parsed_sample(ctx.parsed), codes=codes),
+                                label=ai.scrub_data(label, codes=codes), advice=advice)
 
     # ------------------------------------------------------------------ #
     # AI 客户端（与解析器共用；测试替换解析器的 _client 即可覆盖）

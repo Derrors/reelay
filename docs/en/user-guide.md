@@ -84,7 +84,7 @@ For example, you can enable Bot notifications globally but disable them for one 
 | Minimum resolution (「最低清晰度」) | Rejects lower resolutions; unknown resolution may require review | An unspecified resolution does not mean the minimum is met |
 | Collection preferences (「收藏偏好」) | Applies additional filtering when the approval mode is “AI preference decisions” (「AI 按偏好判断」) | This is neither a destination-directory rule nor a substitute for strict subscription filtering |
 
-To receive both 115 shares and ed2k messages, add `115.com`, `115.cn`, `115cdn.com`, and `ed2k://` as separate entries under “Message must contain.” Still test representative messages from each source.
+To receive both 115 shares and ed2k messages, add `115.com`, `115.cn`, `115cdn.com`, `115cdn.cn`, and `ed2k://` as separate entries under “Message must contain.” If the processing log says a 115 share was recognized but did not pass this filter, check whether the share's domain is missing, then test with a representative message.
 
 ### Adjust identification rules
 

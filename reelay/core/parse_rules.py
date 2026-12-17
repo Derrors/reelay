@@ -26,7 +26,8 @@ import re
 import urllib.parse
 from typing import Any
 
-from .media import CN_NUMBER, resolution_name, season_of
+from . import link_text
+from .media import CN_NUMBER, RESOLUTION_TOKEN, resolution_name, season_of
 
 FIELDS = ("title", "year", "season", "episodes", "resolution", "size")
 LABELS = {"title": "片名", "year": "年份", "season": "季", "episodes": "集", "resolution": "分辨率", "size": "大小"}
@@ -57,8 +58,9 @@ def _compile(pattern: str) -> re.Pattern:
     return re.compile(pattern, re.M)
 
 
-def _first(match: re.Match) -> str:
-    return (match.group(1) if match.re.groups else match.group(0)) or ""
+def _overlaps(match: re.Match, group: str | int, spans: list[tuple[int, int]]) -> bool:
+    start, end = match.span(group)
+    return any(start < right and left < end for left, right in spans)
 
 
 def _number(value: str) -> int | None:
@@ -66,10 +68,12 @@ def _number(value: str) -> int | None:
     return int(digits) if digits and len(digits) <= 6 else None
 
 
-def _episodes(pattern: re.Pattern, text: str) -> list[int]:
+def _episodes(pattern: re.Pattern, text: str, spans: list[tuple[int, int]]) -> list[int]:
     found: set[int] = set()
     named = pattern.groupindex
     for match in pattern.finditer(text):
+        if any(_overlaps(match, index, spans) for index in range(1, pattern.groups + 1)):
+            continue
         end = _number(match.group("end") or "") if "end" in named else None
         if end:
             if "start" in named:  # 有 start 组却没取到（区间写法只出现了一个数字）时只算这一集
@@ -89,8 +93,12 @@ def _episodes(pattern: re.Pattern, text: str) -> list[int]:
 def extract(rules: dict | None, text: str) -> dict[str, Any]:
     """按来源规则从正文提取字段；只返回匹配到的字段（值已转成 ParsedResource 的类型）。"""
     out: dict[str, Any] = {}
+    if not rules:
+        return out
+    spans = link_text.sensitive_spans(text)
+    codes = link_text.credentials(text) if spans else ()
     for field in FIELDS:
-        pattern = (rules or {}).get(field)
+        pattern = rules.get(field)
         if not pattern:
             continue
         try:
@@ -98,51 +106,40 @@ def extract(rules: dict | None, text: str) -> dict[str, Any]:
         except re.error:
             continue  # 配置校验会拦下，这里只防手改文件
         if field == "episodes":
-            episodes = _episodes(compiled, text)
+            episodes = _episodes(compiled, text, spans)
             if episodes:
                 out[field] = episodes
             continue
-        match = compiled.search(text)
-        if not match:
-            continue
-        value = " ".join(_first(match).split()).strip(" -·•|:：（(")
-        if field in ("year", "season"):
-            number = _number(value)
-            if number is not None and (field == "season" or 1900 <= number <= 2100):
-                out[field] = number
-        elif value:
-            out[field] = value[:200]
+        group = 1 if compiled.groups else 0
+        for match in compiled.finditer(text):
+            if _overlaps(match, group, spans):
+                continue
+            value = " ".join((match[group] or "").split()).strip(" -·•|:：（(")
+            if link_text.mask_credentials(value, codes) != value:
+                continue
+            if field in ("year", "season"):
+                number = _number(value)
+                if number is not None and (field == "season" or 1900 <= number <= 2100):
+                    out[field] = number
+            elif value:
+                out[field] = value[:200]
+            break
     return out
 
 
 # --------------------------------------------------------------------------- #
 # 115 链接解析（确定性代码：AI 抽候选，这里较真）
 # --------------------------------------------------------------------------- #
-_SHARE_RE = re.compile(r"115(?:cdn)?\.(?:com|cn)/s/([0-9a-zA-Z]+)")
-_SHARE_URL_RE = re.compile(r"https?://[^\s]*?115(?:cdn)?\.(?:com|cn)/s/[0-9a-zA-Z]+[^\s]*")
-_PWD_RE = re.compile(r"(?:访问码|提取码|密码|password|pwd)\s*[:：=]?\s*([0-9a-zA-Z]{4})(?![0-9a-zA-Z])", re.I)
-
-
 def parse_115_url(text: str, urls: list[str]) -> tuple[str | None, str | None, str | None]:
-    """从正文与超链接里提取 (share_url, share_code, receive_code)。
-
-    兼容资源频道常用的短链域名 ``115cdn.com/s/...``；对外存储/转存仍以
-    115 官方域名为规范，只保留 path 中的 share code。share_url 是消息里的那条链接本身，
-    链接只出现在正文里时也只取链接，不带上整段正文。
-    """
-    for u in [*urls, text]:
-        m = _SHARE_RE.search(u or "")
-        if m:
-            found = _SHARE_URL_RE.search(u or "")
-            share_url = found.group(0) if found else f"https://115.com/s/{m.group(1)}"
-            pm = _PWD_RE.search(text or "")
-            if pm:
-                pwd = pm.group(1)
-            else:
-                qm = re.search(r"[?&]password=([0-9a-zA-Z]{4})", u or "")
-                pwd = qm.group(1) if qm else None
-            return share_url, m.group(1), pwd
-    return None, None, None
+    """从超链接与正文取第一条 115 分享；只从同分享的 URL 或独立文本取访问码。"""
+    matches = (item for content in (*urls, text) for item in link_text.shares(content))
+    first = next(matches, None)
+    if first is None:
+        return None, None, None
+    url, share, password = first
+    if not password:
+        password = next((code for _, other, code in matches if other == share and code), None)
+    return url, share, password or link_text.access_code(text)
 
 
 # 电驴链接：ed2k://|file|文件名|字节数|MD4 哈希|（后面可带 h=、来源等，忽略）
@@ -174,6 +171,10 @@ _SP = r"[ \t]*"
 _RANGE = rf"{_SP}[-~～到至]{_SP}"
 _YEAR_RE = re.compile(r"[(（]((?:19|20)\d{2})[)）]|年份" + _SP + r"[:：]" + _SP + r"((?:19|20)\d{2})")
 _BARE_YEAR_RE = re.compile(r"(?<![\d.])((?:19|20)\d{2})(?![\d.]|[pPiIkK])")
+# 点分文件名中的年份，后面需是季集、清晰度或常见版本标记，避免把普通小数当作年份。
+_FILE_YEAR_RE = re.compile(
+    rf"[._]((?:19|20)\d{{2}})(?=[._-](?:{RESOLUTION_TOKEN}|s\d{{1,2}}(?:ep?\d{{1,4}})?|ep?\d{{1,4}}"
+    rf"|web[._-]?(?:dl|rip)|blu[._-]?ray|remux|hdtv|dvdrip|hevc|[hx]26[45])(?:$|[^a-z0-9]))", re.I)
 # 「更新至第 8 集」「全 36 集」「共 12 集」「12 集全」：从第 1 集到这一集
 _UPTO_RE = re.compile(rf"(?:更新至|更至|更新到|更到){_SP}第?{_SP}(\d{{1,4}})|(?:全|共){_SP}(\d{{1,4}}){_SP}[集话話]"
                       rf"|(\d{{1,4}}){_SP}[集话話]全")
@@ -192,7 +193,7 @@ _LABEL_RE = re.compile(rf"^(?:(?:资源|影视|影片|电影|剧集|电视剧|�
 _TITLE_END_RE = re.compile(
     rf"(?i)[(（](?:19|20)\d{{2}}[)）]|(?<![\d.])(?:19|20)\d{{2}}(?![\d.]|[pik])|第{_SP}{CN_NUMBER}{_SP}[季集话話]"
     rf"|(?<![a-z0-9])S\d{{1,2}}(?![0-9])|(?<![a-z0-9])EP?\d{{1,4}}(?![0-9a-z])|更新至|更至|更新到|[全共]{_SP}\d+{_SP}集"
-    rf"|(?<![a-z0-9])(?:2160p|1080p|720p|4k|uhd)(?![a-z0-9])|[|｜]")
+    rf"|(?<![a-z0-9])(?:{RESOLUTION_TOKEN})(?![a-z0-9])|[|｜]")
 AD_KEYWORDS = ("招商", "广告", "投稿", "点击进群", "更多资源关注", "推广")
 
 
@@ -208,8 +209,9 @@ def _title(line: str) -> str | None:
     quoted = re.match(r"^(?:【([^】]+)】|《([^》]+)》)", line)
     if quoted:
         return (quoted.group(1) or quoted.group(2)).strip() or None
-    cut = _TITLE_END_RE.search(line)
-    title = (line[:cut.start()] if cut else line).strip()
+    cut = min((match.start() for match in (_TITLE_END_RE.search(line), _FILE_YEAR_RE.search(line)) if match),
+              default=len(line))
+    title = line[:cut].strip()
     if " " not in title and re.search(r"[._]", title):
         title = re.sub(r"[._]+", " ", title)  # 文件名式的写法：繁花.S01E05.2160p
     # 「奥本海默 Oppenheimer」这样中英并列时取中文名
@@ -240,26 +242,27 @@ def regex_fields(text: str, rules: dict | None = None) -> dict:
 
     来源自己的识别规则（rules，见 core/parse_rules.py）优先，没写或没匹配到的字段沿用通用规则。
     """
-    line = _title_line(text)
-    year = _YEAR_RE.search(text or "") or _BARE_YEAR_RE.search(line)
-    size = _SIZE_RE.search(text or "")
+    metadata = link_text.metadata_text(text)
+    line = _title_line(metadata)
+    year = _YEAR_RE.search(metadata) or _FILE_YEAR_RE.search(line) or _BARE_YEAR_RE.search(line)
+    size = _SIZE_RE.search(metadata)
     fields = {
         "title": _title(line),
         "year": int(next(group for group in year.groups() if group)) if year else None,
-        "season": season_of(text),
-        "episodes": _generic_episodes(text),
-        "resolution": resolution_name(text),
+        "season": season_of(metadata),
+        "episodes": _generic_episodes(metadata),
+        "resolution": resolution_name(metadata),
         "size": f"{size.group(1)} {(size.group(2) or size.group(3)).upper()}B" if size else None,
     }
     custom = extract(rules, text)
     fields.update(custom)
     # 看不出是剧集时不猜电影：留空，由 TMDB（剧集与电影都搜）和读取分享补上
-    fields["media_type"] = "tv" if fields["season"] or fields["episodes"] or _SERIES_RE.search(text) else None
+    fields["media_type"] = "tv" if fields["season"] or fields["episodes"] or _SERIES_RE.search(metadata) else None
     fields["from_rules"] = list(custom)
     return fields
 
 
-def keyword_filter_reason(ctx) -> str | None:
+def keyword_filter_reason(ctx, *, has_115_share: bool = False) -> str | None:
     """来源规则的关键词过滤（must_have / block_keywords），与 DefaultDecision 的硬过滤一致；命中时返回原因。
 
     「消息里有没有可转存的链接」由解析器按存储 Provider 判断，不在这里。
@@ -268,6 +271,8 @@ def keyword_filter_reason(ctx) -> str | None:
     text = ctx.raw.text or ""
     must = filters.get("must_have") or []
     if must and not any(keyword in content for keyword in must for content in [text, *ctx.raw.urls]):
+        if has_115_share:
+            return "未命中 must_have（已识别 115 分享，但未满足来源的「消息必须包含」）"
         return "未命中 must_have"
     if any(keyword in text for keyword in filters.get("block_keywords") or []):
         return "命中黑名单关键词"
