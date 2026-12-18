@@ -712,5 +712,48 @@ class TestHealth(ServiceCase):
             self.assertEqual(ControlBot(self.service).health(), {"status": "disconnected"})  # 配好了但还没连上
 
 
+class TestPosterDeliveryFallback(unittest.IsolatedAsyncioTestCase):
+    """海报发送失败的分类：限流/传输错误上抛交 Outbox，媒体类错误才回退纯文字（B3-3）。"""
+
+    def _bot(self, file_exc):
+        bot = ControlBot.__new__(ControlBot)
+        sent = {"files": 0, "messages": 0}
+
+        class Client:
+            async def send_file(self, *a, **k):
+                sent["files"] += 1
+                if file_exc is not None:
+                    raise file_exc
+                return types.SimpleNamespace(id=1)
+
+            async def send_message(self, *a, **k):
+                sent["messages"] += 1
+                return types.SimpleNamespace(id=2)
+
+        bot._client = Client()
+        bot._buttons = lambda buttons: None
+        return bot, sent
+
+    async def test_floodwait_is_raised_not_fallback_text(self):
+        flood = type("FloodWaitError", (Exception,), {"seconds": 30})()
+        bot, sent = self._bot(flood)
+        with self.assertRaises(Exception) as caught:
+            await bot._deliver(1, "短文本", None, None, "https://img/p.jpg")
+        self.assertIs(caught.exception, flood)
+        self.assertEqual(sent["messages"], 0)  # 没有立刻补发文字
+
+    async def test_transport_timeout_is_raised(self):
+        bot, sent = self._bot(asyncio.TimeoutError())
+        with self.assertRaises(asyncio.TimeoutError):
+            await bot._deliver(1, "短文本", None, None, "p.jpg")
+        self.assertEqual(sent["messages"], 0)
+
+    async def test_media_error_falls_back_to_text(self):
+        bot, sent = self._bot(ValueError("photo format unsupported"))
+        result = await bot._deliver(1, "短文本", None, None, "p.jpg")
+        self.assertEqual(result.id, 2)
+        self.assertEqual((sent["files"], sent["messages"]), (1, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -108,5 +108,14 @@ class TestLogSetup(unittest.TestCase):
         self.assertNotIn("GET /api/health 200", content)
 
 
+class TestQuietThirdPartyLoggers(unittest.TestCase):
+    def test_http_sdk_loggers_are_quieted_to_warning(self):
+        for name in ("urllib3", "urllib3_future", "p115client"):
+            self.assertIn(name, logsetup.QUIET_LOGGERS)
+        logsetup.setup(to_file=False)
+        for name in ("urllib3", "urllib3_future", "p115client"):
+            self.assertEqual(logging.getLogger(name).level, logging.WARNING)
+
+
 if __name__ == "__main__":
     unittest.main()

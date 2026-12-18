@@ -19,6 +19,7 @@ from .auth115.errors import (
 )
 from .auth115.writes import MkdirUnresolved
 from ...core.contracts import StorageBrowseError, StorageBusy
+from ...core.io import wait_cancel
 from .selection import SHARE_GONE, drive_entry
 
 # 列目录（webapi /files）：单页上限、单次请求超时、超时最多试几次。
@@ -60,7 +61,11 @@ def _is_timeout(exc: BaseException) -> bool:
 
 
 def _fetch(method, payload: Any) -> dict:
-    """发一次只读列举请求并检查业务状态；超时最多试 DIR_ATTEMPTS 次，其余错误（包括 StorageBusy）直接抛出。"""
+    """发一次只读列举请求并检查业务状态；超时最多试 DIR_ATTEMPTS 次，其余错误（包括 StorageBusy）直接抛出。
+
+    两次尝试之间短暂退避（可被停机取消），避免网络持续故障时连续猛打；urllib3 库内重试已在托管客户端关闭，
+    这里是唯一的重试层。
+    """
     from p115client import check_response
     attempt = 1
     while True:
@@ -68,6 +73,8 @@ def _fetch(method, payload: Any) -> dict:
             return check_response(method(payload, timeout=DIR_TIMEOUT))
         except Exception as exc:
             if attempt >= DIR_ATTEMPTS or not _is_timeout(exc):
+                raise
+            if wait_cancel(float(attempt)):  # 停机取消：不再重试，立即把取消交回上层
                 raise
             attempt += 1
 

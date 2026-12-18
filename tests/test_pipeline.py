@@ -335,6 +335,18 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         store.heartbeat("worker", status="running", stalled="abc123")
         self.assertFalse(check_worker(store.db_path))
 
+    async def test_worker_health_flags_monitor_loop_stall(self):
+        """监控循环卡死（monitor_stalled 布尔）同样让容器健康检查失败；常态 False 不影响健康。"""
+        store = self.store("health-monitor.db")
+        store.heartbeat("worker", status="running", stalled=None, monitor_stalled=False)
+        store.heartbeat("source", status="connected")
+        self.assertTrue(check_worker(store.db_path))
+        store.heartbeat("worker", status="running", stalled=None, monitor_stalled=True)
+        self.assertFalse(check_worker(store.db_path))
+        # 心跳过期仍优先判不健康（不因为 monitor_stalled 字段而误判）
+        with patch("reelay.core.health.time.time", return_value=time.time() + 60):
+            self.assertFalse(check_worker(store.db_path))
+
     def test_health_command_checks_the_process_running_in_the_container(self):
         from reelay.core import health
         for cmdline, role in ((b"/sbin/docker-init\0--\0python\0-m\0reelay.web\0", "web"),
@@ -665,6 +677,30 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
         ctx.parsed = await parser.parse(ctx)
         self.assertEqual(parser._client.calls[0]["response_format"], {"type": "json_object"})
         self.assertEqual(await DefaultDecision().decide(ctx), Decision.ASK)
+
+
+class TestMissingLinkGuard(PipelineCase):
+    """人工修正把链接清空后进入转存：不得构造 ...:None 占位，确定性失败且不自动重试（B2-4）。"""
+
+    async def test_prepare_without_any_link_fails_manually_without_claim(self):
+        ctx = PipelineContext(RawMessage("@bot", "m1", "片名 2026"), task_id="nolink-1")
+        ctx.parsed = ParsedResource(is_media=True, media_type="movie", title="片名", year=2026)
+        ctx.save_dir_alias = "默认"
+        ctx.state = TaskState.QUEUED
+        self.store.save_task(ctx)
+        pipeline = self.pipeline()
+        storage = types.SimpleNamespace(name="p115")  # 无 validate_dir_id / 网络方法
+
+        result = await pipeline._prepare_transfer(ctx, storage, "p115")
+
+        self.assertFalse(result)
+        fresh = self.store.get_task("nolink-1")
+        self.assertEqual(fresh.state, TaskState.FAILED)
+        self.assertTrue(fresh.ns("task").get("no_auto_retry"))
+        # 没有任何资源占位键退化为 "...:None"
+        claims = self.store._conn.execute("SELECT resource_key FROM resource_claims").fetchall()
+        self.assertEqual(claims, [])
+        self.assertNotIn("None", self.store.get_task_record("nolink-1")["error"] or "")
 
 
 class TestConfidence(PipelineCase):

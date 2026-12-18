@@ -29,6 +29,19 @@ def wait_cancel(seconds: float) -> bool:
     return False
 
 
+def read_capped(chunks, max_bytes: int) -> bytes:
+    """边读边累计响应体，超过 max_bytes 立即停止并抛 ValueError，避免超大/异常响应全量入内存。
+
+    chunks 是可迭代的 bytes 块（urllib 的 read 迭代器或 httpx 的 iter_bytes）。
+    """
+    body = bytearray()
+    for chunk in chunks:
+        body.extend(chunk)
+        if len(body) > max_bytes:
+            raise ValueError(f"响应内容超过 {max_bytes} 字节上限，已停止读取")
+    return bytes(body)
+
+
 async def run_blocking(function, *args):
     cancel = threading.Event()
     token = _CANCEL.set(cancel)

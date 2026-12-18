@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Callable
 
 from ..contracts import PipelineContext, TaskState
 from .base import DEDUP_MESSAGE, Database, _dump_ctx, _load_ctx, _locked
@@ -157,6 +157,50 @@ class TaskRepository(Database):
                 (time.time(), task_id),
             ).fetchone()
         return int(row["retries"]) if row else 0
+
+    def schedule_retry(
+        self,
+        task_id: str,
+        retry_from: TaskState,
+        *,
+        max_retries: int,
+        delay_for: Callable[[int], float],
+        error: str | None = None,
+    ) -> tuple[int, bool] | None:
+        """把一个 FAILED 任务原子地计入自动重试并改回 retry_from、设置退避；或在超限时把计数钉到 max+1。
+
+        整个“判断状态→自增计数→迁移状态/退避”在一个 BEGIN IMMEDIATE 事务里完成，避免 Worker 的
+        bump_retry 与 set_state 两个事务之间被 Web/MCP 进程的人工重试（清零计数并改 QUEUED）插入，
+        导致人工清零后又被盲增一次。任务在事务时已不是 FAILED（被人工处理/重试）则返回 None，不改任何计数。
+
+        返回 ``(retries, scheduled)``：scheduled=True 表示已按退避重新排队；False 表示超过上限、
+        保持 FAILED 且 retries=max_retries+1（failure_explainer 据此判定耗尽）。
+        """
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            row = self._conn.execute(
+                "SELECT state, retries, snapshot FROM tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if not row or row["state"] != TaskState.FAILED.value:
+                return None
+            count = int(row["retries"]) + 1
+            if count <= max_retries:
+                snapshot = json.loads(row["snapshot"])
+                snapshot["state"] = retry_from.value
+                self._conn.execute(
+                    "UPDATE tasks SET state=?, snapshot=?, error=?, retries=?, updated_at=?, "
+                    "not_before=?, version=version+1 WHERE task_id=?",
+                    (retry_from.value, json.dumps(snapshot, ensure_ascii=False), error, count, now,
+                     now + delay_for(count), task_id),
+                )
+                return count, True
+            # 超限：保持 FAILED，把计数钉到 max+1（满足 retries > MAX_AUTO_RETRIES 的耗尽判定）。
+            self._conn.execute(
+                "UPDATE tasks SET retries=?, error=?, updated_at=?, version=version+1 WHERE task_id=?",
+                (max_retries + 1, error, now, task_id),
+            )
+            return max_retries + 1, False
 
     @_locked
     def get_task(self, task_id: str) -> PipelineContext | None:

@@ -86,10 +86,17 @@ class _TransferMixin(_DeliveryMixin):
             self.store.save_task(ctx)
             return False
         self._resolve_directory(ctx, storage=storage, provider_name=provider_name)
+        # 没有任何可转存链接时不能构造 "...:None" 资源键去占位（正常决策层已拦截无链接消息；
+        # 这里兜底人工修正把链接清空的边界）：确定性失败、不自动重试，交回人工修正。
+        code = ctx.parsed.link_code() if ctx.parsed else None
+        if not code:
+            await self._fail(ctx, "缺少可转存的分享或电驴链接，请修正识别结果",
+                             retry_from=TaskState.QUEUED, auto_retry=False)
+            return False
         ctx.state = TaskState.SAVING
         ns["phase"] = "preparing"
         # 资源键：分享码、电驴哈希摘要或第三方存储 Provider 链接键（见 ParsedResource.link_code）
-        key = f"{storage.name}:{ctx.save_dir_cid}:{ctx.parsed.link_code()}"
+        key = f"{storage.name}:{ctx.save_dir_cid}:{code}"
         # 先按消息提示的集数占位，尽早串行化同一集的不同分享；清单确定后再按实际集数占位。
         if not self.store.claim_resource(ctx, key, content_keys=self._content_keys(storage.name, ctx)):
             ctx.state = TaskState.QUEUED
@@ -449,7 +456,7 @@ class _TransferMixin(_DeliveryMixin):
         """丢掉这次转存的清单与检查点：任务回到准备之前。清单改写过的季与集还原成消息原本的写法，
         否则重新准备时会把上一份清单的结果当成消息的提示（如跨多季的合集被当成「消息只写了集数」）。"""
         ns = ctx.ns("storage")
-        for key in ("manifest", "phase", "identity", "content_keys"):
+        for key in ("manifest", "phase", "identity", "content_keys", "cloud_busy"):
             ns.pop(key, None)
         hints = ns.pop("message_hints", None)
         if hints is not None:

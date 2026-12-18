@@ -10,8 +10,12 @@ from .config import load_config
 # 运行日志按大小轮转：单个文件最多 10 MB，保留 5 个旧文件（reelay.log.1 … .5）
 LOG_MAX_BYTES = 10 * 1024 * 1024
 LOG_BACKUPS = 5
-# 第三方库的 INFO 日志（Telegram 每次拉取更新、每个 HTTP 请求）量大且没有排查价值，只记警告以上
-QUIET_LOGGERS = ("telethon", "httpx", "httpx2", "httpcore", "openai")
+# 第三方库的 INFO 日志（Telegram 每次拉取更新、每个 HTTP 请求）量大且没有排查价值，只记警告以上。
+# urllib3/urllib3_future 在 DEBUG 下可能打印请求头片段；p115client 同理，统一静默到 WARNING 做纵深防御。
+QUIET_LOGGERS = (
+    "telethon", "httpx", "httpx2", "httpcore", "openai",
+    "urllib3", "urllib3_future", "p115client",
+)
 
 
 def setup(*, to_file: bool, rotate: bool = True) -> None:
