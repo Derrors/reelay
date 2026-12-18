@@ -22,6 +22,25 @@ import { cn, errorMessage } from '@/lib/utils';
 
 type Sort = 'recent' | 'title' | 'size';
 type View = 'grid' | 'list';
+const VIEW_STORAGE_KEY = 'reelay-library-view';
+
+/** 禁用站点存储/无痕模式下 localStorage 访问会抛错；读取失败或值非法时回退网格视图。 */
+function readStoredView(): View {
+  try {
+    const value = localStorage.getItem(VIEW_STORAGE_KEY);
+    return value === 'list' || value === 'grid' ? value : 'grid';
+  } catch {
+    return 'grid';
+  }
+}
+
+function storeView(view: View) {
+  try {
+    localStorage.setItem(VIEW_STORAGE_KEY, view);
+  } catch {
+    // 存不了只影响本次打开的视图偏好
+  }
+}
 
 const TYPES = [
   { value: '', label: '全部' },
@@ -142,7 +161,7 @@ export default function LibraryPage() {
   const submitted = useDebounced(query);
   const [type, setType] = useState('');
   const [sort, setSort] = useState<Sort>('recent');
-  const [view, setView] = useState<View>(() => (localStorage.getItem('reelay-library-view') as View) || 'grid');
+  const [view, setView] = useState<View>(readStoredView);
   const [open, setOpen] = useState<ITitleGroup | null>(null);
 
   // 按片名排序要用浏览器的中文拼音排序，必须读全部；其余排序由后端排好、分页读取
@@ -201,7 +220,7 @@ export default function LibraryPage() {
     return list;
   }, [loaded, sort]);
 
-  const switchView = (next: View) => { setView(next); localStorage.setItem('reelay-library-view', next); };
+  const switchView = (next: View) => { setView(next); storeView(next); };
 
   return (
     <Page
@@ -245,6 +264,8 @@ export default function LibraryPage() {
           {groups.map((g) => (
             <PosterCard key={groupKey(g)} title={g.title} subtitle={summary(g)} posterPath={g.poster_path} mediaType={g.media_type}
               rating={g.rating} overview={g.overview} onOpen={() => setOpen(g)}
+              // 海报墙可能上千部：屏外卡片跳过布局/绘制，contain-intrinsic-size 给预估高度避免滚动条跳动
+              className="[content-visibility:auto] [contain-intrinsic-size:auto_320px]"
               details={[g.resolution, g.media_type !== 'movie' && g.episodes.length
                 ? (g.episode_pairs ? seasonsLabel(g.episode_pairs) : `${episodeCount(g)} 集`) : null, gbText(g.bytes)]
                 .filter(Boolean).join(' · ')} />

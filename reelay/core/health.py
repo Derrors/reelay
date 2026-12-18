@@ -41,7 +41,9 @@ def check_worker(db_path: str | Path, *, max_age: float = MAX_AGE) -> bool:
         payload = json.loads(worker[0])
     except ValueError:
         return False
-    return payload.get("status") == "running" and not payload.get("stalled")
+    return (payload.get("status") == "running"
+            and not payload.get("stalled")
+            and not payload.get("monitor_stalled"))
 
 
 DEFAULT_WEB_PORT = 28080

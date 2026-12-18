@@ -321,6 +321,116 @@ class TestStoreThreading(unittest.TestCase):
         self.assertEqual(sorted(h for h in helpers if not h.rsplit('.', 1)[1].startswith('_')), [])
 
 
+class TestAlertWriteFastPath(unittest.TestCase):
+    """常态每秒轮询的 clear/raise 在无需变更时不得申请写锁（BEGIN IMMEDIATE）。"""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.begins: list[str] = []
+        self.store._conn.set_trace_callback(lambda sql: self.begins.append(sql)
+                                            if "BEGIN IMMEDIATE" in sql else None)
+
+    def tearDown(self):
+        self.store._conn.set_trace_callback(None)
+        self.store.close()
+
+    def _begin_count(self):
+        n = len(self.begins)
+        self.begins.clear()
+        return n
+
+    def test_clear_unknown_alert_does_not_begin_write(self):
+        self.assertFalse(self.store.clear_alert("src", "恢复", []))
+        self.assertEqual(self._begin_count(), 0)
+
+    def test_raise_then_identical_raise_and_clear_again_skip_write_lock(self):
+        self.assertTrue(self.store.raise_alert("src", "断连", ["chat:1"]))
+        self.assertGreaterEqual(self._begin_count(), 1)
+        # 首次告警同文案重复：快路径返回，不开写事务
+        self.assertFalse(self.store.raise_alert("src", "断连", ["chat:1"]))
+        self.assertEqual(self._begin_count(), 0)
+        # 文案变化仍要写（更新文本），会开写事务
+        self.assertFalse(self.store.raise_alert("src", "断连加剧", ["chat:1"]))
+        self.assertGreaterEqual(self._begin_count(), 1)
+        # 真正清除：返回 True 并投递恢复通知
+        self.assertTrue(self.store.clear_alert("src", "已恢复", ["chat:1"]))
+        self.assertGreaterEqual(self._begin_count(), 1)
+        # 已恢复后每秒再 clear：快路径，不开写事务
+        self.assertFalse(self.store.clear_alert("src", "已恢复", ["chat:1"]))
+        self.assertEqual(self._begin_count(), 0)
+
+    def test_alert_change_still_stages_notice_and_persists(self):
+        self.assertTrue(self.store.raise_alert("k", "a", ["chat:1"]))
+        self.store._conn.set_trace_callback(None)
+        row = self.store._conn.execute("SELECT active, text FROM alerts WHERE key='k'").fetchone()
+        self.assertEqual((row["active"], row["text"]), (1, "a"))
+        notices = self.store._conn.execute(
+            "SELECT COUNT(*) c FROM outbox WHERE task_id='system:k' AND event='alert'").fetchone()["c"]
+        self.assertEqual(notices, 1)
+        self.assertTrue(self.store.clear_alert("k", "ok", ["chat:1"]))
+        recovered = self.store._conn.execute(
+            "SELECT COUNT(*) c FROM outbox WHERE task_id='system:k' AND event='recovered'").fetchone()["c"]
+        self.assertEqual(recovered, 1)
+
+
+class TestScheduleRetryAtomic(unittest.TestCase):
+    """schedule_retry 在单事务内完成计数+状态迁移，避免与人工重试竞态。"""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+
+    def tearDown(self):
+        self.store.close()
+
+    def _failed_task(self, retries: int = 0) -> str:
+        ctx = PipelineContext(RawMessage("src", "m1", "text"))
+        ctx.state = TaskState.FAILED
+        ctx.ns("task")["retry_from"] = TaskState.QUEUED.value
+        self.store.save_task(ctx, error="boom")
+        if retries:
+            with self.store._lock, self.store._conn:
+                self.store._conn.execute("UPDATE tasks SET retries=?", (retries,))
+        return ctx.task_id
+
+    def test_first_three_retries_schedule_with_backoff(self):
+        for expected_count in (1, 2, 3):
+            task_id = self._failed_task(retries=expected_count - 1)
+            before = time.time()
+            result = self.store.schedule_retry(
+                task_id, TaskState.QUEUED, max_retries=3,
+                delay_for=lambda c: 30.0 * c, error="boom")
+            self.assertEqual(result, (expected_count, True))
+            row = self.store._conn.execute(
+                "SELECT state, retries, not_before FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            self.assertEqual(row["state"], TaskState.QUEUED.value)
+            self.assertEqual(row["retries"], expected_count)
+            self.assertGreaterEqual(row["not_before"], before + 30.0 * expected_count - 1)
+            self.assertEqual(self.store.get_task(task_id).state, TaskState.QUEUED)  # 快照同步
+
+    def test_fourth_attempt_is_exhausted_and_pinned_to_max_plus_one(self):
+        task_id = self._failed_task(retries=3)
+        result = self.store.schedule_retry(
+            task_id, TaskState.QUEUED, max_retries=3, delay_for=lambda c: 30.0 * c, error="boom")
+        self.assertEqual(result, (4, False))
+        row = self.store._conn.execute(
+            "SELECT state, retries FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        self.assertEqual(row["state"], TaskState.FAILED.value)  # 不重新排队
+        self.assertEqual(row["retries"], 4)  # failure_explainer 据此判定 retries > MAX(3)
+
+    def test_manual_retry_that_moved_state_away_is_not_counted(self):
+        task_id = self._failed_task(retries=0)
+        # 模拟 Web/MCP 人工重试已把任务清零并改回 QUEUED（与 Worker 的失败收尾并发）
+        self.store.set_state(task_id, TaskState.QUEUED)
+        with self.store._lock, self.store._conn:
+            self.store._conn.execute("UPDATE tasks SET retries=0 WHERE task_id=?", (task_id,))
+        result = self.store.schedule_retry(
+            task_id, TaskState.QUEUED, max_retries=3, delay_for=lambda c: 1.0, error="boom")
+        self.assertIsNone(result)  # 不再盲增
+        row = self.store._conn.execute(
+            "SELECT state, retries FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+        self.assertEqual((row["state"], row["retries"]), (TaskState.QUEUED.value, 0))
+
+
 class TestStoreHousekeeping(unittest.TestCase):
     def test_old_llm_calls_are_pruned(self):
         store = Store(":memory:")
@@ -615,6 +725,26 @@ class TestRetention(unittest.TestCase):
         left = {row["id"]: row["snapshot"] for row in self.store._conn.execute("SELECT id, snapshot FROM outbox")}
         self.assertEqual((left[rows["done"]], left[rows["skipped"]]), ("", ""))
         self.assertEqual(json.loads(left[rows["failed"]])["key"], "failed")  # 还要重试，快照留着
+
+    def test_floodwait_retry_does_not_consume_attempts(self):
+        self.store.stage_notice("fw", "限流", ["chat:1"])
+        row = self.store.claim_deliveries()[0]
+        self.store.finish_delivery(row["id"], error="FloodWait", retry_after=30)
+        rec = self.store._conn.execute("SELECT attempts, status, next_attempt FROM outbox WHERE id=?",
+                                        (row["id"],)).fetchone()
+        self.assertEqual(rec["attempts"], 0)  # 服务端要求的等待不消耗重试预算
+        self.assertEqual(rec["status"], "pending")
+        self.assertGreater(rec["next_attempt"], time.time() + 20)
+
+    def test_floodwait_over_24h_is_given_up(self):
+        self.store.stage_notice("fw-old", "限流很久", ["chat:1"])
+        row = self.store.claim_deliveries()[0]
+        # 把创建时间回拨到 25 小时前
+        self.store._conn.execute("UPDATE outbox SET created_at=? WHERE id=?", (time.time() - 25 * 3600, row["id"]))
+        self.store._conn.commit()
+        self.store.finish_delivery(row["id"], error="FloodWait", retry_after=30)
+        rec = self.store._conn.execute("SELECT status FROM outbox WHERE id=?", (row["id"],)).fetchone()
+        self.assertEqual(rec["status"], "failed")  # 次数不增但超 24h 总窗，兜底放弃
 
     def test_pruned_deliveries_are_not_staged_again_when_the_task_is_saved_later(self):
         """已投递的记录被清理后，再保存同一任务（重试、改识别、重新整理）不能把旧通知重新放进 Outbox。"""

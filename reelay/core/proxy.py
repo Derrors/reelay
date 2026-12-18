@@ -14,6 +14,7 @@ HTTP(S)_PROXY，Telegram 直连。
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 import urllib.parse
@@ -131,6 +132,9 @@ async def probe(url: str, services: list[str], *, tmdb_url: str, llm_url: str,
     try:
         _, writer = await asyncio.wait_for(asyncio.open_connection(parts.hostname, parts.port), PROBE_TIMEOUT)
         writer.close()
+        # 等连接真正关闭，避免只 close 不 wait_closed 在事件循环里遗留未完成的关闭任务。
+        with contextlib.suppress(OSError):
+            await writer.wait_closed()
     except (OSError, asyncio.TimeoutError) as exc:
         error = f"连不上代理 {parts.hostname}:{parts.port}（{_describe(exc, url)}）"
         return [result(service, error, started) for service in services]

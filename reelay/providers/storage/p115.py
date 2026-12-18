@@ -61,6 +61,10 @@ log = logging.getLogger('reelay.storage')
 # 核验不通过时退避重查，最多等这么久，仍不通过交给只读核验与人工。
 LANDING_WAIT = 180.0
 CLOUD_WAIT = 60.0  # 电驴链接加进云下载后等多久看文件到没到（115 已有这个文件时几秒内就到）
+# 同一 ed2k 已在 115 云下载（可能是别处/手动加的）时的退避：指数递增、封顶 30 分钟；累计超过 24h 交人工。
+CLOUD_BUSY_BASE_SEC = 120
+CLOUD_BUSY_MAX_SEC = 1800
+CLOUD_BUSY_WINDOW_SEC = 86400
 
 
 def _response_text(response: Any, limit: int = 300) -> str:
@@ -395,7 +399,7 @@ class P115Storage(ShareStorage):
             # 不能当成结果不明转人工：那样会一直复查一个什么都不会出现的空目录
             raise TransferRejected(f'发送前读不了暂存目录：{str(exc)[:120]}') from exc
         if not p.share_code:
-            return self._cloud_receive_sync(client, manifest, staged)
+            return self._cloud_receive_sync(client, manifest, staged, ctx.ns('storage'))
         # 独占目录非空时只能核验，绝不追加一份转存。
         if staged:
             return self._reconcile_sync(manifest)
@@ -462,12 +466,12 @@ class P115Storage(ShareStorage):
             problem = None
         raise TransferRejected(problem or reason, permanent=bool(problem)) from None
 
-    def _cloud_receive_sync(self, client, manifest: dict, staged: list[dict]) -> dict[str, Any]:
+    def _cloud_receive_sync(self, client, manifest: dict, staged: list[dict], ns: dict) -> dict[str, Any]:
         """把电驴链接交给 115 云下载，下到独占暂存目录。115 已有这个文件时几秒内就到；
         没到时结果不明，交给 reconcile 只读核验（之后后台按云下载的进度复查）。"""
         if staged:
             return self._cloud_verify_sync(manifest)  # 独占目录非空：已经发过，只核验
-        resp = self._cloud_add(client, manifest['files'], manifest['staging_cid'])
+        resp = self._cloud_add(client, manifest['files'], manifest['staging_cid'], ns)
         try:
             receipt = _await_landing(lambda: self._cloud_verify_sync(manifest, just_added=True), CLOUD_WAIT)
         except StorageBusy as busy:
@@ -480,9 +484,10 @@ class P115Storage(ShareStorage):
         receipt['received'] = resp
         return receipt
 
-    def _cloud_add(self, client, files: list[dict], stage: int) -> dict:
+    def _cloud_add(self, client, files: list[dict], stage: int, ns: dict) -> dict:
         """批量添加云下载任务。同一个链接已有任务时（115 不会再下一份），已完成或失败的旧记录删掉再添加；
-        还在下载的不动，稍后重试。一个都没加上时抛 TransferRejected（没有发生下载，可以安全地重新发送）。
+        还在下载的不动，按指数退避稍后重试（不消耗任务重试次数），累计超过 24h 转人工。
+        一个都没加上时抛 TransferRejected（没有发生下载，可以安全地重新发送）。
 
         第一次添加已有链接被接受时，后面处理已有任务（查询、删除旧记录、重新添加）的任何失败都抛 TransferUncertain：
         已经有文件在往暂存目录下载，不能当作什么都没发生而回到发送前（StorageBusy、TransferRejected）。
@@ -508,7 +513,12 @@ class P115Storage(ShareStorage):
                 busy = [f['name'] for f in existing
                         if f['id'] in tasks and 0 <= int(tasks[f['id']].get('status') or 0) < CLOUD_DONE]
                 if busy:
-                    raise TransferRejected(f'「{busy[0]}」已在 115 云下载里下载中，等它下完后自动重试')
+                    if accepted:
+                        # 另有链接本次已成功加入、下载已经发生：保留原语义转 TransferUncertain 走只读核验
+                        raise TransferRejected(f'「{busy[0]}」已在 115 云下载里下载中，等它下完后自动重试')
+                    self._raise_cloud_busy(ns, busy[0])  # 必定抛出 StorageBusy 或超窗的 permanent TransferRejected
+                # 旧任务已完成/失败：脱离“别处下载中”状态，删掉记录再添加，并清掉退避计数
+                ns.pop('cloud_busy', None)
                 cloud_drop(client, [f['id'] for f in existing])
                 retried = cloud_results(add(existing), existing)
             except Exception as exc:
@@ -528,7 +538,27 @@ class P115Storage(ShareStorage):
             first = next(iter(failed.values()))
             reason = rejected({**first, 'state': False}) or '115 没有接受云下载任务'
             raise TransferRejected(f'115 云下载没有接受：{reason}')
+        ns.pop('cloud_busy', None)  # 本次已成功加入，退避状态不再需要
         return resp
+
+    @staticmethod
+    def _raise_cloud_busy(ns: dict, name: str) -> NoReturn:
+        """同一链接在别处下载中：记录首次时间与连续次数，按 2/4/8…分钟（封顶 30 分钟）退避；超过 24h 转人工。
+
+        抛 StorageBusy 时请求确定没有被本任务发出，Worker 延迟到点重领且不消耗重试次数；
+        超窗抛 permanent TransferRejected，内核不再自动重试，留给用户在 115 确认后手动处理。
+        """
+        now = time.time()
+        record = ns.get('cloud_busy') or {}
+        since = float(record.get('since') or now)
+        count = int(record.get('count') or 0) + 1
+        if now - since > CLOUD_BUSY_WINDOW_SEC:
+            ns.pop('cloud_busy', None)
+            raise TransferRejected(
+                f'「{name}」已在 115 云下载中超过 24 小时仍未完成，请到 115 确认后重试', permanent=True)
+        ns['cloud_busy'] = {'since': since, 'count': count}
+        delay = min(CLOUD_BUSY_BASE_SEC * 2 ** (count - 1), CLOUD_BUSY_MAX_SEC)
+        raise StorageBusy(f'「{name}」已在 115 云下载里下载中，{int(delay)} 秒后自动重试', now + delay)
 
     def _cloud_verify_sync(self, manifest: dict, *, just_added: bool = False) -> dict[str, Any]:
         """只读核验电驴链接的转存：暂存目录里的文件与清单（文件名、大小）都对得上就通过；没到齐时看云下载任务——

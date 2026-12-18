@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,6 +22,7 @@ from reelay.core import filelock, runtime
 from reelay.core.contracts import StorageBusy
 from reelay.providers.storage import auth115
 from reelay.providers.storage.auth115 import errors
+from reelay.providers.storage.auth115 import qr as qr_mod
 from reelay.providers.storage.auth115.writes import MkdirUnresolved, WriteRejected, WriteTargetMissing
 from reelay.providers.storage.settings import P115_DEFAULTS
 
@@ -381,16 +384,16 @@ class TestCredentialStore(unittest.TestCase):
 
         class FakeP115Open:
             @staticmethod
-            def login_qrcode_token_open(app_id):
+            def login_qrcode_token_open(app_id, **_kw):
                 return {"code": 0, "data": {"uid": "u1", "time": 1, "sign": "s",
                                             "qrcode": "https://115.com/scan/dg-u1"}}
 
             @staticmethod
-            def login_qrcode_scan_status(payload):
+            def login_qrcode_scan_status(payload, **_kw):
                 return {"data": {"status": 1}}
 
             @staticmethod
-            def login_qrcode_access_token_open(uid):
+            def login_qrcode_access_token_open(uid, **_kw):
                 return {"data": {"access_token": "qa", "refresh_token": "qr"}}
 
         fake = type("M", (), {"P115OpenClient": FakeP115Open})()
@@ -402,7 +405,7 @@ class TestCredentialStore(unittest.TestCase):
             self.assertFalse(r["authenticated"])
             # status=2 时落 token
             FakeP115Open.login_qrcode_scan_status = staticmethod(
-                lambda payload: {"data": {"status": 2}})
+                lambda payload, **_kw: {"data": {"status": 2}})
             r2 = store.qr_status("u1")
             self.assertTrue(r2["authenticated"])
             self.assertTrue(store.has_oauth)
@@ -412,15 +415,15 @@ class TestCredentialStore(unittest.TestCase):
 
         class FakeP115Cookie:
             @staticmethod
-            def login_qrcode_token():
+            def login_qrcode_token(**_kw):
                 return {"state": 1, "data": {"uid": "cu1", "time": 1, "sign": "s"}}
 
             @staticmethod
-            def login_qrcode_scan_status(payload):
+            def login_qrcode_scan_status(payload, **_kw):
                 return {"state": 1, "data": {"status": 2}}
 
             @staticmethod
-            def login_qrcode_scan_result(uid, app):
+            def login_qrcode_scan_result(uid, app, **_kw):
                 self.assertEqual((uid, app), ("cu1", "tv"))
                 return {"state": 1, "data": {"cookie": {
                     "UID": "1_A1_2", "CID": "c", "SEID": "s", "KID": "k",
@@ -489,12 +492,12 @@ class TestCredentialStore(unittest.TestCase):
 
         class FakeP115Open:
             @staticmethod
-            def login_qrcode_token_open(app_id):
+            def login_qrcode_token_open(app_id, **_kw):
                 return {"code": 0, "data": {"uid": "u2", "time": 1, "sign": "s",
                                             "qrcode": "https://115.com/scan/dg-u2"}}
 
             @staticmethod
-            def login_qrcode_scan_status(payload):
+            def login_qrcode_scan_status(payload, **_kw):
                 return {"data": {"status": -1}}
 
         fake = type("M", (), {"P115OpenClient": FakeP115Open})()
@@ -1043,14 +1046,21 @@ class TestQrSessions(unittest.TestCase):
         self.store = auth115.CredentialStore(None)
 
     def fake(self, scan, exchange):
+        # 生产调用会带 timeout/retries 等 request_kwargs；旧替身只声明业务参数，这里统一吞掉附加关键字。
+        def _scan(payload, **_kw):
+            return scan(payload)
+
+        def _exchange(uid, **_kw):
+            return exchange(uid)
+
         class FakeP115Open:
             @staticmethod
-            def login_qrcode_token_open(app_id):
+            def login_qrcode_token_open(app_id, **_kw):
                 return {"state": 1, "code": 0, "data": {"uid": "u1", "time": 1, "sign": "s",
                                                         "qrcode": "https://115.com/scan/dg-u1"}}
 
-            login_qrcode_scan_status = staticmethod(scan)
-            login_qrcode_access_token_open = staticmethod(exchange)
+            login_qrcode_scan_status = staticmethod(_scan)
+            login_qrcode_access_token_open = staticmethod(_exchange)
 
         patcher = patch.dict("sys.modules", {"p115client": type("M", (), {"P115OpenClient": FakeP115Open})()})
         patcher.start()
@@ -1095,6 +1105,202 @@ class TestQrSessions(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.store.qr_status("u1")
         self.assertTrue(self.store.qr_status("u1")["authenticated"])
+
+
+class TestRequestTimeouts(unittest.TestCase):
+    """所有 115 HTTP 出口都必须带显式超时并关闭 urllib3 库内隐藏重试（B1-1）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cred = Path(self.tmp.name) / "creds.json"
+        self.store = auth115.CredentialStore(self.cred)
+        for gate in self.store._gates.values():  # 单测不等待限流间隔
+            gate.acquire = lambda qps: None
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _managed(self, captured, result=None):
+        class Base:
+            def request(self, url, method="GET", payload=None, *, async_=False, **kwargs):
+                captured.append({"method": method, "kwargs": kwargs})
+                return {} if result is None else result
+
+        return self.store._managed_client_class(Base)()
+
+    def test_request_timeout_builds_native_urllib3_timeout(self):
+        from urllib3_future.util.timeout import Timeout
+        from urllib3_future.connectionpool import HTTPConnectionPool
+
+        t = auth115.rate.request_timeout(30)
+        self.assertIsInstance(t, Timeout)
+        self.assertEqual((t.connect_timeout, t.read_timeout), (10, 30))
+        # 必须能被连接池原生解析（传元组会在这里抛 ValueError）
+        resolved = HTTPConnectionPool("127.0.0.1")._get_timeout(t)
+        self.assertEqual(resolved.read_timeout, 30)
+
+    def test_managed_get_injects_read_timeout_and_disables_retry(self):
+        captured = []
+        self._managed(captured).request("https://webapi.115.com/files")
+        kw = captured[0]["kwargs"]
+        self.assertIs(kw["retries"], False)
+        self.assertEqual((kw["timeout"].connect_timeout, kw["timeout"].read_timeout), (10, 30))
+
+    def test_managed_post_injects_write_timeout(self):
+        captured = []
+        self._managed(captured).request("https://webapi.115.com/share/receive", method="POST", payload={})
+        kw = captured[0]["kwargs"]
+        self.assertEqual(kw["timeout"].read_timeout, 60)
+        self.assertIs(kw["retries"], False)
+
+    def test_explicit_timeout_and_retries_are_preserved(self):
+        captured = []
+        m = self._managed(captured)
+        m.request("https://webapi.115.com/files", timeout=15, retries=3)
+        kw = captured[0]["kwargs"]
+        self.assertEqual(kw["timeout"], 15)
+        self.assertEqual(kw["retries"], 3)  # 调用方显式指定时不覆盖
+
+    def test_explicit_none_timeout_is_replaced(self):
+        captured = []
+        self._managed(captured).request("https://webapi.115.com/files", timeout=None)
+        self.assertIsNotNone(captured[0]["kwargs"]["timeout"])
+        self.assertEqual(captured[0]["kwargs"]["timeout"].read_timeout, 30)
+
+    def test_explicit_none_retries_is_disabled(self):
+        captured = []
+        self._managed(captured).request("https://webapi.115.com/files", retries=None)
+        self.assertIs(captured[0]["kwargs"]["retries"], False)
+
+    def test_rotate_tokens_sets_refresh_timeout_and_no_retry(self):
+        self.store.save_tokens("old-a", "r1")
+        captured = {}
+
+        class FakeOpen:
+            @staticmethod
+            def login_refresh_token_open(refresh, **kw):
+                captured["refresh"] = refresh
+                captured.update(kw)
+                return {"state": 1, "code": 0,
+                        "data": {"access_token": "new-a", "refresh_token": "new-r"}}
+
+        fake_mod = types.ModuleType("p115client")
+        fake_mod.P115OpenClient = FakeOpen
+        fake_mod.check_response = lambda resp: resp
+        with patch.dict(sys.modules, {"p115client": fake_mod}):
+            access, refresh = self.store._rotate_tokens("old-a")
+        self.assertEqual((access, refresh), ("new-a", "new-r"))
+        self.assertEqual(captured["refresh"], "r1")
+        self.assertEqual(captured["timeout"].read_timeout, 20)
+        self.assertIs(captured["retries"], False)
+
+    def test_qr_static_calls_pass_graded_timeouts(self):
+        calls = []
+
+        class FakeCookie:
+            @staticmethod
+            def login_qrcode_token(**kw):
+                calls.append(("cookie_token", kw))
+                return {"data": {"uid": "u"}}
+
+            @staticmethod
+            def login_qrcode_scan_status(payload, **kw):
+                calls.append(("cookie_status", kw))
+                return {"data": {"status": 0}}
+
+            @staticmethod
+            def login_qrcode_scan_result(uid, app, **kw):
+                calls.append(("cookie_result", kw))
+                return {"data": {"cookie": {"UID": "1_A", "CID": "c"}}}
+
+        class FakeOpen:
+            @staticmethod
+            def login_qrcode_token_open(app_id, **kw):
+                calls.append(("open_token", kw))
+                return {"code": 0, "data": {"uid": "o"}}
+
+            @staticmethod
+            def login_qrcode_scan_status(payload, **kw):
+                calls.append(("open_status", kw))
+                return {"data": {"status": 0}}
+
+            @staticmethod
+            def login_qrcode_access_token_open(uid, **kw):
+                calls.append(("open_confirm", kw))
+                return {"data": {"access_token": "a", "refresh_token": "r"}}
+
+        fake_mod = types.ModuleType("p115client")
+        fake_mod.P115Client = FakeCookie
+        fake_mod.P115OpenClient = FakeOpen
+        from reelay.providers.storage.auth115 import qr
+
+        class _Store:
+            app_id = 1001
+            def set_cookies(self, cookies): pass
+            def ping_cookie(self, force=False): return "active"
+            def save_tokens(self, *a, **k): pass
+
+        store = _Store()
+        with patch.dict(sys.modules, {"p115client": fake_mod}):
+            qr._cookie_request(store, None)
+            qr._cookie_status({"uid": "u"})
+            qr._cookie_confirm(store, "u", {"app": "tv"})
+            qr._oauth_request(store, None)
+            qr._oauth_status({"uid": "o"})
+            qr._oauth_confirm(store, "o", {"app_id": 1001})
+
+        by_name = {name: kw for name, kw in calls}
+        # 两个状态查询是约 30s 长轮询，读超时 45s；其余四个短接口 20s
+        for name in ("cookie_status", "open_status"):
+            self.assertEqual(by_name[name]["timeout"].read_timeout, 45, name)
+        for name in ("cookie_token", "cookie_result", "open_token", "open_confirm"):
+            self.assertEqual(by_name[name]["timeout"].read_timeout, 20, name)
+        for name, kw in calls:
+            self.assertIs(kw["retries"], False, name)
+
+
+class TestQrErrorRedaction(unittest.IsolatedAsyncioTestCase):
+    """扫码/换令牌的异常文本与 HTTP 502 detail 不得回显令牌、Cookie、签名（B2-5）。"""
+
+    def test_safe_error_redacts_sensitive_keys(self):
+        resp = {"state": 1, "code": 0, "data": {
+            "access_token": "ACCESS-SECRET", "refresh_token": "REFRESH-SECRET",
+            "uid": "12345", "sign": "SIGN-SECRET", "qrcode": "https://x",
+        }}
+        text = qr_mod._safe_error(resp)
+        self.assertNotIn("ACCESS-SECRET", text)
+        self.assertNotIn("REFRESH-SECRET", text)
+        self.assertNotIn("SIGN-SECRET", text)
+        self.assertNotIn("12345", text)
+        self.assertIn("***", text)
+
+    def test_safe_error_prefers_parsed_message(self):
+        self.assertEqual(qr_mod._safe_error({"state": False, "error": "二维码已失效"}), "二维码已失效")
+
+    async def test_oauth_confirm_failure_and_http_detail_hide_token(self):
+        token_resp = {"state": 1, "data": {"access_token": "tok-leak-xyz", "refresh_token": ""}}
+
+        class FakeOpen:
+            @staticmethod
+            def login_qrcode_access_token_open(uid, **_kw):
+                return token_resp
+
+        fake_mod = types.ModuleType("p115client")
+        fake_mod.P115OpenClient = FakeOpen
+        with patch.dict(sys.modules, {"p115client": fake_mod}):
+            with self.assertRaises(RuntimeError) as caught:
+                qr_mod._oauth_confirm(object(), "u1", {"app_id": 1})
+            self.assertNotIn("tok-leak-xyz", str(caught.exception))
+
+            # 经过路由 _call 包成 HTTP 502 detail 后仍不得泄露
+            from fastapi import HTTPException
+            from reelay.providers.storage import p115_routes
+
+            with self.assertRaises(HTTPException) as http_caught:
+                await p115_routes._call(qr_mod._oauth_confirm, object(), "u1", {"app_id": 1},
+                                        failure="授权失败")
+            self.assertEqual(http_caught.exception.status_code, 502)
+            self.assertNotIn("tok-leak-xyz", http_caught.exception.detail)
 
 
 if __name__ == "__main__":

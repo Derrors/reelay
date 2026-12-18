@@ -29,7 +29,7 @@ from reelay.core.store import Store
 from reelay.core.worker import Worker
 from reelay.plugins.organizer import Organizer
 from reelay.providers import dryrun
-from reelay.providers.storage import drive, p115
+from reelay.providers.storage import cloud, drive, p115
 from reelay.providers.storage.drive import DirectoryMissing, ListingIncomplete, browse_dirs, list_dir
 from reelay.providers.storage.p115 import P115Storage
 from reelay.providers.storage.selection import _select_video_items
@@ -747,7 +747,9 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
                             raise error
                     self.cloud.before_listing = listing
                 self.cloud.before_receive = readback_fails
-                resend = await self.execute(self.task(code, title=f'剧集{label}'))
+                # _fetch 超时重试间有可取消退避；这里不真实等待。
+                with patch.object(drive, "wait_cancel", return_value=False):
+                    resend = await self.execute(self.task(code, title=f'剧集{label}'))
                 self.cloud.before_receive = self.cloud.before_listing = None
                 self.assertEqual(len(failed_reads), times)
                 # 紧接着的只读核验读回为空：按记下的拒绝回到发送前，退避后重发
@@ -1842,14 +1844,77 @@ class TestCloudDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.cloud_calls("cloud_add")), 2)
         self.assertEqual(self.cloud_calls("cloud_del")[0], ("cloud_del", [self.HASH], 0))
 
-    async def test_same_link_still_downloading_elsewhere_is_retried_later(self):
+    async def test_same_link_still_downloading_elsewhere_defers_with_backoff(self):
+        """同一链接已在别处下载中：抛 StorageBusy 延迟排队，不耗重试次数；连续命中指数退避（2/4 分钟）。"""
         self.cloud.cloud_tasks[self.HASH] = {"info_hash": self.HASH, "status": 1, "percentDone": 30,
                                              "name": self.DOULUO, "size": 1412118844, "wp_path_id": "2"}
-        failed = await self.execute(self.task())
-        self.assertEqual(failed.state, TaskState.FAILED)
-        self.assertEqual(failed.ns("storage")["phase"], "ready")  # 没有发生下载，稍后重新发送
-        self.assertIn("已在 115 云下载里下载中", self.store.get_task_record(failed.task_id)["error"])
+        ctx = self.task()
+        worker = Worker(self.pipeline, self.store)
+
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        first = self.store.get_task(ctx.task_id)
+        self.assertEqual(first.state, TaskState.QUEUED)
+        self.assertEqual(first.ns("storage")["phase"], "ready")  # 请求没有发出，回到发送前
+        row = self.store._conn.execute(
+            "SELECT retries, not_before FROM tasks WHERE task_id=?", (ctx.task_id,)).fetchone()
+        self.assertEqual(row["retries"], 0)
+        record = first.ns("storage")["cloud_busy"]
+        self.assertEqual(record["count"], 1)
+        self.assertGreater(row["not_before"], time.time() + 100)   # 首次退避 120s
+        self.assertLess(row["not_before"], time.time() + 140)
         self.assertNotIn("cloud_del", [c[0] for c in self.cloud.calls])  # 别处还在下的任务不动
+
+        # 仍在下：第二次命中，count=2、退避 240s
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        second = self.store.get_task(ctx.task_id)
+        self.assertEqual(second.ns("storage")["cloud_busy"]["count"], 2)
+        nb2 = self.store._conn.execute(
+            "SELECT not_before FROM tasks WHERE task_id=?", (ctx.task_id,)).fetchone()["not_before"]
+        self.assertGreater(nb2, time.time() + 220)
+        self.assertLess(nb2, time.time() + 260)
+
+    async def test_same_link_busy_backoff_caps_at_30_minutes(self):
+        ctx = self.task()
+        ctx.ns("storage")["cloud_busy"] = {"since": time.time() - 3600, "count": 6}  # 下一次 count=7
+        self.store.save_task(ctx)
+        self.cloud.cloud_tasks[self.HASH] = {"info_hash": self.HASH, "status": 1,
+                                             "name": self.DOULUO, "size": 1, "wp_path_id": "2"}
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        deferred = self.store.get_task(ctx.task_id)
+        self.assertEqual(deferred.ns("storage")["cloud_busy"]["count"], 7)
+        nb = self.store._conn.execute(
+            "SELECT not_before FROM tasks WHERE task_id=?", (ctx.task_id,)).fetchone()["not_before"]
+        self.assertGreater(nb, time.time() + 1780)  # 2**6*120=7680 封顶 1800
+        self.assertLessEqual(nb, time.time() + 1810)
+
+    async def test_same_link_downloading_over_24h_goes_manual(self):
+        """累计退避超过 24 小时仍在下：转 permanent 拒绝，标记不自动重试，留给人工到 115 确认。"""
+        ctx = self.task()
+        ctx.ns("storage")["cloud_busy"] = {"since": time.time() - 25 * 3600, "count": 20}
+        self.store.save_task(ctx)
+        self.cloud.cloud_tasks[self.HASH] = {"info_hash": self.HASH, "status": 1,
+                                             "name": self.DOULUO, "size": 1, "wp_path_id": "2"}
+        await Worker(self.pipeline, self.store)._handle(ctx.task_id, TaskState.QUEUED)
+        task = self.store.get_task(ctx.task_id)
+        self.assertEqual(task.state, TaskState.FAILED)
+        self.assertTrue(task.ns("task").get("no_auto_retry"))
+        self.assertIn("超过 24 小时", self.store.get_task_record(ctx.task_id)["error"])
+        self.assertNotIn("cloud_busy", task.ns("storage"))  # 超窗后清掉退避计数
+
+    async def test_same_link_finishes_then_replaces_and_clears_busy(self):
+        """退避期间任务下完：下一轮删掉旧记录、重新加到独占目录并入库，cloud_busy 被清除。"""
+        self.cloud.cloud_tasks[self.HASH] = {"info_hash": self.HASH, "status": 1, "percentDone": 30,
+                                             "name": self.DOULUO, "size": 1412118844, "wp_path_id": "2"}
+        ctx = self.task()
+        worker = Worker(self.pipeline, self.store)
+        await worker._handle(ctx.task_id, TaskState.QUEUED)
+        self.assertEqual(self.store.get_task(ctx.task_id).state, TaskState.QUEUED)  # 先退避
+
+        # 115 侧已下完（status=2）：再跑一轮走“旧任务完成→删记录→重新添加→落地”
+        self.cloud.cloud_tasks[self.HASH].update(status=2, percentDone=100)
+        done = await self.execute(self.store.get_task(ctx.task_id))
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertNotIn("cloud_busy", done.ns("storage"))
 
     async def test_failure_after_some_links_were_accepted_is_verified_not_resent(self):
         """两个链接：一个加上了（已在往暂存目录下载），另一个已有旧任务，删旧记录时 115 触发风控。
@@ -2089,6 +2154,69 @@ class TestCloudDownload(unittest.IsolatedAsyncioTestCase):
                                             rule={"episodes_from": "message"}))
         self.assertEqual(done.result["saved_files"], ["Other.S01E02.1080p.mkv"])
         self.assertEqual([c[1] for c in self.cloud_calls("cloud_add")], [f"{12:032x}"])
+
+
+class TestCloudTasksPaging(unittest.TestCase):
+    """cloud_tasks 翻页完整性：翻满上限且可能还有页时不能把“没找到”当成“不存在”。"""
+
+    class PagedClient:
+        def __init__(self, page_count, target_page=None, target_hash='target-hash', omit_count=False):
+            self.page_count = page_count
+            self.target_page = target_page
+            self.target_hash = target_hash
+            self.omit_count = omit_count
+            self.pages_fetched = []
+
+        def clouddownload_task_list(self, payload):
+            page = int(payload['page'])
+            self.pages_fetched.append(page)
+            tasks = []
+            # 每页放若干无关任务，保证目标不在常规页内
+            for i in range(5):
+                tasks.append({'info_hash': f'other-{page}-{i}', 'status': 1})
+            if self.target_page == page:
+                tasks.append({'info_hash': self.target_hash, 'status': 1})
+            resp = {'state': True, 'page': page, 'tasks': tasks}
+            if not self.omit_count:
+                resp['page_count'] = self.page_count
+            return resp
+
+        def clouddownload_task_add_urls(self, payload):
+            return {'state': False, 'data': {'result': [
+                {'state': False, 'errcode': 10008, 'info_hash': self.target_hash}]}}
+
+    def test_capped_with_more_pages_raises_incomplete(self):
+        client = self.PagedClient(page_count=20)  # 只翻 10 页，目标始终不在
+        with self.assertRaises(drive.ListingIncomplete):
+            cloud.cloud_tasks(client, {'target-hash'})
+        self.assertEqual(client.pages_fetched, list(range(1, cloud.CLOUD_PAGES + 1)))
+
+    def test_found_before_cap_returns_and_stops(self):
+        client = self.PagedClient(page_count=20, target_page=3)
+        found = cloud.cloud_tasks(client, {'target-hash'})
+        self.assertIn('target-hash', found)
+        self.assertEqual(client.pages_fetched, [1, 2, 3])
+
+    def test_reached_declared_last_page_and_absent_returns_partial(self):
+        client = self.PagedClient(page_count=3)  # 服务端声明只有 3 页
+        found = cloud.cloud_tasks(client, {'target-hash'})
+        self.assertEqual(found, {})  # 已到末页仍没有：确实不存在，不抛错
+
+    def test_missing_page_count_with_nonempty_pages_keeps_paging_then_raises(self):
+        client = self.PagedClient(page_count=1, omit_count=True)  # 服务端不回报总页数
+        with self.assertRaises(drive.ListingIncomplete):
+            cloud.cloud_tasks(client, {'target-hash'})
+        self.assertEqual(client.pages_fetched, list(range(1, cloud.CLOUD_PAGES + 1)))
+
+    def test_cloud_add_incomplete_does_not_drop_existing_task(self):
+        storage = p115.P115Storage.__new__(p115.P115Storage)
+        client = self.PagedClient(page_count=20)
+        files = [{'id': 'target-hash', 'name': 'x.mkv', 'url': 'ed2k://|file|x.mkv|1|abc|/'}]
+        dropped = []
+        with patch.object(p115, 'cloud_drop', lambda c, h: dropped.append(h)):
+            with self.assertRaises(drive.ListingIncomplete):
+                storage._cloud_add(client, files, 1, {})
+        self.assertEqual(dropped, [])  # 列不全时绝不删除“可能仍在下载”的旧任务
 
 
 class TestStorageEpisodeSelection(unittest.TestCase):
@@ -2388,6 +2516,50 @@ class TestDirectoryReads(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 normalize_config({'plugins': {'organizer': {'naming': {'tv': template}}}})
+
+
+class TestFetchRetryBackoff(unittest.TestCase):
+    def _method(self, attempts):
+        calls = []
+
+        def method(payload, timeout=None):
+            calls.append(timeout)
+            n = len(calls)
+            if n <= attempts:
+                raise TimeoutError("read timed out")
+            return {"state": 1, "data": {}}
+
+        return method, calls
+
+    def test_timeout_retries_with_increasing_cancellable_backoff(self):
+        method, calls = self._method(drive.DIR_ATTEMPTS - 1)  # 前两次超时，第三次成功
+        delays = []
+        with patch.object(drive, "wait_cancel", side_effect=lambda d: delays.append(d) or False):
+            result = drive._fetch(method, {"cid": 0})
+        self.assertEqual(result["data"], {})
+        self.assertEqual(len(calls), drive.DIR_ATTEMPTS)
+        self.assertEqual(calls, [drive.DIR_TIMEOUT] * drive.DIR_ATTEMPTS)  # 显式 30s 超时不被默认值覆盖
+        self.assertEqual(delays, [1.0, 2.0])  # 1s、2s 递增退避
+
+    def test_cancel_during_backoff_aborts_without_more_attempts(self):
+        method, calls = self._method(99)  # 一直超时
+        with patch.object(drive, "wait_cancel", return_value=True):
+            with self.assertRaises(TimeoutError):
+                drive._fetch(method, {"cid": 0})
+        self.assertEqual(len(calls), 1)  # 第一次退避即被取消，不再重试
+
+    def test_non_timeout_error_raises_immediately_without_backoff(self):
+        calls = []
+
+        def method(payload, timeout=None):
+            calls.append(1)
+            raise RuntimeError("boom")
+
+        with patch.object(drive, "wait_cancel") as wait:
+            with self.assertRaises(RuntimeError):
+                drive._fetch(method, {"cid": 0})
+        self.assertEqual(len(calls), 1)
+        wait.assert_not_called()
 
 
 if __name__ == "__main__":

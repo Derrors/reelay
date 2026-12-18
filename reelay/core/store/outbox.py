@@ -58,14 +58,19 @@ class OutboxRepository(Database):
                                      (delivery_id,)).fetchone()
             if not row:
                 return
-            attempts = row["attempts"] + (0 if skipped else 1)
+            # FloodWait 的等待是 Telegram 明确要求的限流时长，不是我们的投递失败：不消耗重试次数，
+            # 否则连续限流可能在真正解除前耗尽 8 次预算。skipped 同样不计数。
+            attempts = row["attempts"] + (0 if skipped or retry_after is not None else 1)
             now = time.time()
             urgent = row["kind"] == "notice" and row["event"] in URGENT_EVENTS
             if urgent:
                 give_up = now - row["created_at"] >= URGENT_WINDOW_SEC
                 backoff = min(2 ** attempts, URGENT_RETRY_SEC)
             else:
-                give_up, backoff = attempts >= MAX_ATTEMPTS, min(2 ** attempts, 300)
+                # 非紧急通知靠次数兜底；但若一直是 FloodWait（次数不增），再用 24h 总窗兜底，避免无限重排。
+                floodwait_expired = retry_after is not None and now - row["created_at"] >= URGENT_WINDOW_SEC
+                give_up = attempts >= MAX_ATTEMPTS or floodwait_expired
+                backoff = min(2 ** attempts, 300)
             status = "skipped" if skipped else ("done" if error is None else ("failed" if give_up else "pending"))
             delay = retry_after if retry_after is not None else backoff
             self._conn.execute("UPDATE outbox SET status=?, attempts=?, error=?, next_attempt=?, lease_until=0, updated_at=? WHERE id=?",

@@ -49,6 +49,13 @@ class HealthRepository(OutboxRepository):
 
     def raise_alert(self, key: str, text: str, targets: list[str]) -> bool:
         """告警只在状态由正常变为异常时通知一次；持续异常且文案不变时不重复写库。"""
+        # 快路径：持续异常且文案相同是最常见的情况（监控每秒都在报），只读一次就返回，
+        # 不申请写锁、不开写事务，避免与 Web 进程的写操作争抢。
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT active, text FROM alerts WHERE key=?", (key,)).fetchone()
+            if row and row["active"] and row["text"] == text:
+                return False
         now = time.time()
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -56,7 +63,7 @@ class HealthRepository(OutboxRepository):
             if row and row["active"]:
                 if row["text"] != text:
                     self._conn.execute("UPDATE alerts SET text=?, updated_at=? WHERE key=?", (text, now, key))
-                return False
+                return False  # 等待写锁期间已被其他线程/进程以同态处理
             self._conn.execute(
                 "INSERT INTO alerts VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET "
                 "active=1, text=excluded.text, since=excluded.since, updated_at=excluded.updated_at",
@@ -66,11 +73,16 @@ class HealthRepository(OutboxRepository):
 
     def clear_alert(self, key: str, text: str, targets: list[str]) -> bool:
         now = time.time()
+        # 快路径：告警不存在或本就恢复时（来源健康时每秒都会调），只读返回，不拿写锁。
+        with self._lock:
+            row = self._conn.execute("SELECT active FROM alerts WHERE key=?", (key,)).fetchone()
+            if not row or not row["active"]:
+                return False
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             row = self._conn.execute("SELECT active FROM alerts WHERE key=?", (key,)).fetchone()
             if not row or not row["active"]:
-                return False
+                return False  # 双检：等待写锁期间已被别处清除
             self._conn.execute("UPDATE alerts SET active=0, text=?, updated_at=? WHERE key=?", (text, now, key))
             self._stage_notice(key, f"✅ {text}", targets, "recovered")
             return True

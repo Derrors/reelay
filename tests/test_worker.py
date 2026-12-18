@@ -425,5 +425,58 @@ class TestTaskInterval(PipelineCase):
                 normalize_config({"p115": {"task_interval_sec": bad}})
 
 
+class TestMonitorWatchdog(PipelineCase):
+    def test_monitor_stalled_boundary(self):
+        worker = Worker(self.pipeline(), self.store)
+        self.assertFalse(worker.monitor_stalled(now=1000.0))  # 尚未启动
+        worker._monitor_at = 1000.0
+        self.assertFalse(worker.monitor_stalled(now=1000.0 + 300))   # 恰好阈值不算
+        self.assertTrue(worker.monitor_stalled(now=1000.0 + 301))   # 超过阈值才算
+
+    async def test_check_auth_timeout_is_bounded_and_reraises(self):
+        class HangingAuth:
+            name = "p115"
+
+            def probe_auth(self):
+                return asyncio.Event().wait()  # 永不返回
+
+        registry = Registry()
+        registry.add_provider("storage", HangingAuth())
+        worker = Worker(self.pipeline(registry=registry), self.store)
+        with patch("reelay.core.worker.MONITOR_STEP_TIMEOUT_SEC", 0.05):
+            with self.assertRaises(asyncio.TimeoutError):
+                await worker.check_auth()
+
+    async def test_record_dir_paths_timeout_sets_backoff_without_raising(self):
+        class HangingDir:
+            name = "p115"
+
+            def dir_path(self, cid):
+                time.sleep(0.5)  # 工作线程里短睡；wait_for 0.05s 先超时
+
+        registry = Registry()
+        registry.add_provider("storage", HangingDir())
+        worker = Worker(self.pipeline(registry=registry), self.store)
+        with patch("reelay.core.worker.MONITOR_STEP_TIMEOUT_SEC", 0.05):
+            await worker.record_dir_paths()  # 不抛出
+        self.assertGreater(worker._next_dir_paths, time.time())
+        self.assertEqual(worker.pipeline.dir_paths(), {})
+
+    def test_constant_monitor_stalled_false_keeps_heartbeat_dedup(self):
+        # 布尔常量不会像时间戳那样让心跳内容每秒变化、破坏 10s 写盘去重
+        self.store.heartbeat("worker", status="running", monitor_stalled=False)
+        first = self.store._conn.execute(
+            "SELECT updated_at FROM runtime_health WHERE component='worker'").fetchone()[0]
+        self.store.heartbeat("worker", status="running", monitor_stalled=False)
+        second = self.store._conn.execute(
+            "SELECT updated_at FROM runtime_health WHERE component='worker'").fetchone()[0]
+        self.assertEqual(first, second)
+        # 状态翻转为 True 时内容变化，立即落库
+        self.store.heartbeat("worker", status="running", monitor_stalled=True)
+        third = self.store._conn.execute(
+            "SELECT payload FROM runtime_health WHERE component='worker'").fetchone()[0]
+        self.assertIn('"monitor_stalled": true', third)
+
+
 if __name__ == "__main__":
     unittest.main()

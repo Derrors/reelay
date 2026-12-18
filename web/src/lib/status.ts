@@ -97,11 +97,16 @@ const CONNECTION_META: Record<string, { label: string; tone: Tone }> = {
   error: { label: '连接异常', tone: 'danger' },
 };
 
-/** Worker 在顶栏与检片台显示的状态：没有心跳为 stopped，心跳过期为 stale，有执行超时后停不下来的任务为 stalled。 */
-export function workerStatus(worker?: { status: string; stale: boolean; stalled?: string | null } | null): string {
+/** Worker 在顶栏与检片台显示的状态：没有心跳为 stopped，心跳过期为 stale，有执行超时卡住的任务或监控循环卡死为 stalled。 */
+export function workerStatus(worker?: {
+  status: string;
+  stale: boolean;
+  stalled?: string | null;
+  monitor_stalled?: boolean;
+} | null): string {
   if (!worker) return 'stopped';
   if (worker.stale) return 'stale';
-  return worker.stalled ? 'stalled' : worker.status;
+  return worker.stalled || worker.monitor_stalled ? 'stalled' : worker.status;
 }
 
 export function connectionMeta(status: string): { label: string; tone: Tone } {

@@ -621,7 +621,12 @@ class ControlBot:
             try:
                 return await self._client.send_file(target, photo, caption=text, buttons=self._buttons(buttons),
                                                     parse_mode=mode)
-            except Exception as exc:  # noqa: BLE001 - 海报只是锦上添花，发不出就发文字
+            except Exception as exc:  # noqa: BLE001 - 海报只是锦上添花，媒体本身不支持时改发文字
+                # 限流（FloodWait 带 seconds）或连接/超时类传输错误：请求结果不明，不能立刻再发一条文字
+                # （会放大限流且可能重复）；直接上抛交给 Outbox 按 retry_after/退避重试整条通知。
+                if getattr(exc, "seconds", None) is not None or isinstance(
+                        exc, (ConnectionError, TimeoutError, asyncio.TimeoutError)):
+                    raise
                 log.warning("海报发送失败，改发文字：%s", exc)
         return await self._client.send_message(target, text, buttons=self._buttons(buttons), parse_mode=mode)
 

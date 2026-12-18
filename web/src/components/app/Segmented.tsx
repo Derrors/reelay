@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
 export interface SegmentedOption<T> {
@@ -40,8 +40,37 @@ export function Segmented<T extends string | number>({ value, options, onChange,
     return undefined;
   }, [thumb, animate]);
 
+  // 标准 radiogroup 键盘模式：仅选中项在 Tab 序列，方向键/Home/End 移动并选中、聚焦。
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const radios = Array.from(track.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? []);
+    if (!radios.length) return;
+    const current = Math.max(0, index);
+    let next = -1;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = (current + 1) % options.length;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = (current - 1 + options.length) % options.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = options.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    onChange(options[next].value);
+    radios[next]?.focus();
+  };
+
   return (
-    <div ref={track} role="radiogroup" aria-label={label}
+    <div ref={track} role="radiogroup" aria-label={label} onKeyDown={onKeyDown}
       className={cn('relative isolate flex-wrap',
         plain ? 'gap-0.5' : 'rounded-lg bg-muted shadow-[inset_0_0_0_1px_var(--line)]',
         !plain && (size === 'md' ? 'p-1' : 'p-0.5'), fill ? 'flex' : 'inline-flex', className)}>
@@ -51,12 +80,13 @@ export function Segmented<T extends string | number>({ value, options, onChange,
             animate && 'transition-[transform,width,height] duration-300 ease-(--ease-out-strong)')}
           style={{ width: thumb.w, height: thumb.h, transform: `translate(${thumb.x}px, ${thumb.y}px)` }} />
       ) : null}
-      {options.map((option) => (
+      {options.map((option, i) => (
         <button
           key={option.value}
           type="button"
           role="radio"
           aria-checked={value === option.value}
+          tabIndex={(index >= 0 ? i === index : i === 0) ? 0 : -1}
           title={option.title}
           onClick={() => onChange(option.value)}
           className={cn(

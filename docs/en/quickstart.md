@@ -289,7 +289,7 @@ If a transfer gets stuck, follow the [FAQ](faq.md). Do not repeatedly create the
 If you are unsure where to start, the maintainer uses **[@QukanMovie](https://t.me/QukanMovie)**. It is a third-party public channel, not part of Reelay. You are responsible for deciding whether to use it and which content to transfer.
 
 1. Join the channel with the personal account used for monitoring, then add `@QukanMovie` as a source.
-2. Under “Message must contain” (「消息必须包含」), enter `115.com`, `115.cn`, `115cdn.com`, and `ed2k://`, one per line. Matching any one is enough. Entering only `115` blocks messages that contain only ed2k links.
+2. Under “Message must contain” (「消息必须包含」), enter `115.com`, `115.cn`, `115cdn.com`, `115cdn.cn`, and `ed2k://`, one per line. Matching any one is enough. Entering only `115` blocks messages that contain only ed2k links.
 3. Under “Ignore if these words appear” (「包含这些词直接忽略」), you can enter `广告` (advertisement) and `招商` (business solicitation).
 4. Verify the setup with “Manual confirmation” (「人工确认」) first. Select “Rules + subscription approval” (「规则 + 订阅放行」) later if you want new subscribed episodes approved automatically.
 

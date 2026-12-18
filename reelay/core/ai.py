@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import random
 import re
 import time
 from collections.abc import Collection
@@ -181,8 +183,36 @@ async def request(client, *, purpose: str = "other", task_id: str | None = None,
                 continue
             if attempt >= retries or not is_transient(exc):
                 raise
-            await asyncio.sleep(delay * 2 ** attempt)
+            await asyncio.sleep(_backoff_seconds(exc, delay, attempt))
             attempt += 1
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """读取 429/503 响应的 Retry-After（秒数形式）；HTTP-date 或不可解析时返回 None。"""
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    if headers is None:
+        return None
+    try:
+        raw = headers.get("retry-after")
+    except Exception:  # noqa: BLE001 - 不同 SDK 的 headers 实现差异
+        return None
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None  # HTTP-date 形式：交给指数退避，避免解析邮件日期
+    if not math.isfinite(value):  # 异常网关可能返回 nan/inf
+        return None
+    return max(0.0, value)
+
+
+def _backoff_seconds(exc: Exception, base: float, attempt: int) -> float:
+    """优先遵守服务端 Retry-After（封顶 60s，避免单次等待过长），否则指数退避并加 ±20% 抖动。"""
+    retry_after = _retry_after_seconds(exc)
+    if retry_after is not None:
+        return min(retry_after, 60.0)
+    return base * 2 ** attempt * random.uniform(0.8, 1.2)
 
 
 def _bare_list(reply: Any, schema: dict) -> Any:
@@ -222,7 +252,14 @@ async def complete_json(client, *, model: str, purpose: str, messages: list[dict
             # 不保留 SDK 异常正文（可能带网关凭证或请求头），只留类别。
             raise AIError(type(exc).__name__) from None
         usage = getattr(response, "usage", None)
-        message = response.choices[0].message
+        choices = getattr(response, "choices", None)
+        if not choices:
+            # 中转网关可能返回 choices: []：按非法输出走同一套 invalid 重试，不能让 IndexError 逃逸成未归类异常。
+            record(purpose, model, started, outcome="invalid", error="empty choices", usage=usage, task_id=task_id)
+            if attempts > invalid_retries:
+                raise AIError("invalid", "empty choices") from None
+            continue
+        message = choices[0].message
         if getattr(message, "refusal", None):
             record(purpose, model, started, outcome="refused", usage=usage, task_id=task_id)
             raise AIError("refused")

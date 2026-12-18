@@ -28,7 +28,7 @@ from .errors import (
     rejected,
 )
 from .qr import _QrMixin
-from .rate import LANES, _RateGate, _TrafficMixin
+from .rate import LANES, REFRESH_TIMEOUT, _RateGate, _TrafficMixin, request_timeout
 from .writes import _WritesMixin
 
 log = logging.getLogger("reelay.115auth")
@@ -370,6 +370,12 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
             if wait > 0:  # 错误码与 115 的一致：调用方照常据此改用 cookie（见 OPEN_FALLBACK_CODES）
                 raise RuntimeError(f"115 开放平台令牌换取过于频繁，{int(wait) + 1} 秒内改用 cookie"
                                    f"（errno: {OPEN_REFRESH_THROTTLED}）")
+            # 续期是绕过 ManagedClient.request 的类静态调用（SDK 自动续期也不透传外层 request_kwargs），
+            # 在这里单独补齐超时与关闭库内隐藏重试，避免 refresh_token 换令牌时无限阻塞并持有刷新锁。
+            if request_kwargs.get("timeout") is None:
+                request_kwargs["timeout"] = request_timeout(REFRESH_TIMEOUT)
+            if request_kwargs.get("retries") is None:
+                request_kwargs["retries"] = False
             try:
                 resp = self._governed("open", lambda: P115OpenClient.login_refresh_token_open(refresh, **request_kwargs))
                 data = check_response(resp)["data"]

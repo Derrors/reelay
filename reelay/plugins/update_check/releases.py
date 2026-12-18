@@ -18,6 +18,7 @@ from typing import Any
 
 from ... import __version__
 from ...core import proxy, versions
+from ...core.io import read_capped
 
 REPO = "Derrors/reelay"
 RELEASES = f"https://github.com/{REPO}/releases"
@@ -26,6 +27,7 @@ CHECK_INTERVAL = 6 * 3600
 RETRY_INTERVAL = 3600
 TIMEOUT = 10
 NOTES_LIMIT = 20_000
+MAX_RESPONSE_BYTES = 2_000_000  # release JSON 通常几十 KB；封顶防异常超大响应
 _LOCK = threading.Lock()  # 几个页面同时打开时只查一次
 
 
@@ -34,13 +36,16 @@ def fetch_latest(timeout: float = TIMEOUT) -> dict[str, Any]:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": f"reelay/{__version__}"}
     via = proxy.url_for("github")
     if via:
-        response = proxy.http_client(via).get(LATEST_API, headers=headers, timeout=timeout)
-        if response.is_error:
-            raise urllib.error.HTTPError(LATEST_API, response.status_code, response.reason_phrase, None, None)
-        data = response.json()
+        client = proxy.http_client(via)
+        with client.stream("GET", LATEST_API, headers=headers, timeout=timeout) as response:
+            if response.is_error:
+                raise urllib.error.HTTPError(LATEST_API, response.status_code, response.reason_phrase, None, None)
+            body = read_capped(response.iter_bytes(), MAX_RESPONSE_BYTES)
+        data = json.loads(body.decode("utf-8"))
     else:
         with urllib.request.urlopen(urllib.request.Request(LATEST_API, headers=headers), timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            body = read_capped(iter(lambda: resp.read(65536), b""), MAX_RESPONSE_BYTES)
+        data = json.loads(body.decode("utf-8"))
     version = versions.parse_version(data.get("tag_name")) if isinstance(data, dict) else None
     if not version:
         raise ValueError("最新版本号无法识别")

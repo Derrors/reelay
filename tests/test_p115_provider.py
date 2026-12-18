@@ -585,15 +585,15 @@ class TestQrRoutesShareTheCooldown(unittest.TestCase):
 
         class FakeP115Cookie:
             @staticmethod
-            def login_qrcode_token():
+            def login_qrcode_token(**_kw):
                 return {"state": 1, "data": {"uid": "cu1", "time": 1, "sign": "s"}}
 
             @staticmethod
-            def login_qrcode_scan_status(payload):
+            def login_qrcode_scan_status(payload, **_kw):
                 return {"state": 1, "data": {"status": 2}}
 
             @staticmethod
-            def login_qrcode_scan_result(uid, app):
+            def login_qrcode_scan_result(uid, app, **_kw):
                 return {"state": 1, "data": {"cookie": {"UID": "1_A1_2", "CID": "c", "SEID": "s", "KID": "k"}}}
 
         sdk = fake_sdk(P115Client=FakeP115Cookie)

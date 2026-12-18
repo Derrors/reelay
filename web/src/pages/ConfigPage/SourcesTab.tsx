@@ -37,6 +37,10 @@ const MAIN_SLOTS = ['parser', 'decision'];
 const ADVANCED_SLOTS = ['storage'];
 const multiple = (catalog: Catalog | null, slot: string) => (catalog?.providers[slot]?.length ?? 0) > 1;
 
+// 来源卡片的本地稳定 key 计数器（不入库；后端严格校验未知键，不能把 id 写进配置）。
+let sourceCardSeq = 0;
+const nextSourceCardId = () => `source-card-${++sourceCardSeq}`;
+
 interface SourceCardProps {
   index: number;
   source: Obj;
@@ -270,6 +274,19 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
   const sources = rows(config.sources);
   const defaults = obj(config.defaults);
   const aliases = Object.keys(obj(config.save_dirs));
+  // 卡片稳定身份：来源配置没有可持久化的 id（后端严格校验未知键），这里用本地 id 数组按增删维护，
+  // 编辑来源内容（含 bot 输入）不换 key，避免输入失焦；中间删除时同步移除，防止卡片实例按位置复用携带弹窗状态。
+  const [cardIds, setCardIds] = useState<string[]>(() => Array.from({ length: sources.length }, nextSourceCardId));
+  if (cardIds.length !== sources.length) {
+    // 增长时补齐；因撤销修改/AI 重写而缩短时截断，避免残留尾部 id 被下次 add 静默复用。
+    setCardIds((prev) => {
+      if (prev.length === sources.length) return prev;
+      if (prev.length < sources.length) {
+        return [...prev, ...Array.from({ length: sources.length - prev.length }, nextSourceCardId)];
+      }
+      return prev.slice(0, sources.length);
+    });
+  }
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set([0]));
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [wizard, setWizard] = useState(false);
@@ -282,6 +299,7 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
     // 接入向导起草的来源单独成一张卡片：已在别的卡片上时从那张卡片里拿掉，卡片空了才删，同时重映射展开与高级设置下标
     const name = text(draft.bot).trim().toLowerCase();
     const kept: Obj[] = [];
+    const keptIds: string[] = [];
     const indexMap = new Map<number, number>();
     sources.forEach((s, oldIndex) => {
       const bots = sourceBots(s);
@@ -289,9 +307,11 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
       if (rest.length === bots.length) {
         indexMap.set(oldIndex, kept.length);
         kept.push(s);
+        keptIds.push(cardIds[oldIndex] ?? nextSourceCardId());
       } else if (rest.length) {
         indexMap.set(oldIndex, kept.length);
         kept.push({ ...s, bot: botValue(rest) });
+        keptIds.push(cardIds[oldIndex] ?? nextSourceCardId());
       }
     });
     const nextIndex = kept.length;
@@ -299,6 +319,7 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
       const mapped = indexMap.get(n);
       return mapped === undefined ? [] : [mapped];
     }));
+    setCardIds([...keptIds, nextSourceCardId()]);
     update('sources', [...kept, { ...engines, ...draft }]);
     setExpanded((prev) => new Set([...remap(prev), nextIndex]));
     setOpen(remap);
@@ -316,6 +337,7 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
     });
   };
   const remove = (index: number) => {
+    setCardIds((prev) => prev.filter((_, n) => n !== index));
     update('sources', sources.filter((_, n) => n !== index));
     setExpanded(prev => new Set([...prev].filter(n => n !== index).map(n => (n > index ? n - 1 : n))));
     setOpen(prev => new Set([...prev].filter(n => n !== index).map(n => (n > index ? n - 1 : n))));
@@ -365,7 +387,7 @@ export function SourcesTab({ config, catalog, update }: SourcesTabProps) {
       {wizardDialog}
       {sources.map((source, i) => (
         <SourceCard
-          key={i}
+          key={cardIds[i] ?? i}
           index={i}
           source={source}
           defaults={defaults}

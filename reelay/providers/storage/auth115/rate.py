@@ -17,7 +17,27 @@ log = logging.getLogger("reelay.115auth")
 
 LANES = ("open", "cookie", "share")  # 开放平台接口、cookie 文件接口、分享接口，各自限流
 
+# 所有 115 请求都必须有显式超时：p115client 走的 urllib3_future 默认不设超时（socket 默认无限等待），
+# 半开连接/代理黑洞会把同步工作线程永久卡死，阶段超时也取消不了正在等待线程的调用。
+CONNECT_TIMEOUT = 10      # 建连阶段：黑洞 SYN 要快速失败
+READ_TIMEOUT = 30         # 普通只读接口
+WRITE_TIMEOUT = 60        # 转存/建目录/改名/移动/删除等写接口：115 处理可能更慢
+REFRESH_TIMEOUT = 20      # OAuth 令牌续期
+QR_TIMEOUT = 20           # 扫码申请/换令牌等短接口
+QR_POLL_TIMEOUT = 45      # 扫码状态查询是约 30s 的服务端长轮询，读超时必须大于轮询间隔，否则前端会误判失败并关闭二维码
+
 T = TypeVar("T")
+
+
+def request_timeout(read: float, connect: float = CONNECT_TIMEOUT):
+    """构造 urllib3 的分级超时。
+
+    必须用 ``Timeout(connect=, read=)`` 对象：urllib3_future 不接受 ``(connect, read)`` 元组
+    （会把整个元组当成 connect 值抛 ValueError）；也不要用单个 float，那会把建连超时一并拉长到 read。
+    """
+    from urllib3_future.util.timeout import Timeout
+
+    return Timeout(connect=connect, read=read)
 
 
 class _RateGate:
@@ -130,6 +150,16 @@ class _TrafficMixin:
             def request(self, /, url, method="GET", payload=None, *, async_=False, **kwargs):
                 if async_:
                     raise NotImplementedError("Reelay 只使用同步的 115 客户端（在线程里调用）")
+                # 缺省或显式 None 都按读写分级注入超时：任何经过托管客户端的请求都不允许落到无限等待；
+                # 调用方给了具体超时（如 drive._fetch 的 30s、浏览的 15s）则原样保留。
+                if kwargs.get("timeout") is None:
+                    read = WRITE_TIMEOUT if str(method).upper() in ("POST", "PUT", "DELETE") else READ_TIMEOUT
+                    kwargs["timeout"] = request_timeout(read)
+                # 关掉 urllib3_future 默认的 Retry(total=3)：它在连接/读超时后于库内静默重试，
+                # 绕过本层的分级限流与风控冷却，还会把超时放大数倍。重试统一由项目的 _fetch/Worker 退避掌控。
+                # 显式 None 也按关闭处理：否则 urllib3 会把 None 解析回默认的 3 次重试。
+                if kwargs.get("retries") is None:
+                    kwargs["retries"] = False
                 parent = super(ManagedClient, self)
                 return store._governed(store._request_lane(url),
                                        lambda: parent.request(url, method, payload, async_=False, **kwargs))

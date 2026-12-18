@@ -1,7 +1,6 @@
 import {
   AlertTriangle, ArrowRight, BellPlus, Check, CheckCircle2, FolderTree, Loader2, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
-import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ISubscription } from '@/api/subscriptions';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -33,6 +32,9 @@ interface ScreeningStageProps {
   total: number;
   dirs: string[];
   dirPaths: Record<string, string>;
+  /** 手选保存目录（受控，状态提升到 DashboardPage，供键盘 Enter 与按钮共用）。 */
+  dir: string;
+  onDirChange: (dir: string) => void;
   subscription: ISubscription | null;
   busy: boolean;
   motion?: FrameMotion;
@@ -114,9 +116,8 @@ function SeasonFilmStrip({ item, subscription }: { item: IInboxItem; subscriptio
 
 /** 右侧全幅检片舞台：紧凑承接海报、技术规格、判定依据、消息原文与决策操作栏，不留大片空洞。 */
 export function ScreeningStage({
-  item, index, total, dirs, dirPaths, subscription, busy, motion = 'idle', onOpenDetail, onAct, onSubscribe,
+  item, index, total, dirs, dirPaths, dir, onDirChange, subscription, busy, motion = 'idle', onOpenDetail, onAct, onSubscribe,
 }: ScreeningStageProps) {
-  const [dir, setDir] = useState('');
   const can = (action: TaskActionName) => allows(item.actions, action);
   const manual = item.state === 'need_manual';
   const epText = episodeLabel(item.season, item.episodes, item.episode_pairs);
@@ -318,7 +319,7 @@ export function ScreeningStage({
             {can('approve') && dirs.length > 1 ? (
               <Select
                 value={dir}
-                onValueChange={setDir}
+                onValueChange={onDirChange}
                 aria-label="115 保存目录"
                 className="w-full font-mono text-xs"
                 placeholder={`自动 · ${autoTarget}`}

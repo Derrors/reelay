@@ -20,5 +20,5 @@ export const inboxApi = {
   /** 保存目录：收件箱接口顺带返回，只取 1 条，比读取整份配置轻得多。 */
   saveDirs: () => inboxApi.list('pending_approval', 1).then((r): ISaveDirs => ({ dirs: r.save_dirs, paths: r.save_dir_paths })),
   /** AI 措辞的建议理由（按事实缓存）；AI 不可用时返回空对象。 */
-  advice: (taskIds: string[]) => post<{ items: Record<string, IAdvice> }>('inbox/advice', { task_ids: taskIds }),
+  advice: (taskIds: string[]) => post<{ items: Record<string, IAdvice> }>('inbox/advice', { task_ids: taskIds }, 90_000),
 };

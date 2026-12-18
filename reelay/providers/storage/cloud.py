@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .auth115.errors import failed, raise_if_expired, rejected
+from .drive import ListingIncomplete
 
 CLOUD_EXISTS = 10008   # 云下载里已有同一个链接的任务：115 不会再下一份，文件也不会放进新目录
 CLOUD_DONE = 2         # 任务状态：已完成；小于 0 为失败，其余为等待或下载中
@@ -20,7 +21,12 @@ def _checked(resp, what: str) -> dict:
 
 
 def cloud_tasks(client, hashes: set[str]) -> dict[str, dict]:
-    """115 云下载里这些链接（按哈希）的任务。查询失败时抛出，不返回不全的结果。"""
+    """115 云下载里这些链接（按哈希）的任务。查询失败时抛出，不返回不全的结果。
+
+    翻到服务端声明的末页或空页仍未找全时，未命中的哈希确实不存在，正常返回（调用方据此判断
+    “任务不见了”）；但翻满 CLOUD_PAGES 仍未找全、且服务端可能还有更多页时，抛 ListingIncomplete——
+    此时不能把没找到当成“不存在”，否则会误删仍在下载的任务记录或误判需要重新发送。
+    """
     found: dict[str, dict] = {}
     for page in range(1, CLOUD_PAGES + 1):
         resp = _checked(client.clouddownload_task_list({'page': page}), '查询 115 云下载任务')
@@ -29,8 +35,22 @@ def cloud_tasks(client, hashes: set[str]) -> dict[str, dict]:
             digest = str(task.get('info_hash') or '').lower()
             if digest in hashes:
                 found[digest] = task
-        if not tasks or found.keys() >= hashes or page >= int(resp.get('page_count') or 1):
-            break
+        if found.keys() >= hashes:
+            return found
+        if not tasks:
+            return found  # 空页：后面没有任务了
+        # 只有服务端明确回报了正整数总页数且已到末页，才能断定“未命中即不存在”。
+        # page_count 缺失/非法时不能默认成 1（否则第一页就把可能在后续页的任务判成不存在）：继续翻，
+        # 靠下一个空页或 CLOUD_PAGES 上限收尾。
+        try:
+            page_count = int(resp.get('page_count'))
+        except (TypeError, ValueError):
+            page_count = 0
+        if page_count > 0 and page >= page_count:
+            return found  # 已到服务端声明的末页：结果完整，未命中即不存在
+    if found.keys() < hashes:
+        raise ListingIncomplete(
+            f'云下载任务超过 {CLOUD_PAGES} 页仍未找全（可能还有更多页），不能据此判断任务不存在或删除')
     return found
 
 

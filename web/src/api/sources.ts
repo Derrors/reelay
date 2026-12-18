@@ -114,15 +114,17 @@ export interface IQualityAdvice {
 
 export const sourceApi = {
   /** draft：来源卡片上还没保存的设置（sources[] 的一项），省略时按已保存的来源规则。 */
+  // 这些接口会触发 Telegram 读取或 AI 起草/试解析，可能较慢，统一给 120s。
   testParse: (text: string, urls: string[], source?: string, draft?: Record<string, unknown>) =>
-    post<ITestParseResp>('sources/test-parse', { text, urls, source, draft }),
-  draft: (bot: string, samples: string[]) => post<ISourceDraft>('sources/draft', { bot, samples }),
-  messages: (bot: string, limit = 10) => get<ISourceMessages>(`sources/messages${query({ bot, limit })}`),
-  draftParseRules: (bot: string, samples: string[]) => post<IParseRulesPreview>('sources/parse-rules/draft', { bot, samples }),
+    post<ITestParseResp>('sources/test-parse', { text, urls, source, draft }, 120_000),
+  draft: (bot: string, samples: string[]) => post<ISourceDraft>('sources/draft', { bot, samples }, 120_000),
+  messages: (bot: string, limit = 10) => get<ISourceMessages>(`sources/messages${query({ bot, limit })}`, 120_000),
+  draftParseRules: (bot: string, samples: string[]) =>
+    post<IParseRulesPreview>('sources/parse-rules/draft', { bot, samples }, 120_000),
   previewParseRules: (rules: Record<string, string>, samples: string[]) =>
-    post<IParseRulesPreview>('sources/parse-rules/preview', { rules, samples }),
+    post<IParseRulesPreview>('sources/parse-rules/preview', { rules, samples }, 120_000),
   quality: (days = 30) => get<{ days: number; sources: ISourceQuality[] }>(`sources/quality?days=${days}`),
-  qualityAdvice: (days = 30) => post<IQualityAdvice>(`sources/quality/advice?days=${days}`),
+  qualityAdvice: (days = 30) => post<IQualityAdvice>(`sources/quality/advice?days=${days}`, undefined, 120_000),
   insights: () => get<IInsights>('insights'),
   /** 把来源的确认方式改为 AI 处理（直接写入配置）。 */
   enableAuto: (source: string) => post<{ config: Record<string, unknown>; revision: string }>('insights/auto-approve', { source }),

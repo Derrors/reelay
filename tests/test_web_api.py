@@ -343,16 +343,16 @@ class TestAuth115Api(WebCase):
 
         class FakeP115Cookie:
             @staticmethod
-            def login_qrcode_token():
+            def login_qrcode_token(**_kw):
                 return {"state": 1, "data": {"uid": "cu9", "time": 1, "sign": "s",
                                              "qrcode": "https://115.com/scan/dg-cu9"}}
 
             @staticmethod
-            def login_qrcode_scan_status(payload):
+            def login_qrcode_scan_status(payload, **_kw):
                 return {"state": 1, "data": {"status": 1}}
 
             @staticmethod
-            def login_qrcode_scan_result(uid, app):
+            def login_qrcode_scan_result(uid, app, **_kw):
                 return {"state": 1, "data": {"cookie": {
                     "UID": "1_A1_2", "CID": "c", "SEID": "s", "KID": "k",
                 }}}
@@ -373,7 +373,7 @@ class TestAuth115Api(WebCase):
             waiting = self.client.get(f"/api/auth115/cookie/qr?uid={uid}")
             self.assertEqual(waiting.json()["status"], 1)
             FakeP115Cookie.login_qrcode_scan_status = staticmethod(
-                lambda payload: {"state": 1, "data": {"status": 2}})
+                lambda payload, **_kw: {"state": 1, "data": {"status": 2}})
             with patch.object(self.cred_store, "ping_cookie", return_value="active"):
                 done = self.client.get(f"/api/auth115/cookie/qr?uid={uid}")
             self.assertTrue(done.json()["authenticated"])
@@ -384,16 +384,16 @@ class TestAuth115Api(WebCase):
 
         class FakeP115Open:
             @staticmethod
-            def login_qrcode_token_open(app_id):
+            def login_qrcode_token_open(app_id, **_kw):
                 return {"code": 0, "data": {"uid": "u9", "time": 1, "sign": "s",
                                             "qrcode": "https://115.com/scan/dg-u9"}}
 
             @staticmethod
-            def login_qrcode_scan_status(payload):
+            def login_qrcode_scan_status(payload, **_kw):
                 return {"data": {"status": 2}}
 
             @staticmethod
-            def login_qrcode_access_token_open(uid):
+            def login_qrcode_access_token_open(uid, **_kw):
                 return {"data": {"access_token": "wa", "refresh_token": "wr"}}
 
         fake = type("M", (), {"P115OpenClient": FakeP115Open})()
@@ -418,7 +418,7 @@ class TestAuth115Api(WebCase):
 
         class FakeP115Open:
             @staticmethod
-            def login_qrcode_token_open(app_id):
+            def login_qrcode_token_open(app_id, **_kw):
                 return {"code": 0, "data": {"uid": "u8", "time": 1, "sign": "s",
                                             "qrcode": "https://115.com/scan/dg-u8"}}
 
@@ -427,7 +427,7 @@ class TestAuth115Api(WebCase):
                 raise AssertionError("不能用网页登录的二维码图片")
 
             @staticmethod
-            def login_qrcode_scan_status(payload):
+            def login_qrcode_scan_status(payload, **_kw):
                 return {"state": 1, "code": 0, "data": {}}  # 还没扫码时 115 返回空的 data
 
         expected = io.BytesIO()
@@ -548,6 +548,50 @@ class TestCompression(WebCase):
             resp = self.client.post("/api/ai/models", json={})
         self.assertEqual(resp.status_code, 409)
         self.assertEqual(closed, [True])
+
+
+class TestTaskActionContracts(WebCase):
+    """关键单任务动作端点的认证后 HTTP 契约（B3-4 补盲）。"""
+
+    def _task(self, state, *, share="swabc123", retries=0):
+        store = self.app.state.store
+        ctx = PipelineContext(RawMessage("@test", f"m-{state}-{retries}", "文本"))
+        ctx.parsed = ParsedResource(is_media=True, media_type="movie", title="契约片",
+                                     share_code=share, year=2026)
+        ctx.save_dir_alias = "默认"
+        ctx.state = state
+        ctx.ns("task")["retry_from"] = TaskState.QUEUED.value
+        store.save_task(ctx)
+        if retries:
+            with store._lock, store._conn:
+                store._conn.execute("UPDATE tasks SET retries=? WHERE task_id=?", (retries, ctx.task_id))
+        return ctx
+
+    def test_approve_reject_and_retry_transition(self):
+        approved = self._task(TaskState.PENDING_APPROVAL)
+        resp = self.client.post(f"/api/tasks/{approved.task_id}/approve", json={})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(self.app.state.store.get_task(approved.task_id).state, TaskState.QUEUED)
+
+        rejected = self._task(TaskState.PENDING_APPROVAL)
+        self.assertEqual(self.client.post(f"/api/tasks/{rejected.task_id}/reject").status_code, 200)
+        self.assertEqual(self.app.state.store.get_task(rejected.task_id).state, TaskState.SKIPPED)
+
+        failed = self._task(TaskState.FAILED, retries=1)
+        self.assertEqual(self.client.post(f"/api/tasks/{failed.task_id}/retry").status_code, 200)
+        retried = self.app.state.store.get_task(failed.task_id)
+        self.assertEqual(retried.state, TaskState.QUEUED)
+
+    def test_action_on_unknown_task_is_404(self):
+        self.assertEqual(self.client.post("/api/tasks/does-not-exist/approve", json={}).status_code, 404)
+        self.assertEqual(self.client.post("/api/tasks/does-not-exist/reject").status_code, 404)
+
+    def test_patch_parsed_rejects_invalid_fields_with_422(self):
+        ctx = self._task(TaskState.PENDING_APPROVAL)
+        resp = self.client.patch(f"/api/tasks/{ctx.task_id}/parsed",
+                                 json={"values": {"season": "not-an-int"}})
+        self.assertEqual(resp.status_code, 422, resp.text)
+        self.assertIn("season", resp.json()["detail"])
 
 
 if __name__ == "__main__":

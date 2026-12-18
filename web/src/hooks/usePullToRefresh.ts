@@ -11,6 +11,7 @@ export function usePullToRefresh(enabled: boolean) {
   const [refreshing, setRefreshing] = useState(false);
   const start = useRef<number | null>(null);
   const distance = useRef(0);
+  const holdTimer = useRef<number | null>(null);
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -32,7 +33,12 @@ export function usePullToRefresh(enabled: boolean) {
       if (distance.current >= THRESHOLD) {
         setRefreshing(true);
         requestRefresh();
-        window.setTimeout(() => setRefreshing(false), HOLD_MS);
+        // 连续下拉/重触发前清掉旧的收尾定时器，避免提前把指示器关掉。
+        if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
+        holdTimer.current = window.setTimeout(() => {
+          holdTimer.current = null;
+          setRefreshing(false);
+        }, HOLD_MS);
       }
       distance.current = 0;
       setPull(0);
@@ -46,6 +52,7 @@ export function usePullToRefresh(enabled: boolean) {
       window.removeEventListener('touchmove', onMove);
       window.removeEventListener('touchend', onEnd);
       window.removeEventListener('touchcancel', onEnd);
+      if (holdTimer.current !== null) window.clearTimeout(holdTimer.current);
     };
   }, [enabled]);
 

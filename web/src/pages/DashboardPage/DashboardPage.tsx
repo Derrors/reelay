@@ -19,6 +19,7 @@ import type { ChangeScope } from '@/lib/realtime';
 import { ACTIVE_STATES } from '@/lib/status';
 import { announceSubscription } from '@/lib/subscriptions';
 import { ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, type PostedAction } from '@/lib/taskActions';
+import { describeDeskTarget, focusSelectedQueueItem, resolveDeskShortcut } from '@/lib/shortcuts';
 import type { IInboxItem, ITaskSummary } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 import { adviceKey, advicePending, markSubscribed, withoutTasks, type InboxData, type InboxTab } from '@/pages/InboxPage/inbox';
@@ -32,9 +33,12 @@ interface DeskSnapshot extends InboxData {
   autoSources: ISourceInsight[];
 }
 
+// 检片台每类最多取多少条；超出时提示去批量审批页处理剩余。
+const DESK_QUEUE_LIMIT = 50;
+
 const fetchDesk = (): Promise<DeskSnapshot> => Promise.all([
-  inboxApi.list('pending_approval', 50),
-  inboxApi.list('need_manual', 50),
+  inboxApi.list('pending_approval', DESK_QUEUE_LIMIT),
+  inboxApi.list('need_manual', DESK_QUEUE_LIMIT),
   taskApi.list({ state: ACTIVE_STATES.join(','), limit: 4 }).catch(() => ({ items: [] as ITaskSummary[] })),
   taskApi.list({ state: 'done', limit: 5 }).catch(() => ({ items: [] as ITaskSummary[] })),
   subscriptionApi.list().catch(() => null),
@@ -63,6 +67,7 @@ function MobileQueueChip({ item, selected, onSelect }: { item: IInboxItem; selec
   return (
     <button
       type="button"
+      data-queue-item
       onClick={onSelect}
       aria-current={selected ? 'true' : undefined}
       className={cn(
@@ -110,6 +115,7 @@ function QueueItem({ item, selected, onSelect }: { item: IInboxItem; selected: b
   return (
     <button
       type="button"
+      data-queue-item
       onClick={onSelect}
       aria-current={selected ? 'true' : undefined}
       className={cn(
@@ -159,8 +165,29 @@ function QueueItem({ item, selected, onSelect }: { item: IInboxItem; selected: b
 /** 方案 01 · 胶片检片台（Screening Desk）：桌面端一屏直审待确认与待人工资源，底部承接正在转存与最近入库。 */
 export default function DashboardPage() {
   const { dashboard: d, error: dashError } = useDashboard();
-  const desk = useAsync(fetchDesk, [], '读取检片台数据失败');
+  // 单飞：慢网络下 SSE/下拉刷新可能在一次 fetchDesk（内含 6 个请求）在途时再次触发；
+  // 并发调用共享同一个 Promise，并在结算后若期间又被请求过则补一次，避免叠加请求波次或漏掉最新变化。
+  const deskFlightRef = useRef<Promise<DeskSnapshot> | null>(null);
+  const deskQueuedRef = useRef(false);
+  const reloadDeskRef = useRef<() => void>(() => {});
+  const loadDesk = useCallback(() => {
+    if (deskFlightRef.current) {
+      deskQueuedRef.current = true;
+      return deskFlightRef.current;
+    }
+    const flight = fetchDesk().finally(() => {
+      deskFlightRef.current = null;
+      if (deskQueuedRef.current) {
+        deskQueuedRef.current = false;
+        reloadDeskRef.current();
+      }
+    });
+    deskFlightRef.current = flight;
+    return flight;
+  }, []);
+  const desk = useAsync(loadDesk, [], '读取检片台数据失败');
   const { reload, mutate } = desk;
+  useEffect(() => { reloadDeskRef.current = reload; }, [reload]);
   const [pickedTab, setPickedTab] = useState<InboxTab | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [frameMotion, setFrameMotion] = useState<FrameMotion>('idle');
@@ -168,17 +195,41 @@ export default function DashboardPage() {
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [enablingSource, setEnablingSource] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  // 检片台手选保存目录提升到父层：键盘 Enter 与舞台按钮必须用同一份选择，避免 Enter 静默落自动目录。
+  const [deskDir, setDeskDir] = useState('');
+  const [dirTaskId, setDirTaskId] = useState<string | null>(null);
   const queueListRef = useRef<HTMLDivElement>(null);
   const [rail, setRail] = useState<{ y: number; h: number } | null>(null);
   const [railAnimate, setRailAnimate] = useState(false);
   const dockTimerRef = useRef<number | null>(null);
+  // SSE 在批量入库时约每 1.5s 广播一次 tasks 变化；把实时触发的整台取数做 trailing 合并，
+  // 避免每次都并发 6 个请求。手动操作后的 refresh() 仍走立即 reload，不受此防抖影响。
+  const deskReloadTimerRef = useRef<number | null>(null);
 
   useEffect(() => () => {
     if (dockTimerRef.current !== null) window.clearTimeout(dockTimerRef.current);
+    if (deskReloadTimerRef.current !== null) window.clearTimeout(deskReloadTimerRef.current);
+    deskQueuedRef.current = false;
+    deskFlightRef.current = null;
   }, []);
 
-  const refresh = useCallback(() => { void refreshDashboard(); reload(); }, [reload]);
-  useLiveReload(LIVE_SCOPES, reload);
+  const refresh = useCallback(() => {
+    // 手动刷新时取消尚未触发的防抖补刷，避免刷新后又被残留 timer 再取一次。
+    if (deskReloadTimerRef.current !== null) {
+      window.clearTimeout(deskReloadTimerRef.current);
+      deskReloadTimerRef.current = null;
+    }
+    void refreshDashboard();
+    reload();
+  }, [reload]);
+  const scheduleDeskReload = useCallback(() => {
+    if (deskReloadTimerRef.current !== null) window.clearTimeout(deskReloadTimerRef.current);
+    deskReloadTimerRef.current = window.setTimeout(() => {
+      deskReloadTimerRef.current = null;
+      reload();
+    }, 350);
+  }, [reload]);
+  useLiveReload(LIVE_SCOPES, scheduleDeskReload);
 
   const data = desk.data;
   const pendingItems = useMemo(() => data?.pending_approval.items ?? [], [data]);
@@ -205,6 +256,11 @@ export default function DashboardPage() {
   }, [pendingItems, mutate]);
 
   const queueItems = tab === 'pending_approval' ? pendingItems : manualItems;
+  // 检片台每类最多取 50 条；总数来自 dashboard counts，超出时提示去批量审批页处理剩余。
+  const queueTotal = tab === 'pending_approval' ? d?.counts?.pending_approval : d?.counts?.need_manual;
+  // 必须总数本身超过单页上限才提示：否则乐观移除让 queueItems 暂降、counts 滞后时会误闪黄条。
+  const queueTruncated = typeof queueTotal === 'number'
+    && queueTotal > DESK_QUEUE_LIMIT && queueTotal > queueItems.length;
   const selectedIndex = useMemo(() => {
     if (!queueItems.length) return -1;
     const found = selectedId ? queueItems.findIndex((i) => i.task_id === selectedId) : -1;
@@ -212,6 +268,14 @@ export default function DashboardPage() {
   }, [queueItems, selectedId]);
   const currentItem = selectedIndex >= 0 ? queueItems[selectedIndex] : null;
   const matchedSub = useMemo(() => matchSubscription(currentItem, data?.subscriptions ?? []), [currentItem, data]);
+
+  // 切换条目时把上一条手选的目录清空：渲染期同步（React 推荐的“按 key 重置 state”写法），
+  // 在提交前完成，避免新条目短暂沿用旧目录，也不需要额外 effect。
+  const currentTaskId = currentItem?.task_id ?? null;
+  if (dirTaskId !== currentTaskId) {
+    setDirTaskId(currentTaskId);
+    setDeskDir('');
+  }
 
   // 桌面左侧队列的 35mm 片门滑块：跟踪当前选中条目的位置与高度，J/K 切换时平滑滑移并自动滚动可见
   useLayoutEffect(() => {
@@ -343,34 +407,46 @@ export default function DashboardPage() {
     }
   };
 
-  // 键盘直审快捷键：J / ↓ 下一条、K / ↑ 上一条、Enter 直接转存当前待确认条目
+  // 键盘直审快捷键：J / ↓ 下一条、K / ↑ 上一条、Enter 直接转存当前待确认条目（携带手选目录）。
+  // 判定逻辑抽到 lib/shortcuts.ts 纯函数并单测；这里只负责把 DOM 事件归一化并执行动作。
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (openId || e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.closest('input, textarea, select, [role="dialog"], [contenteditable="true"]') || target.tagName === 'BUTTON')) {
-        return;
-      }
-      if (!queueItems.length) return;
-      if (e.key === 'j' || e.key === 'ArrowDown') {
-        e.preventDefault();
-        selectQueueIndex(Math.min(selectedIndex + 1, queueItems.length - 1));
-      } else if (e.key === 'k' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        selectQueueIndex(Math.max(selectedIndex - 1, 0));
-      } else if (e.key === 'Enter' && currentItem && !busy.has(currentItem.task_id)) {
-        if (tab === 'pending_approval' && allows(currentItem.actions, 'approve')) {
-          e.preventDefault();
-          void act(currentItem, 'approve');
-        } else if (tab === 'need_manual') {
-          e.preventDefault();
-          setOpenId(currentItem.task_id);
+      if (!currentItem) return;
+      const targetInfo = describeDeskTarget(e.target);
+      const hasDialogOpen = openId !== null
+        || Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]'));
+      const action = resolveDeskShortcut({
+        key: e.key,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        isComposing: e.isComposing,
+        target: targetInfo,
+        hasDialogOpen,
+        queueLength: queueItems.length,
+        selectedIndex,
+        busy: busy.has(currentItem.task_id),
+        canApprove: allows(currentItem.actions, 'approve'),
+        tab,
+      });
+      if (action.type === 'none') return;
+      e.preventDefault();
+      if (action.type === 'select') {
+        const focusWasQueue = targetInfo?.queueItem ?? false;
+        selectQueueIndex(action.index);
+        // 鼠标点选后焦点留在旧条目上：键盘切换后把焦点同步到新选中项，避免随后 Enter 触发旧按钮的原生点击。
+        if (focusWasQueue) {
+          requestAnimationFrame(() => focusSelectedQueueItem(document.activeElement));
         }
+      } else if (action.type === 'approve') {
+        void act(currentItem, 'approve', deskDir ? { dir: deskDir } : undefined);
+      } else if (action.type === 'open_detail') {
+        setOpenId(currentItem.task_id);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [queueItems, selectedIndex, currentItem, tab, busy, openId, act, selectQueueIndex]);
+  }, [queueItems, selectedIndex, currentItem, tab, busy, openId, act, selectQueueIndex, deskDir]);
 
   const error = dashError || desk.error;
   const saveDirs: IInboxResp | undefined = data?.pending_approval;
@@ -444,6 +520,15 @@ export default function DashboardPage() {
               </div>
             ) : queueItems.length > 0 ? (
               <>
+                {queueTruncated ? (
+                  <Link
+                    to="/inbox"
+                    className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-warning/10 px-2.5 py-1.5 text-[11.5px] text-warning-ink hover:bg-warning/15"
+                  >
+                    <span>检片台仅显示前 {queueItems.length} 条，共 {queueTotal} 条</span>
+                    <span className="shrink-0 font-semibold">去批量审批 →</span>
+                  </Link>
+                ) : null}
                 <div className="flex gap-2 overflow-x-auto pb-0.5 lg:hidden">
                   {queueItems.map((item, idx) => (
                     <MobileQueueChip
@@ -542,6 +627,8 @@ export default function DashboardPage() {
             total={queueItems.length}
             dirs={saveDirs?.save_dirs ?? []}
             dirPaths={saveDirs?.save_dir_paths ?? {}}
+            dir={deskDir}
+            onDirChange={setDeskDir}
             subscription={matchedSub}
             busy={busy.has(currentItem.task_id)}
             motion={frameMotion}

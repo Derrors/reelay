@@ -61,6 +61,12 @@ MONITOR_INTERVAL = 1.0   # 监控循环间隔（秒）
 PULSE_INTERVAL = 1.0     # 心跳与配置热加载间隔（秒）；心跳内容不变时 store 最多 10 秒写一次库
 DISPATCH_INTERVAL = 0.5  # 投递器查看 Outbox 的间隔（秒）；没有到期的投递时只读一次
 MAX_DELIVERIES = 20      # 同时进行的投递数
+# 监控循环里单个外部调用（凭证探活、目录路径读取）的上限：底层已有 socket 超时（约 30s），
+# 这里是第二道防线，保证任何未预见的挂死都不会让整个监控循环停摆。
+MONITOR_STEP_TIMEOUT_SEC = 120
+# 监控循环超过这么久没有推进完一轮，判定为卡死：常态单轮远小于此（探活本身有间隔节流），
+# 只有连续多轮被超时/挂死拖住才会触发。
+MONITOR_STALL_SEC = 300
 
 
 def retry_delay(count: int) -> float:
@@ -96,6 +102,8 @@ class Worker:
         self._dir_paths_revision: str | None = None  # 已记录目录路径的配置版本
         self._next_dir_paths = 0.0
         self._next_recheck = 0.0
+        # 监控循环最近一次推进完一轮的 monotonic 时刻；None 表示尚未开始。只在内存里，不放进心跳时间戳。
+        self._monitor_at: float | None = None
         self._last_start: float | None = None  # 上一个任务开始转存/整理的时刻（monotonic），供任务间隔使用
 
     @property
@@ -278,12 +286,14 @@ class Worker:
         if fresh.ns("task").get("no_auto_retry"):
             log.info("任务 %s 需人工修正，不自动重试", task_id)
             return
-        count = self.store.bump_retry(task_id)
-        if count <= MAX_AUTO_RETRIES:
-            delay = retry_delay(count)
-            log.info("任务 %s 失败，第 %d 次退避重试（%d 秒后）", task_id, count, delay)
-            self.store.set_state(task_id, retry_from, expected=TaskState.FAILED,
-                                 error=error, not_before=time.time() + delay)
+        result = self.store.schedule_retry(
+            task_id, retry_from, max_retries=MAX_AUTO_RETRIES, delay_for=retry_delay, error=error)
+        if result is None:
+            # 原子事务时任务已不是 FAILED：可能刚被 Web/MCP 人工重试或处理，不能再盲增计数/改状态。
+            return
+        count, scheduled = result
+        if scheduled:
+            log.info("任务 %s 失败，第 %d 次退避重试", task_id, count)
         else:
             log.warning("任务 %s 超过重试上限，保持 FAILED，待人工处理", task_id)
 
@@ -386,7 +396,8 @@ class Worker:
                                      config_revision=self.pipeline.revision,
                                      config_error=self.pipeline.config_error,
                                      inflight=len(self._seen_inflight), concurrency=self.concurrency,
-                                     paused=self.storage_paused, stalled=self.stalled())
+                                     paused=self.storage_paused, stalled=self.stalled(),
+                                     monitor_stalled=self.monitor_stalled())
             except Exception as exc:  # noqa: BLE001 - 偶发的库锁冲突等；连续失败才让进程退出
                 tolerance.failed(exc)
             else:
@@ -396,6 +407,7 @@ class Worker:
     async def _monitor(self) -> None:
         """周期检查：风控冷却、凭证探活、目录路径、待核验转存复查、每日事件。偶发错误记录后继续。"""
         tolerance = Tolerance("Worker 监控循环")
+        self._monitor_at = time.monotonic()
         while not self._stop.is_set():
             try:
                 await self._monitor_once()
@@ -403,7 +415,17 @@ class Worker:
                 tolerance.failed(exc)
             else:
                 tolerance.ok()
+            finally:
+                # 一轮（含其中的超时兜底）结束就推进；只有 _monitor_once 永久卡在某个调用上时才停止更新。
+                self._monitor_at = time.monotonic()
             await asyncio.sleep(MONITOR_INTERVAL)
+
+    def monitor_stalled(self, now: float | None = None) -> bool:
+        """监控循环是否超过 MONITOR_STALL_SEC 没有推进完一轮（探针/目录读取挂死且超时兜底也失效时）。"""
+        if self._monitor_at is None:
+            return False
+        now = time.monotonic() if now is None else now
+        return now - self._monitor_at > MONITOR_STALL_SEC
 
     async def _monitor_once(self) -> None:
         self.check_stalled()
@@ -433,12 +455,14 @@ class Worker:
         try:
             storage = self.pipeline.reg.get_provider("storage", runtime.storage_name(None, cfg))
             for alias, cid in cfg["save_dirs"].items() if hasattr(storage, "dir_path") else ():
-                path = await asyncio.to_thread(storage.dir_path, str(cid))
+                path = await asyncio.wait_for(
+                    asyncio.to_thread(storage.dir_path, str(cid)), timeout=MONITOR_STEP_TIMEOUT_SEC)
                 if path:
                     paths[alias] = {"cid": str(cid), "path": path}
         except Exception as exc:  # noqa: BLE001 - 只影响展示
             if self._next_dir_paths == 0.0:
-                log.warning("读取保存目录的网盘路径失败，页面暂时显示目录别名：%s", exc)
+                # wait_for 超时抛的 TimeoutError 文本为空，退化成异常类型名，避免日志冒号后空白。
+                log.warning("读取保存目录的网盘路径失败，页面暂时显示目录别名：%s", exc or type(exc).__name__)
             self._next_dir_paths = time.time() + 60
             return
         self.store.state_set("kernel", "save_dir_paths", paths)
@@ -537,7 +561,14 @@ class Worker:
         target = self._paused_storage.get("auth")
         storage = self._storage(target)
         if storage is not None and hasattr(storage, "probe_auth"):
-            result = await storage.probe_auth()
+            try:
+                result = await asyncio.wait_for(
+                    storage.probe_auth(), timeout=MONITOR_STEP_TIMEOUT_SEC)
+            except asyncio.TimeoutError:
+                # 探活挂死：交给监控循环的 Tolerance 记录，本轮后续检查下一轮再做，不能卡死整个 _monitor。
+                log.warning("存储 %s 凭证探活超过 %ss 未返回，本轮跳过", target or self._storage_name(),
+                            MONITOR_STEP_TIMEOUT_SEC)
+                raise
             if result.get("pause_reason"):
                 self.pause_storage(result["pause_reason"], storage_name=target)
             elif result.get("resume"):

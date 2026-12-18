@@ -66,8 +66,15 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
             def __exit__(self, *exc):
                 return False
 
-            def read(self):
-                return b'{"results": []}'
+            def read(self, size=-1):
+                # 模拟 urlopen 的分块读取：按 size 返回，读完后返回 b""
+                if not hasattr(self, "_buf"):
+                    self._buf = b'{"results": []}'
+                if size is not None and size > 0:
+                    chunk, self._buf = self._buf[:size], self._buf[size:]
+                else:
+                    chunk, self._buf = self._buf, b""
+                return chunk
 
         with secret_store.override(tmdb_api_key="k"), runtime.scope({"tmdb": {"base_url": "https://tmdb.example/3"}}), \
                 patch("urllib.request.urlopen", side_effect=lambda req, timeout: seen.append(req.full_url) or Resp()):
@@ -168,6 +175,24 @@ class TestTmdbDegrade(unittest.TestCase):
         self.assertTrue(asyncio.run(h.run(ctx)))            # 不阻断
         self.assertFalse(ctx.ns("tmdb")["matched"])  # 未匹配，沿用原标题
         self.assertEqual(ctx.parsed.title, "某片")
+
+
+class TestResponseSizeCap(unittest.TestCase):
+    def test_oversized_response_raises_before_json(self):
+        class BigResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, size=-1):
+                return b"x" * (tmdb.MAX_RESPONSE_BYTES + 1)
+
+        with secret_store.override(tmdb_api_key="k"), \
+                patch("urllib.request.urlopen", return_value=BigResp()):
+            with self.assertRaises(ValueError):
+                tmdb._request("/search/movie", {"query": "x"}, timeout=1)
 
 
 if __name__ == "__main__":

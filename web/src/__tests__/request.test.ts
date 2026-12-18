@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiUrl, ApiError, appUrl, get, onUnauthorized, query } from '@/api/request';
+import { apiUrl, ApiError, appUrl, get, onUnauthorized, query, request } from '@/api/request';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -59,5 +59,31 @@ describe('request 错误处理', () => {
   it('连不上服务时给出中文提示，状态码为 0', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     await expect(get('dashboard')).rejects.toMatchObject({ status: 0, message: '无法连接到服务，请检查网络后重试' });
+  });
+
+  it('超过自定义超时仍未响应时给出「请求超时」', async () => {
+    vi.stubGlobal('fetch', vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      // 模拟真实 fetch：abort 后以 AbortError 拒绝
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    })));
+    await expect(get('slow', 20)).rejects.toMatchObject({ status: 0, message: '请求超时，请稍后重试' });
+  });
+
+  it('自定义超时足够长时，慢响应仍能成功（不会被默认 30s 之外的短值误杀）', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    await expect(get('slow', 200)).resolves.toEqual({ ok: true });
+  });
+
+  it('调用方 signal 主动取消时保留 AbortError，不误报网络/超时', async () => {
+    vi.stubGlobal('fetch', vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    })));
+    const controller = new AbortController();
+    const promise = request('x', { signal: controller.signal });
+    controller.abort();
+    await expect(promise).rejects.toBeInstanceOf(DOMException);
   });
 });

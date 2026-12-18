@@ -52,6 +52,12 @@ class TestVersions(unittest.TestCase):
         with reply({**RELEASE, "tag_name": "nightly"}), self.assertRaises(ValueError):
             releases.fetch_latest()
 
+    def test_oversized_release_response_is_capped(self):
+        huge = io.BytesIO(b"x" * (releases.MAX_RESPONSE_BYTES + 1))
+        with patch("urllib.request.urlopen", return_value=huge):
+            with self.assertRaises(ValueError):
+                releases.fetch_latest()
+
     def test_errors_never_carry_the_raw_exception(self):
         limited = urllib.error.HTTPError(releases.LATEST_API, 403, "rate limited", None, None)
         self.assertIn("限制了查询频率", releases.describe(limited))

@@ -21,10 +21,13 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from . import proxy, runtime, secret_store
+from .io import read_capped
 
 DEFAULT_BASE = "https://api.themoviedb.org/3"
 ACCEPT_SCORE = 0.8          # 年份无冲突时的最低标题相似度
 ACCEPT_SCORE_YEAR = 0.6     # 年份精确一致时放宽的标题相似度
+# TMDB 响应体上限（海报/详情 JSON 远小于此），防止异常或超大响应全量入内存。
+MAX_RESPONSE_BYTES = 2_000_000
 _CACHE: OrderedDict[tuple, tuple[float, Any]] = OrderedDict()
 _CACHE_LOCK = threading.Lock()  # 查询在工作线程里并发执行（asyncio.to_thread）
 _CACHE_TTL = 24 * 3600
@@ -53,12 +56,15 @@ def _request(path: str, params: dict[str, Any], *, timeout: float) -> dict:
     url = f"{base_url()}{path}?" + urllib.parse.urlencode(query)
     via = proxy.url_for("tmdb")
     if via:
-        response = proxy.http_client(via).get(url, headers=headers, timeout=timeout)
-        if response.is_error:  # 与标准库同样的异常；不用 raise_for_status，它的说明里有带 api_key 的完整地址
-            raise urllib.error.HTTPError(path, response.status_code, response.reason_phrase, None, None)
-        return response.json()
+        client = proxy.http_client(via)
+        with client.stream("GET", url, headers=headers, timeout=timeout) as response:
+            if response.is_error:  # 与标准库同样的异常；不用 raise_for_status，它的说明里有带 api_key 的完整地址
+                raise urllib.error.HTTPError(path, response.status_code, response.reason_phrase, None, None)
+            body = read_capped(response.iter_bytes(), MAX_RESPONSE_BYTES)
+        return json.loads(body.decode("utf-8"))
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        body = read_capped(iter(lambda: resp.read(65536), b""), MAX_RESPONSE_BYTES)
+    return json.loads(body.decode("utf-8"))
 
 
 def _cached(key: tuple, loader):

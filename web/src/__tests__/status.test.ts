@@ -64,4 +64,12 @@ describe('Worker 状态', () => {
     expect(workerStatus({ status: 'running', stale: true, stalled: 't1' })).toBe('stale');
     expect(connectionMeta('stalled')).toEqual({ label: '任务卡住', tone: 'danger' });
   });
+
+  it('监控循环卡死同样判为 stalled，心跳过期仍以过期为准', () => {
+    expect(workerStatus({ status: 'running', stale: false, monitor_stalled: true })).toBe('stalled');
+    expect(workerStatus({ status: 'running', stale: true, monitor_stalled: true })).toBe('stale');
+    expect(workerStatus({ status: 'running', stale: false, monitor_stalled: false })).toBe('running');
+    // 任务卡住与监控卡死同时出现时仍是 stalled（文案在界面层区分）
+    expect(workerStatus({ status: 'running', stale: false, stalled: 't1', monitor_stalled: true })).toBe('stalled');
+  });
 });
