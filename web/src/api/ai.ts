@@ -52,9 +52,10 @@ export const aiApi = {
   /** 读取已记住的检测结果（不发请求给模型）。base_url 留空也要传：空串表示官方地址，不传才是已保存的地址。 */
   efforts: (form: ILlmForm) =>
     get<ILlmEfforts>(`ai/efforts?${new URLSearchParams({ base_url: form.base_url ?? '', model: form.model ?? '' })}`),
-  probeEfforts: (form: ILlmForm) => post<ILlmEfforts>('ai/efforts', withKey(form)),
-  models: (form: ILlmForm) => post<{ models: string[] }>('ai/models', withKey(form)),
-  test: (form: ILlmForm) => post<ILlmTest>('ai/test', withKey(form)),
+  // 真实调用模型/编译规则可能很慢（推理模型、长提示），给 120s，避免被默认 30s 误判超时。
+  probeEfforts: (form: ILlmForm) => post<ILlmEfforts>('ai/efforts', withKey(form), 120_000),
+  models: (form: ILlmForm) => post<{ models: string[] }>('ai/models', withKey(form), 120_000),
+  test: (form: ILlmForm) => post<ILlmTest>('ai/test', withKey(form), 120_000),
   usage: (days = 30) => get<ILlmUsage>(`ai/usage?days=${days}`),
-  compileRules: (text: string, scope: string) => post<ICompileResult>('ai/compile-rules', { text, scope }),
+  compileRules: (text: string, scope: string) => post<ICompileResult>('ai/compile-rules', { text, scope }, 120_000),
 };

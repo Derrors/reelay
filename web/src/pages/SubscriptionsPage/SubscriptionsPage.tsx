@@ -193,15 +193,23 @@ export default function SubscriptionsPage() {
   const [query, setQuery] = useState('');
   const [resolved, setResolved] = useState<IResolveResp | null>(null);
   const [searching, setSearching] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // 按动作对象加锁：只禁用正在操作的那一行，不锁整页所有订阅/建议。
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(new Set());
   const [category, setCategory] = useState('');
   const [page, setPage] = useState(0);
   const ignoredPages = Math.max(1, Math.ceil((ignored?.length ?? 0) / IGNORED_PAGE));
   const ignoredPage = Math.min(page, ignoredPages - 1);
 
+  const subKey = (x: { title: string; season: number; tmdbid?: number | null }) =>
+    `sub:${x.tmdbid ?? x.title}:${x.season}`;
+  const ignoredKey = (x: { title: string; tmdbid?: number | null; kind?: string | null }) =>
+    `ign:${x.kind ?? ''}:${x.tmdbid ?? x.title}`;
+  const candidateKey = (c: { tmdbid?: number | null; title: string }) => `cand:${c.tmdbid ?? c.title}`;
+  const isBusy = (key: string) => busyKeys.has(key);
+
   const load = () => { subs.reload(); ignoredWorks.reload(); };
-  const run = async (fn: () => Promise<unknown>, done: string, failed: string) => {
-    setBusy(true);
+  const run = async (key: string, fn: () => Promise<unknown>, done: string, failed: string) => {
+    setBusyKeys((prev) => new Set(prev).add(key));
     try {
       await fn();
       toast.success(done);
@@ -209,7 +217,7 @@ export default function SubscriptionsPage() {
     } catch (e) {
       toast.error(errorMessage(e, failed));
     } finally {
-      setBusy(false);
+      setBusyKeys((prev) => { const next = new Set(prev); next.delete(key); return next; });
     }
   };
 
@@ -225,8 +233,8 @@ export default function SubscriptionsPage() {
     }
   };
 
-  const subscribe = async (item: { title: string; season: number; tmdbid?: number | null; total?: number | null }) => {
-    setBusy(true);
+  const subscribe = async (item: { title: string; season: number; tmdbid?: number | null; total?: number | null }, key: string) => {
+    setBusyKeys((prev) => new Set(prev).add(key));
     try {
       const r = await subscriptionApi.add(item);
       announceSubscription(r.subscription, r.pending);
@@ -236,22 +244,27 @@ export default function SubscriptionsPage() {
     } catch (e) {
       toast.error(errorMessage(e, '订阅失败'));
     } finally {
-      setBusy(false);
+      setBusyKeys((prev) => { const next = new Set(prev); next.delete(key); return next; });
     }
   };
 
   const dismiss = (item: { title: string; season: number; tmdbid: number | null }) => run(
+    subKey(item),
     () => subscriptionApi.dismissSuggestion(item), `不再建议订阅《${item.title}》第 ${item.season} 季`, '操作失败',
   );
   const remove = (item: ISubscription) => run(
+    subKey(item),
     () => subscriptionApi.remove({ title: item.title, season: item.season, tmdbid: item.tmdbid }),
     `已取消订阅《${item.title}》第 ${item.season} 季`, '取消订阅失败',
   );
   const reopen = (item: ISubscription) => run(
+    subKey(item),
     () => subscriptionApi.reopen({ title: item.title, season: item.season, tmdbid: item.tmdbid }),
     `已继续订阅《${item.title}》第 ${item.season} 季`, '操作失败',
   );
-  const restore = (item: IIgnoredWork) => run(() => subscriptionApi.unignoreWork(item), `已恢复接收《${item.title}》`, '恢复失败');
+  const restore = (item: IIgnoredWork) => run(
+    ignoredKey(item), () => subscriptionApi.unignoreWork(item), `已恢复接收《${item.title}》`, '恢复失败',
+  );
 
   const allItems = data?.items ?? [];
   const categories = [...new Set(allItems.map((i) => i.category))];
@@ -266,7 +279,7 @@ export default function SubscriptionsPage() {
     <SubscriptionRow
       key={`${item.tmdbid ?? item.title}-${item.season}`}
       item={item}
-      busy={busy}
+      busy={isBusy(subKey(item))}
       onRemove={() => void remove(item)}
       onReopen={() => void reopen(item)}
     />
@@ -351,8 +364,9 @@ export default function SubscriptionsPage() {
                     key={c.tmdbid}
                     candidate={c}
                     wanted={resolved.query.season}
-                    busy={busy}
-                    onSubscribe={(season, total) => void subscribe({ title: c.title, season, tmdbid: c.tmdbid, total })}
+                    busy={isBusy(candidateKey(c))}
+                    onSubscribe={(season, total) =>
+                      void subscribe({ title: c.title, season, tmdbid: c.tmdbid, total }, candidateKey(c))}
                   />
                 ))}
               </div>
@@ -366,8 +380,9 @@ export default function SubscriptionsPage() {
                     size="sm"
                     variant="outline"
                     className="shrink-0 self-start sm:self-auto"
-                    disabled={busy}
-                    onClick={() => void subscribe({ title: resolved.query.title, season: resolved.query.season ?? 1 })}
+                    disabled={isBusy('title-subscribe')}
+                    onClick={() => void subscribe(
+                      { title: resolved.query.title, season: resolved.query.season ?? 1 }, 'title-subscribe')}
                   >
                     <BellPlus />按片名订阅《{resolved.query.title}》S{String(resolved.query.season ?? 1).padStart(2, '0')}
                   </Button>
@@ -476,8 +491,8 @@ export default function SubscriptionsPage() {
                       <div className="mt-2.5 flex flex-wrap items-center gap-2">
                         <Button
                           size="sm"
-                          disabled={busy}
-                          onClick={() => void subscribe({ title: s.title, season: s.season, tmdbid: s.tmdbid })}
+                          disabled={isBusy(subKey(s))}
+                          onClick={() => void subscribe({ title: s.title, season: s.season, tmdbid: s.tmdbid }, subKey(s))}
                         >
                           <BellPlus />订阅 S{String(s.season).padStart(2, '0')}
                         </Button>
@@ -485,7 +500,7 @@ export default function SubscriptionsPage() {
                           size="sm"
                           variant="ghost"
                           className="text-muted-foreground"
-                          disabled={busy}
+                          disabled={isBusy(subKey(s))}
                           onClick={() => void dismiss({ title: s.title, season: s.season, tmdbid: s.tmdbid })}
                         >
                           不用了
@@ -528,7 +543,7 @@ export default function SubscriptionsPage() {
                             {item.tmdbid ? ` · TMDB #${item.tmdbid}` : ''}
                           </p>
                         </div>
-                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void restore(item)}>
+                        <Button size="sm" variant="outline" disabled={isBusy(ignoredKey(item))} onClick={() => void restore(item)}>
                           <Undo2 />恢复
                         </Button>
                       </div>

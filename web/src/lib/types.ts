@@ -29,6 +29,8 @@ interface IRuntimeHealth {
   inflight?: number;
   /** 执行超时后迟迟停不下来的任务 ID（同步的网盘调用卡住）；健康检查据此判为不健康 */
   stalled?: string | null;
+  /** 后台监控循环（探活/目录路径/复查）长时间未推进；健康检查据此判为不健康 */
+  monitor_stalled?: boolean;
 }
 
 export interface IDelivery {

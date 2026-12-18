@@ -25,6 +25,7 @@ const UpdatePage = lazy(() => import('@/pages/UpdatePage/UpdatePage'));
  *  登录后回到原来的页面。服务端拒绝访问时整页说明原因。页面渲染出错时显示 ErrorFallback（换了地址自动重试）。 */
 function Root() {
   const [needAuth, setNeedAuth] = useState<boolean | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [setup, setSetup] = useState<{ blocked: string | null } | null>(null);
   const [denied, setDenied] = useState('');
   const { pathname } = useLocation();
@@ -32,6 +33,7 @@ function Root() {
   useEffect(() => {
     authApi.status()
       .then((s) => {
+        setAuthRequired(Boolean(s.auth_required));
         if (s.setup_required) setSetup({ blocked: s.setup_blocked ?? null });
         setNeedAuth(s.auth_required && !s.authenticated);
       })
@@ -46,13 +48,15 @@ function Root() {
 
   if (denied) return <AccessDenied message={denied} />;
   if (setup) {
-    return <SetupGate blocked={setup.blocked} onDone={() => { setSetup(null); setNeedAuth(false); }}
-      onExisting={() => { setSetup(null); setNeedAuth(true); }} />;
+    return <SetupGate blocked={setup.blocked} onDone={() => { setSetup(null); setAuthRequired(true); setNeedAuth(false); }}
+      onExisting={() => { setSetup(null); setAuthRequired(true); setNeedAuth(true); }} />;
   }
   if (needAuth === null) return null;
   return (
     <ErrorBoundary FallbackComponent={ErrorFallback} resetKeys={[pathname]}>
-      {needAuth ? <LoginGate onOk={() => setNeedAuth(false)} /> : <Outlet />}
+      {needAuth
+        ? <LoginGate onOk={() => { setAuthRequired(true); setNeedAuth(false); }} />
+        : <Outlet context={{ authRequired }} />}
     </ErrorBoundary>
   );
 }

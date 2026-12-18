@@ -29,6 +29,9 @@ export function onUnauthorized(listener: () => void): () => void {
   return () => { unauthorizedListeners.delete(listener); };
 }
 
+/** 普通接口默认超时：后端/反代接受连接但不响应时，避免 loading 永久停留。慢接口（AI/扫码长轮询）显式传更长值。 */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
 /** FastAPI 的 detail：字符串原样使用；校验错误数组拼成「字段：原因」。 */
 function detailText(detail: unknown): string | null {
   if (typeof detail === 'string') return detail;
@@ -40,17 +43,36 @@ function detailText(detail: unknown): string | null {
   }).join('；');
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<T> {
   const route = path.replace(/^\//, '');
+  // 用内部 AbortController 统一实现超时，并把调用方自带的 signal 转发进来（兼容取消）。
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const externalSignal = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   let response: Response;
   try {
     response = await fetch(apiUrl(route), {
       credentials: 'same-origin',
       ...init,
+      signal: controller.signal,
       headers: { 'Content-Type': 'application/json', ...init?.headers },
     });
-  } catch {
+  } catch (err) {
+    if (timedOut) throw new ApiError('请求超时，请稍后重试', 0);
+    if (externalSignal?.aborted) throw err; // 调用方主动取消，保留 AbortError 语义
     throw new ApiError('无法连接到服务，请检查网络后重试', 0);
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
   if (!response.ok) {
     let message = `请求失败（${response.status}）`;
@@ -69,15 +91,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export const get = <T>(path: string) => request<T>(path);
+export const get = <T>(path: string, timeoutMs?: number) => request<T>(path, undefined, timeoutMs);
 
-const withBody = (method: string) => <T>(path: string, body?: unknown) =>
-  request<T>(path, { method, body: JSON.stringify(body ?? {}) });
+const withBody = (method: string) => <T>(path: string, body?: unknown, timeoutMs?: number) =>
+  request<T>(path, { method, body: JSON.stringify(body ?? {}) }, timeoutMs);
 
 export const post = withBody('POST');
 export const put = withBody('PUT');
 export const patch = withBody('PATCH');
-export const del = <T>(path: string) => request<T>(path, { method: 'DELETE' });
+export const del = <T>(path: string, timeoutMs?: number) =>
+  request<T>(path, { method: 'DELETE' }, timeoutMs);
 
 /** 查询串：跳过空值，没有参数时为空串。 */
 export function query(params: Record<string, string | number | null | undefined>): string {

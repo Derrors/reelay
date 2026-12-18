@@ -3,9 +3,9 @@ import {
   ListChecks, Loader2, LogOut, Menu, Puzzle, RefreshCw, ScrollText, Search, Send, Settings2, Sparkles,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useOutletContext } from 'react-router-dom';
 import { toast } from 'sonner';
 import { authApi } from '@/api/auth';
 import { dashboardApi } from '@/api/dashboard';
@@ -20,7 +20,6 @@ import { CommandMenu } from '@/components/CommandMenu';
 import { ErrorFallback } from '@/components/ErrorFallback';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/sonner';
-import { useAsync } from '@/hooks/useAsync';
 import { isMac, useCommandShortcut } from '@/hooks/useCommandShortcut';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
@@ -82,6 +81,8 @@ function useShellStatus() {
     workerOnline: Boolean(worker && worker.status === 'running' && !worker.stale),
     // 执行超时后仍停不下来的任务（见 core/worker.py 的 stalled）：进程在，但处理可能被拖住
     stalled: worker && !worker.stale ? worker.stalled ?? null : null,
+    // 监控循环本身卡死（探活/目录读取挂死）：与任务卡住区分文案
+    monitorStalled: Boolean(worker && !worker.stale && worker.monitor_stalled),
     // 配置文件改坏了、后台仍按上一份有效配置运行（心跳过期时这条也是旧的，不显示）
     configError: worker && !worker.stale ? worker.config_error ?? null : null,
     loaded: dashboard !== null,
@@ -106,8 +107,9 @@ function CountPill({ count, tone }: { count: number; tone: BadgeKey }) {
   );
 }
 
-/** 点击外部或按 Esc 自动收起的轻浮层容器，用于顶栏「系统脉搏」与「更多」菜单。 */
-function useDismissable(open: boolean, onClose: () => void) {
+/** 点击外部或按 Esc 自动收起的轻浮层容器，用于顶栏「系统脉搏」与「更多」菜单。
+ *  传入 triggerRef 时，Esc 关闭后把焦点归还触发按钮（键盘/读屏可预期）。 */
+function useDismissable(open: boolean, onClose: () => void, triggerRef?: RefObject<HTMLElement | null>) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return undefined;
@@ -115,7 +117,10 @@ function useDismissable(open: boolean, onClose: () => void) {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+        triggerRef?.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -123,7 +128,7 @@ function useDismissable(open: boolean, onClose: () => void) {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, triggerRef]);
   return ref;
 }
 
@@ -139,15 +144,18 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
   const [open, setOpen] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const close = useCallback(() => setOpen(false), []);
-  const boxRef = useDismissable(open, close);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const boxRef = useDismissable(open, close, triggerRef);
 
   const worker = dashboard?.runtime.worker;
   const stalled = worker && !worker.stale ? worker.stalled ?? null : null;
+  const monitorStalled = Boolean(worker && !worker.stale && worker.monitor_stalled);
   const configError = worker && !worker.stale ? worker.config_error ?? null : null;
   const workerStatus = workerStatusOf(worker);
   const failedDeliveries = dashboard?.deliveries.failed ?? 0;
-  const hasIssue = loaded && (!workerOnline || Boolean(stalled) || Boolean(configError) || failedDeliveries > 0
-    || (dashboard?.alerts?.length ?? 0) > 0);
+  const hasIssue = loaded && (!workerOnline || Boolean(stalled) || monitorStalled || Boolean(configError)
+    || failedDeliveries > 0 || (dashboard?.alerts?.length ?? 0) > 0);
 
   const retryDeliveries = async () => {
     setRetrying(true);
@@ -169,9 +177,12 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
   return (
     <div ref={boxRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-controls={panelId}
         aria-label="查看系统运行状态与通知队列"
         className={cn(
           'press inline-flex h-8 items-center gap-2.5 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -188,7 +199,7 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
                 : 'bg-success shadow-[0_0_8px_color-mix(in_srgb,var(--success)_65%,transparent)]',
           )} />
           <span className="font-medium text-foreground/90">
-            {!loaded ? '连接中' : !workerOnline ? '后台未运行' : stalled ? '任务卡住' : '服务在线'}
+            {!loaded ? '连接中' : !workerOnline ? '后台未运行' : stalled ? '任务卡住' : monitorStalled ? '监控卡住' : '服务在线'}
           </span>
         </span>
         {loaded ? (
@@ -199,7 +210,12 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
       </button>
 
       {open ? (
-        <div className="animate-popover-in origin-top-right absolute right-0 top-[calc(100%+8px)] z-50 w-80 rounded-lg bg-popover p-4 ring-1 ring-line-strong shadow-overlay">
+        <div
+          id={panelId}
+          role="dialog"
+          aria-label="系统运行状态与通知队列"
+          className="animate-popover-in origin-top-right absolute right-0 top-[calc(100%+8px)] z-50 w-80 rounded-lg bg-popover p-4 ring-1 ring-line-strong shadow-overlay"
+        >
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
               <Activity className={cn('size-3.5', hasIssue ? 'text-warning-ink' : 'text-success-ink')} />
@@ -249,6 +265,11 @@ function SystemPulsePopover({ dashboard, mode, workerOnline, loaded, received24h
               {stalled ? (
                 <p className="mt-2.5 rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
                   任务 {stalled} 执行超时后仍未结束，请重启主进程（转存已发出的任务重启后只核验、不重发）。
+                </p>
+              ) : null}
+              {!stalled && monitorStalled ? (
+                <p className="mt-2.5 rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
+                  后台监控循环长时间未响应，自动复查与冷却同步可能已暂停，请重启主进程。
                 </p>
               ) : null}
               {configError ? (
@@ -310,15 +331,20 @@ function MoreMenu({ badges, version, update, authRequired, onLogout }: {
   const [open, setOpen] = useState(false);
   const { pathname } = useLocation();
   const close = useCallback(() => setOpen(false), []);
-  const boxRef = useDismissable(open, close);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const boxRef = useDismissable(open, close, triggerRef);
   const insideMore = MORE_NAV.some((item) => pathname.startsWith(item.path));
 
   return (
     <div ref={boxRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        aria-haspopup="menu"
+        aria-controls={menuId}
         className={cn(
           'press relative inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[13px] transition-colors',
           insideMore || open
@@ -332,7 +358,12 @@ function MoreMenu({ badges, version, update, authRequired, onLogout }: {
       </button>
 
       {open ? (
-        <div className="animate-popover-in origin-top-right absolute right-0 top-[calc(100%+8px)] z-50 w-60 rounded-lg bg-popover p-1.5 ring-1 ring-line-strong shadow-overlay">
+        <div
+          id={menuId}
+          role="menu"
+          aria-label="更多功能"
+          className="animate-popover-in origin-top-right absolute right-0 top-[calc(100%+8px)] z-50 w-60 rounded-lg bg-popover p-1.5 ring-1 ring-line-strong shadow-overlay"
+        >
           <div className="space-y-0.5">
             {MORE_NAV.map((item) => {
               const Icon = item.icon;
@@ -341,6 +372,7 @@ function MoreMenu({ badges, version, update, authRequired, onLogout }: {
                 <NavLink
                   key={item.path}
                   to={item.path}
+                  role="menuitem"
                   onClick={close}
                   className={({ isActive }) => cn(
                     'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] transition-colors',
@@ -371,6 +403,7 @@ function MoreMenu({ badges, version, update, authRequired, onLogout }: {
             {authRequired ? (
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => { close(); onLogout(); }}
                 className="press mt-2 flex w-full items-center justify-center gap-1.5 rounded-md py-1.5 text-xs text-muted-foreground hover:bg-destructive/12 hover:text-destructive-ink"
               >
@@ -385,10 +418,11 @@ function MoreMenu({ badges, version, update, authRequired, onLogout }: {
 }
 
 /** 移动端「更多」抽屉里的完整导航清单。 */
-function MobileDrawerContent({ badges, workerOnline, stalled, configError, loaded, version, update, authRequired, onLogout, onNavigate }: {
+function MobileDrawerContent({ badges, workerOnline, stalled, monitorStalled, configError, loaded, version, update, authRequired, onLogout, onNavigate }: {
   badges: Record<BadgeKey, number>;
   workerOnline: boolean;
   stalled: string | null;
+  monitorStalled: boolean;
   configError: string | null;
   loaded: boolean;
   version: string;
@@ -445,14 +479,19 @@ function MobileDrawerContent({ badges, workerOnline, stalled, configError, loade
         ) : null}
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-2">
-            <span className={cn('size-2 rounded-full', !loaded ? 'bg-faint' : workerOnline && !stalled && !configError ? 'bg-success' : 'bg-warning')} />
-            <span>{!loaded ? '连接中' : !workerOnline ? '后台未运行' : stalled ? '有任务卡住' : configError ? '配置文件有误' : '后台运行中'}</span>
+            <span className={cn('size-2 rounded-full', !loaded ? 'bg-faint' : workerOnline && !stalled && !monitorStalled && !configError ? 'bg-success' : 'bg-warning')} />
+            <span>{!loaded ? '连接中' : !workerOnline ? '后台未运行' : stalled ? '有任务卡住' : monitorStalled ? '监控循环卡住' : configError ? '配置文件有误' : '后台运行中'}</span>
           </span>
           {version ? <span className="font-mono text-[11px] text-faint">v{version.replace(/^v/, '')}</span> : null}
         </div>
         {stalled ? (
           <p className="rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
             任务 {stalled} 执行超时后仍未结束，请重启主进程（转存已发出的任务重启后只核验、不重发）。
+          </p>
+        ) : null}
+        {!stalled && monitorStalled ? (
+          <p className="rounded-md bg-destructive/12 px-2.5 py-1.5 text-xs text-destructive-ink">
+            后台监控循环长时间未响应，自动复查与冷却同步可能已暂停，请重启主进程。
           </p>
         ) : null}
         {configError ? (
@@ -480,7 +519,8 @@ export const Layout = () => {
   const openCommand = useCallback(() => { setDrawer(false); setCommand(true); }, []);
   useCommandShortcut(openCommand);
   const update = useUpdateStatus();
-  const auth = useAsync(() => authApi.status(), []);
+  // auth_required 由根路由 Root 请求一次后经 Outlet context 透传，避免 Layout 再发一次 /api/auth/status。
+  const outlet = useOutletContext<{ authRequired?: boolean } | undefined>();
   const { pathname } = useLocation();
   const tabIndex = MOBILE_TABS.findIndex((t) => pathname.startsWith(t.path));
   const pullEnabled = useMediaQuery('(max-width: 1023px)');
@@ -495,7 +535,7 @@ export const Layout = () => {
     }
   };
 
-  const authRequired = Boolean(auth.data?.auth_required);
+  const authRequired = Boolean(outlet?.authRequired);
   const versionTag = status.version ? `v${status.version.replace(/^v/, '')}` : '';
 
   return (
@@ -583,10 +623,10 @@ export const Layout = () => {
         </NavLink>
         <div className="flex items-center gap-1.5">
           <span
-            aria-label={!status.workerOnline ? '后台未运行' : status.stalled ? '有任务卡住' : status.configError ? '配置文件有误' : '后台运行中'}
+            aria-label={!status.workerOnline ? '后台未运行' : status.stalled ? '有任务卡住' : status.monitorStalled ? '监控循环卡住' : status.configError ? '配置文件有误' : '后台运行中'}
             className={cn(
               'mr-1 size-2 rounded-full',
-              !status.loaded ? 'bg-faint' : status.workerOnline && !status.stalled && !status.configError ? 'bg-success' : 'bg-warning',
+              !status.loaded ? 'bg-faint' : status.workerOnline && !status.stalled && !status.monitorStalled && !status.configError ? 'bg-success' : 'bg-warning',
             )}
           />
           <button
@@ -605,6 +645,7 @@ export const Layout = () => {
           badges={status.badges}
           workerOnline={status.workerOnline}
           stalled={status.stalled}
+          monitorStalled={status.monitorStalled}
           configError={status.configError}
           loaded={status.loaded}
           version={status.version}
