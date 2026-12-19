@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-19
+
+### 修复
+
+- 检片台「链路连接状态」中 115 网盘的健康状态文案由「连接正常」统一为「已连接」，与 Telegram 监听、控制 Bot、AI 解析、TMDB 元数据等其他连接行保持一致；检片台、115 连接卡片与设置-连接三处同步生效。
+
 ## [1.7.0] - 2026-12-19
 
 ### 新增
@@ -628,6 +634,7 @@
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
 [Unreleased]: https://github.com/Derrors/reelay/compare/v1.6.5...HEAD
+[1.7.1]: https://github.com/Derrors/reelay/releases/tag/v1.7.1
 [1.7.0]: https://github.com/Derrors/reelay/releases/tag/v1.7.0
 [1.6.5]: https://github.com/Derrors/reelay/releases/tag/v1.6.5
 [1.6.4]: https://github.com/Derrors/reelay/releases/tag/v1.6.4
