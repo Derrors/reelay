@@ -33,12 +33,16 @@ from ...core.registry import register
 log = logging.getLogger("reelay.plugin.episode_tracker")
 
 
+MAX_EPISODE_GAP = 5000
+
+
 def missing_episodes(have: set[int], *, total: int | None, aired: int | None, from_first: bool) -> list[int]:
-    upper = max([*have, total or 0, aired or 0], default=0)
+    valid = {ep for ep in have if 1 <= ep <= MAX_EPISODE_GAP}
+    upper = min(max([*valid, total or 0, aired or 0], default=0), MAX_EPISODE_GAP)
     if not upper:
         return []
-    start = min(have) if (from_first and have) else 1
-    return sorted(set(range(start, upper + 1)) - have)
+    start = min(valid) if (from_first and valid) else 1
+    return sorted(set(range(start, upper + 1)) - valid)
 
 
 def _ago(days: int) -> str:
@@ -199,7 +203,11 @@ class EpisodeTracker(_Base):
         everything = state.items()
         records = {key: value for key, value in everything.items() if key.startswith("series:")}
         muted = {key[len(MUTED):]: value for key, value in everything.items() if key.startswith(MUTED)}
-        stored = services.stored_series()
+        # 先显式刷新外部影视库再读取合并库存；完结判定使用 complete_only=True，
+        # 确保读取到的外部库代次本身完整且可用（与刷新完整性一致），避免在降级/掉盘代次上永久结束订阅
+        ext_fresh = await services.refresh_external_libraries(token=ctx.task_id)
+        stored = services.known_series()
+        completion_stored = services.known_series(complete_only=True) if ext_fresh else services.stored_series()
         targets: dict[tuple[str, int], dict] = {}
         if config.get("track_all", True):
             since = time.time() - float(config.get("lookback_days", 30)) * 86400
@@ -232,7 +240,7 @@ class EpisodeTracker(_Base):
         sub_checks = await asyncio.gather(*(
             self._season_complete(
                 item,
-                works.episodes(stored, works.identity(item["title"], tmdbid=item["tmdbid"]), item["season"]),
+                works.episodes(completion_stored, works.identity(item["title"], tmdbid=item["tmdbid"]), item["season"]),
                 today,
                 fetch_season=fetch_season,
                 semaphore=semaphore,

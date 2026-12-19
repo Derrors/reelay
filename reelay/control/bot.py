@@ -276,12 +276,33 @@ class ControlBot:
         if action == "sub" and ctx:  # 待审批的卡片上，以及批准之后的卡片上
             return await self._subscribe(ctx, card, links)
         # 「忽略」也出现在失败任务的提醒上：那时是不再处理（见下方 operations）
-        if action in ("ok", "to", "dir", "back", "blk", "bly") or (action == "no" and pending):
+        if action in ("ok", "okf", "oku", "okr", "to", "tof", "tou", "tor", "dir", "dirf", "diru", "dirr", "back", "blk", "bly") or (action == "no" and pending):
             if not pending:  # 已在别处处理
                 return (messages.approval_result(card, "stale", ctx.state.value if ctx else None),
                         self._result_buttons(ctx) if ctx else links, None)
+            cur_round = int((ctx.meta.get("task") or {}).get("approval_round") or 0)
+            ext_meta = ctx.meta.get("external_library") or {}
             if action == "dir":
+                if cur_round > 0 or ext_meta.get("unavailable") or (
+                    ext_meta.get("movie_in_library") and ext_meta.get("upgrade_basis") == "mismatch_reconfirm"
+                ):
+                    return (
+                        messages.with_result(card, "ℹ️ 该审批操作对应的确认轮次已失效，请使用最新提示操作"),
+                        self._result_buttons(ctx),
+                        None,
+                    )
                 return None, messages.directory_buttons(task_id, list(self.service.pipeline.cfg["save_dirs"])), None
+            if action in ("dirf", "diru", "dirr"):
+                if not arg.isdigit() or int(arg) != cur_round:
+                    return (
+                        messages.with_result(card, "ℹ️ 该审批操作对应的确认轮次已失效，请使用最新提示操作"),
+                        self._result_buttons(ctx),
+                        None,
+                    )
+                confirm_act = {"dirf": "tof", "diru": "tou", "dirr": "tor"}[action]
+                return None, messages.directory_buttons(
+                    task_id, list(self.service.pipeline.cfg["save_dirs"]), confirm_round=arg, confirm_action=confirm_act
+                ), None
             if action == "back":
                 return None, self._approval_buttons(ctx), None
             if action == "blk":
@@ -542,27 +563,75 @@ class ControlBot:
         return messages.with_result(card, text), links, None
 
     async def decide(self, data: str, card: str | None = None) -> str:
-        """审批：``ok`` 转存、``to:<task>:<目录别名的短键>`` 存到某个保存目录、``no`` 忽略。
+        """审批：``ok`` 转存、``to:<task>:<目录别名的短键>`` 存到某个保存目录、``no`` 忽略；
+        ``okf``/``tof`` 为电影实测画质不符或正片变更时的独立二次确认，
+        ``oku``/``tou`` 为本地影视库索引不可用时忽略核对仍要转存的独立确认。
 
         返回新的卡片内容：card（卡片原文，省略时按任务重新生成）末尾加一行结果。
         """
         action, args = parse_callback(data)
-        task_id, key = (args + ["", ""])[:2]
+        task_id, arg1, arg2 = (args + ["", "", ""])[:3]
         ctx = self.service.store.get_task(task_id)
         card = card or (messages.approval_card(ctx) if ctx else f"<code>{messages.esc(task_id)}</code>")
         target = None
-        if action == "to":
-            target = next((alias for alias in self.service.pipeline.cfg["save_dirs"] if short_key(alias) == key), None)
+        confirm_mismatch = action in ("okf", "tof")
+        confirm_unavailable = action in ("oku", "tou")
+        confirm_round_only = action in ("okr", "tor")
+        approval_round: int | None = None
+        if action in ("to", "tof", "tou", "tor"):
+            target = next((alias for alias in self.service.pipeline.cfg["save_dirs"] if short_key(alias) == arg1), None)
             if target is None:  # 目录改名或删掉了
                 return messages.approval_result(card, "stale")
+        if action in ("okf", "oku", "okr"):
+            if not arg1.isdigit():
+                return messages.approval_result(card, "stale")
+            approval_round = int(arg1)
+        elif action in ("tof", "tou", "tor"):
+            if not arg2.isdigit():
+                return messages.approval_result(card, "stale")
+            approval_round = int(arg2)
         try:
             if action == "no":
                 await self.service.reject(task_id)
+            elif confirm_mismatch:
+                await self.service.approve(
+                    task_id,
+                    save_dir_alias=target,
+                    confirm_mismatch=True,
+                    approval_round=approval_round,
+                )
+            elif confirm_unavailable:
+                await self.service.approve(
+                    task_id,
+                    save_dir_alias=target,
+                    confirm_unavailable=True,
+                    approval_round=approval_round,
+                )
+            elif confirm_round_only:
+                await self.service.approve(
+                    task_id,
+                    save_dir_alias=target,
+                    approval_round=approval_round,
+                )
             else:
                 await self.service.approve(task_id, save_dir_alias=target)
-        except (ConflictError, NotFoundError):
+        except ConflictError as exc:
             current = self.service.store.get_task(task_id)
+            if current and current.state == TaskState.PENDING_APPROVAL and action != "no":
+                ext = current.meta.get("external_library") or {}
+                cur_round = int((current.meta.get("task") or {}).get("approval_round") or 0)
+                if (
+                    confirm_mismatch
+                    or confirm_unavailable
+                    or confirm_round_only
+                    or cur_round > 0
+                    or bool(ext.get("unavailable"))
+                    or (ext.get("movie_in_library") and ext.get("upgrade_basis") == "mismatch_reconfirm")
+                ):
+                    return messages.with_result(card, f"ℹ️ {messages.esc(exc)}")
             return messages.approval_result(card, "stale", current.state.value if current else None)
+        except NotFoundError:
+            return messages.approval_result(card, "stale")
         return messages.approval_result(card, "rejected" if action == "no" else "approved", target=target)
 
     def _is_owner(self, event) -> bool:

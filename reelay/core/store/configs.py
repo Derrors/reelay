@@ -51,6 +51,68 @@ class ConfigSnapshotRepository(Database):
             return None
         return self._cache_config(revision, json.loads(row["config"]))
 
+    @_locked
+    def active_task_configs(self) -> list[dict[str, Any]]:
+        """所有尚未终结（含可人工重试的 FAILED）的任务引用的配置快照，供外部影视库 GC 保留对应代次。"""
+        rows = self._conn.execute(
+            """
+            SELECT DISTINCT c.config
+            FROM config_snapshots c
+            JOIN tasks t ON json_extract(t.snapshot, '$.meta.runtime.revision') = c.revision
+            WHERE t.state NOT IN ('done', 'skipped')
+            """
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                cfg = json.loads(row["config"])
+            except ValueError:
+                continue
+            if isinstance(cfg, dict):
+                out.append(cfg)
+        return out
+
+    @_locked
+    def active_config_state(self) -> dict[str, Any] | None:
+        """存储中最新的权威配置修订状态 ``{"revision": str, "seq": int, "at": float}``。"""
+        row = self._conn.execute(
+            "SELECT value FROM plugin_state WHERE plugin=? AND key=?",
+            ("__config__", "authoritative"),
+        ).fetchone()
+        if not row or not row["value"]:
+            return None
+        try:
+            data = json.loads(row["value"])
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def record_active_config(self, revision: str) -> int:
+        """原子记录最新生效的权威配置修订与单调递增序号，供跨进程识别过时配置回调。"""
+        now = time.time()
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT value FROM plugin_state WHERE plugin=? AND key=?",
+                ("__config__", "authoritative"),
+            ).fetchone()
+            cur_seq = 0
+            cur_rev = None
+            if row and row["value"]:
+                try:
+                    prev = json.loads(row["value"])
+                    if isinstance(prev, dict):
+                        cur_seq = int(prev.get("seq") or 0)
+                        cur_rev = prev.get("revision")
+                except ValueError:
+                    pass
+            next_seq = cur_seq if (cur_rev == revision and cur_seq > 0) else (cur_seq + 1)
+            payload = json.dumps({"revision": revision, "seq": next_seq, "at": now}, ensure_ascii=False)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO plugin_state VALUES (?,?,?,?)",
+                ("__config__", "authoritative", payload, now),
+            )
+            return next_seq
+
     def _cache_config(self, revision: str, config: dict[str, Any]) -> dict[str, Any]:
         """放进最近使用的缓存并按容量淘汰；调用方须已持锁（缓存与连接一样被多个线程共用）。"""
         cache: OrderedDict = self._config_cache

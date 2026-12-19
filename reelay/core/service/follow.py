@@ -23,13 +23,17 @@ log = logging.getLogger("reelay.service")
 GENRES = ("subscriptions", "genres")
 
 
+MAX_EPISODE_GAP = 5000
+
+
 def aired_gaps(have: list[int], aired: int | None) -> list[int]:
     """订阅页显示的缺集：第 1 集到已播出的最后一集（不知道播出进度时到已入库的最后一集）中还没入库的。
 
     按当前入库情况现算，不用每日巡检的缓存（巡检之后新入库的集不会再显示为缺）；还没播出的集不算缺。
     """
-    upper = max([aired or 0, *have], default=0)
-    stored = set(have)
+    valid = [ep for ep in have if 1 <= ep <= MAX_EPISODE_GAP]
+    upper = min(max([aired or 0, *valid], default=0), MAX_EPISODE_GAP)
+    stored = set(valid)
     return [ep for ep in range(1, upper + 1) if ep not in stored]
 
 
@@ -44,7 +48,7 @@ class FollowMixin(ServiceBase):
         不会按订阅自动放行的来源。"""
         cfg = self.get_config()
         subs = self.store.subscriptions()
-        stored = self.store.stored_series()
+        stored = self.pipeline.known_series()
         report = (self.pipeline.query("episode_report") or {}).get("series", {})
         meta = self.store.subscription_metadata(
             [item["tmdbid"] for item in subs if item["tmdbid"]],

@@ -105,13 +105,23 @@ class Registry:
         return ([obj for entries in self.providers.values() for obj in entries.values()]
                 + [obj for groups in (self.hooks, self.listeners) for items in groups.values() for obj in items])
 
-    def capability(self, capability: str, config: dict | None = None) -> Callable[..., Any] | None:
-        """已启用扩展在 ``provides``（能力名 → 方法名）里声明的能力，如失败解释、缺集报告、控制 Bot 按钮。"""
+    def capabilities(self, capability: str, config: dict | None = None) -> list[Callable[..., Any]]:
+        """所有已启用扩展在 ``provides`` 里声明的同一能力（如多个外部影视库源并存时依次调用）。"""
+        found: list[Callable[..., Any]] = []
+        seen: set[int] = set()
         for obj in self.instances():
+            if id(obj) in seen:
+                continue
             method = (getattr(obj, "provides", None) or {}).get(capability)
             if method and self.is_enabled(obj, config):
-                return getattr(obj, method)
-        return None
+                seen.add(id(obj))
+                found.append(getattr(obj, method))
+        return found
+
+    def capability(self, capability: str, config: dict | None = None) -> Callable[..., Any] | None:
+        """已启用扩展在 ``provides``（能力名 → 方法名）里声明的能力，如失败解释、缺集报告、控制 Bot 按钮。"""
+        found = self.capabilities(capability, config)
+        return found[0] if found else None
 
     def action(self, name: str, action: str) -> Callable[[dict], Any] | None:
         """扩展在 ``ui_actions`` 里声明的动作（供管理台调用的普通方法）；未声明的方法一律取不到。"""

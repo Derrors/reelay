@@ -185,8 +185,9 @@ def _episodes(ctx: PipelineContext) -> str | None:
 
 
 def approval_target(ctx: PipelineContext) -> str:
-    """不手动改目录时将存入的位置（含二级分类，主进程读到网盘路径后是真实路径）。"""
-    return (ctx.meta.get("library", {}).get("preview") or ctx.save_dir_alias
+    """不手动改目录时将存入的位置（已固定目录优先，含二级分类，主进程读到网盘路径后是真实路径）。"""
+    lib = ctx.meta.get("library") or {}
+    return (lib.get("pinned") or lib.get("preview") or ctx.save_dir_alias
             or ctx.source_rule.get("save_to", "默认"))
 
 
@@ -200,6 +201,24 @@ def approval_card(ctx: PipelineContext, target: str | None = None) -> str:
     share = meta.get("share") or {}
     if share.get("status") in ("unavailable", "issue") and share.get("note"):
         warnings.append(share["note"])
+    ext_meta = meta.get("external_library") or {}
+    if ext_meta.get("upgrade_basis") == "mismatch_reconfirm":
+        actual = ext_meta.get("actual_resolution") or "未知"
+        base = ext_meta.get("existing_resolution") or "库中版本"
+        actual_file = ext_meta.get("actual_file") or ""
+        file_part = f"「{actual_file}」" if actual_file else ""
+        if ext_meta.get("mismatch_changed"):
+            warnings.append(
+                f"分享正片已变更：实际选中{file_part}（{actual}），与上次二次确认的文件不一致；如仍要转存请点击下方「仍要转存」"
+            )
+        else:
+            warnings.append(
+                f"实测画质不符：实际正片{file_part}为 {actual}，未高于库中版本（{base}）；如仍要转存请点击下方「仍要转存」"
+            )
+    elif ext_meta.get("unavailable"):
+        warnings.append(
+            "本地影视库当前索引不可用，无法核对库中已有版本（可能包含已入库内容或更低画质）；如仍要转存请点击下方「忽略核对仍转存」"
+        )
     if ctx.parsed and not ctx.parsed.share_code and ctx.parsed.ed2k:
         warnings.append("电驴链接：由 115 云下载，115 已有的文件几秒就到，冷门的可能要等很久")
     if warnings:
@@ -442,13 +461,44 @@ def link_buttons(ctx: PipelineContext) -> Buttons:
 
 
 def approval_buttons(ctx: PipelineContext, *, subscribed: bool = False) -> Buttons:
-    """转存、忽略、换目录、修正、追剧并转存（可订阅且还没订阅的剧）、不再接收、TMDB 详情，两个一行。"""
+    """转存、忽略、换目录、修正、追剧并转存（可订阅且还没订阅的剧）、不再接收、TMDB 详情，两个一行。
+
+    实测画质不符/正片变更退回二次确认时使用 ``okf:<tid>:<round>`` / ``dirf:<tid>:<round>``，
+    本地影视库索引不可用时使用 ``oku:<tid>:<round>`` / ``diru:<tid>:<round>``，
+    与普通 ``ok:<tid>`` 彻底区分，确保旧卡片回调不会扩大授权范围。
+    """
     from .subscriptions import subscribable
     tid = ctx.task_id
-    items = [("✅ 转存", callback("ok", tid)), ("🚫 忽略", callback("no", tid)), ("📂 换目录", callback("dir", tid)),
-             ("✏️ 修正", callback("fx", tid))]
-    if subscribable(ctx) and not subscribed:
-        items.append(("🔔 追剧并转存", callback("sub", tid)))
+    ext_meta = ctx.meta.get("external_library") or {}
+    current_round = int((ctx.meta.get("task") or {}).get("approval_round") or 0)
+    round_str = str(current_round)
+    if ext_meta.get("movie_in_library") and ext_meta.get("upgrade_basis") == "mismatch_reconfirm":
+        items = [
+            ("⚠️ 仍要转存", callback("okf", tid, round_str)),
+            ("🚫 忽略", callback("no", tid)),
+            ("📂 换目录", callback("dirf", tid, round_str)),
+            ("✏️ 修正", callback("fx", tid)),
+        ]
+    elif ext_meta.get("unavailable"):
+        items = [
+            ("⚠️ 忽略核对仍转存", callback("oku", tid, round_str)),
+            ("🚫 忽略", callback("no", tid)),
+            ("📂 换目录", callback("diru", tid, round_str)),
+            ("✏️ 修正", callback("fx", tid)),
+        ]
+    elif current_round > 0:
+        confirm_label = "✅ 确认洗版转存" if ext_meta.get("ask_upgrade") else "✅ 确认转存"
+        items = [
+            (confirm_label, callback("okr", tid, round_str)),
+            ("🚫 忽略", callback("no", tid)),
+            ("📂 换目录", callback("dirr", tid, round_str)),
+            ("✏️ 修正", callback("fx", tid)),
+        ]
+    else:
+        items = [("✅ 转存", callback("ok", tid)), ("🚫 忽略", callback("no", tid)), ("📂 换目录", callback("dir", tid)),
+                 ("✏️ 修正", callback("fx", tid))]
+        if subscribable(ctx) and not subscribed:
+            items.append(("🔔 追剧并转存", callback("sub", tid)))
     items.append(("⛔ 不再接收", callback("blk", tid)))
     items += [button for row in link_buttons(ctx) for button in row]
     return [items[i:i + 2] for i in range(0, len(items), 2)]
@@ -483,9 +533,13 @@ def correction_buttons(task_id: str) -> Buttons:
     return [[("🔄 重新识别", callback("rp", task_id)), ("✖️ 不改了", callback("fxn", task_id))]]
 
 
-def directory_buttons(task_id: str, aliases: list[str]) -> Buttons:
+def directory_buttons(task_id: str, aliases: list[str], *, confirm_round: str | None = None,
+                      confirm_action: str = "tof") -> Buttons:
     """「换目录」展开后的保存目录（按别名的短键回调：别名可能很长，目录增删后序号会变），两个一行，最后是返回。"""
-    items = [(f"📁 {alias}", callback("to", task_id, short_key(alias))) for alias in aliases]
+    if confirm_round is not None:
+        items = [(f"📁 {alias}", callback(confirm_action, task_id, short_key(alias), confirm_round)) for alias in aliases]
+    else:
+        items = [(f"📁 {alias}", callback("to", task_id, short_key(alias))) for alias in aliases]
     return [items[i:i + 2] for i in range(0, len(items), 2)] + [[("↩ 返回", callback("back", task_id))]]
 
 

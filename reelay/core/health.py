@@ -20,6 +20,7 @@ import urllib.request
 from pathlib import Path
 
 MAX_AGE = 30  # 心跳超过这么多秒没有更新就算停了（心跳内容不变时最多 10 秒写一次）
+WORKER_STATUS_RUNNING = "running"  # Worker 正常运行时写入的心跳状态（health / worker / 插件共用）
 
 
 def check_worker(db_path: str | Path, *, max_age: float = MAX_AGE) -> bool:
@@ -41,7 +42,7 @@ def check_worker(db_path: str | Path, *, max_age: float = MAX_AGE) -> bool:
         payload = json.loads(worker[0])
     except ValueError:
         return False
-    return (payload.get("status") == "running"
+    return (payload.get("status") == WORKER_STATUS_RUNNING
             and not payload.get("stalled")
             and not payload.get("monitor_stalled"))
 

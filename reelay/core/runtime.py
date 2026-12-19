@@ -18,9 +18,16 @@ Pipeline 用 ContextVar 注入当前任务的配置和内核服务，协程和 t
 
 from __future__ import annotations
 
-from typing import Any
+import inspect
+import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
+
+from . import works
+
+log = logging.getLogger("reelay.runtime")
 
 # 进程当前的有效配置（Pipeline 设置）：不在任务作用域里的调用（如 Web 发起的 TMDB 查询）读系统配置用
 _PROCESS: dict[str, Any] = {}
@@ -54,6 +61,14 @@ class Services:
         self.store = store
         self._targets = notify_targets
         self._registry = registry
+        self._known_series_cache: tuple[Any, Any, list[dict[str, Any]]] | None = None
+
+    def data_dir(self) -> Path | None:
+        """当前 Store 所在的数据目录（内存库返回 None，供扩展把大索引文件写在数据目录下）。"""
+        db_path = getattr(self.store, "db_path", None)
+        if not db_path or db_path == ":memory:":
+            return None
+        return Path(db_path).resolve().parent
 
     def notify(self, text: str, *, key: str = "plugin", html: bool = False, buttons: list | None = None) -> None:
         targets = self._targets()
@@ -86,6 +101,177 @@ class Services:
         method = self._registry.capability(capability, get_config()) if self._registry is not None else None
         return method(*args, **kwargs) if method else None
 
+    def query_all(self, capability: str, *args: Any, **kwargs: Any) -> list[Any]:
+        """调用所有已启用的扩展声明的同一能力（单个扩展失败会被隔离并记日志）。"""
+        if self._registry is None:
+            return []
+        results: list[Any] = []
+        for method in self._registry.capabilities(capability, get_config()):
+            try:
+                value = method(*args, **kwargs)
+            except Exception as exc:  # noqa: BLE001 - 外部扩展失败隔离
+                log.warning("调用扩展能力 %s 失败（已隔离）：%s", capability, exc)
+                continue
+            if value is not None:
+                results.append(value)
+        return results
+
+    def external_libraries(self) -> list[dict[str, Any]]:
+        """所有已启用的外部影视库插件返回的只读库存快照。"""
+        if self.store is None:
+            return []
+        return [snap for snap in self.query_all("external_library") if isinstance(snap, dict)]
+
+    def external_library_view(self) -> dict[str, Any]:
+        """单次原子读取全部已启用外部影视库快照，同时产出电影、剧集与可用性判定，杜绝跨代次拼装。"""
+        snaps = self.external_libraries()
+        movies: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        series: list[dict[str, Any]] = []
+        movie_unavailable = False
+        episode_unavailable = False
+        for snap in snaps:
+            policy = snap.get("policy") or {}
+            if snap.get("unavailable"):
+                if policy.get("movie_policy", "skip_same_or_lower") != "off":
+                    movie_unavailable = True
+                if bool(policy.get("dedup_episodes", True)):
+                    episode_unavailable = True
+            if policy.get("movie_policy", "skip_same_or_lower") != "off":
+                for entry in snap.get("movies") or ():
+                    movies.append((entry, policy))
+            if policy.get("dedup_episodes", True):
+                allow_upgrade = bool(policy.get("upgrade_better_quality", False))
+                for entry in snap.get("series") or ():
+                    series.append({**entry, "upgrade_better_quality": allow_upgrade})
+        return {
+            "snaps": snaps,
+            "movies": movies,
+            "series": series,
+            "movie_unavailable": movie_unavailable,
+            "episode_unavailable": episode_unavailable,
+        }
+
+    def external_series(self) -> list[dict[str, Any]]:
+        """外部影视库中参与剧集去重与订阅进度的（作品, 季）列表（每条附带其所属扩展的洗版策略）。"""
+        return self.external_library_view()["series"]
+
+    async def refresh_external_libraries(self, *, token: str | None = None) -> bool:
+        """显式触发所有已启用外部影视库的同步刷新，返回是否全部成功且未降级为保留旧快照。"""
+        if self._registry is None:
+            return True
+        all_fresh = True
+        for method in self._registry.capabilities("external_library_refresh", get_config()):
+            try:
+                params = inspect.signature(method).parameters
+                res = method(token=token) if "token" in params else method()
+                if inspect.isawaitable(res):
+                    res = await res
+                if res is False:
+                    all_fresh = False
+            except Exception as exc:  # noqa: BLE001 - 外部扩展失败隔离，但标记本轮外部库存不可信
+                log.warning("刷新外部影视库失败（已隔离）：%s", exc)
+                all_fresh = False
+        return all_fresh
+
+    def external_libraries_unavailable(self, *, for_movie: bool = False, for_episode: bool = False) -> bool:
+        """是否存在已启用且参与当前去重策略的外部影视库尚未就绪/对应配置代次不可用。"""
+        for snap in self.external_libraries():
+            if not snap.get("unavailable"):
+                continue
+            policy = snap.get("policy") or {}
+            if for_movie and policy.get("movie_policy", "skip_same_or_lower") != "off":
+                return True
+            if for_episode and bool(policy.get("dedup_episodes", True)):
+                return True
+        return False
+
+    def active_task_configs(self) -> list[dict[str, Any]]:
+        """所有尚未终结的任务引用的配置快照，供外部库 GC 保留对应索引代次。"""
+        if self.store is None or not hasattr(self.store, "active_task_configs"):
+            return []
+        return self.store.active_task_configs()
+
+    def active_config_seq(self) -> int:
+        """当前存储中最新权威配置的递增序号（供跨进程异步请求防过时回调误取消）。"""
+        if self.store is None or not hasattr(self.store, "active_config_state"):
+            return 0
+        state = self.store.active_config_state()
+        return int(state.get("seq") or 0) if isinstance(state, dict) else 0
+
+    def known_series(
+        self,
+        *,
+        complete_only: bool = False,
+        _snaps: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """合并后的已知剧集库存（Reelay 自身入库 ∪ 外部影视库），只读且带进程内缓存。
+
+        ``complete_only=True`` 时仅合并完整且可用的外部库快照（供每日订阅完结判定使用，避免读取到降级/不完整代次）。
+        传入 ``_snaps`` 时复用调用方同一次采集的外部库快照，避免同次决策/核验跨代次拼装。
+        """
+        if self.store is None:
+            return []
+        internal = self.store.stored_series()
+        raw_snaps = self.external_libraries() if _snaps is None else _snaps
+        snaps = [
+            snap for snap in raw_snaps
+            if (snap.get("policy") or {}).get("dedup_episodes", True)
+            and (not complete_only or (not snap.get("unavailable") and snap.get("complete", True) is True))
+        ]
+        if not snaps:
+            return [{**entry, "episodes": frozenset(entry["episodes"])} for entry in internal]
+        ext_sig = (
+            complete_only,
+            tuple(
+                (snap.get("plugin"), snap.get("version"), bool((snap.get("policy") or {}).get("upgrade_better_quality", False)))
+                for snap in snaps
+            ),
+        )
+        cached = self._known_series_cache
+        if not complete_only and cached is not None and cached[0] is internal and cached[1] == ext_sig:
+            return cached[2]
+        external = [
+            {**entry, "upgrade_better_quality": bool((snap.get("policy") or {}).get("upgrade_better_quality", False))}
+            for snap in snaps for entry in (snap.get("series") or ())
+        ]
+        merged = works.merge_series(internal, external)
+        frozen = [{**entry, "episodes": frozenset(entry["episodes"])} for entry in merged]
+        if not complete_only:
+            self._known_series_cache = (internal, ext_sig, frozen)
+        return frozen
+
+    def external_movies(self) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """外部影视库电影清单与对应策略：``[(movie_entry, policy), ...]``。"""
+        out: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for snap in self.external_libraries():
+            policy = snap.get("policy") or {}
+            for item in snap.get("movies") or ():
+                out.append((item, policy))
+        return out
+
+    def external_library_groups(self) -> list[dict[str, Any]]:
+        """外部影视库中开启了「合并展示到媒体库」的作品分组列表。"""
+        out: list[dict[str, Any]] = []
+        for snap in self.external_libraries():
+            policy = snap.get("policy") or {}
+            if not policy.get("merge_into_library", True):
+                continue
+            out.extend(snap.get("groups") or ())
+        return out
+
+    def external_artwork(self, token: str) -> tuple[Path, tuple[str, ...], str] | None:
+        """通过扩展提供的 ``external_artwork`` 能力按白名单 token 解析 ``(可信根路径, 相对路径段, 固定 MIME)``。"""
+        for found in self.query_all("external_artwork", token):
+            if (
+                isinstance(found, tuple)
+                and len(found) == 3
+                and isinstance(found[0], Path)
+                and isinstance(found[1], tuple)
+                and isinstance(found[2], str)
+            ):
+                return found
+        return None
+
     def subscriptions(self) -> list[dict[str, Any]]:
         return self.store.subscriptions()
 
@@ -99,6 +285,10 @@ class Services:
         """按（作品, 季）汇总的已入库集：[{work, name, season, episodes}]；某部作品某一季用 works.episodes 查。"""
         # Store 对这份汇总做了缓存并共享给内部调用方；给插件的是副本，插件改动不会影响其他人
         return [{**entry, "episodes": set(entry["episodes"])} for entry in self.store.stored_series()]
+
+    def stored_episode_task_ids(self, work: dict[str, Any]) -> list[str]:
+        """这部作品在内核 dedup 中已有记录的 task_id 列表（用于洗版审批绑定基线）。"""
+        return self.store.stored_episode_task_ids(work) if self.store is not None else []
 
     def save_task(self, ctx) -> None:
         """持久化任务快照（供有中途检查点需求的 Hook 使用，避免直接访问内部 store）。"""

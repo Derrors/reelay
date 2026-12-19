@@ -234,10 +234,10 @@ class P115Storage(ShareStorage):
         client = self._require_client()
         return P115Drive(client, self._auth, self._filesystem(client))
 
-    def inspect_share(self, parsed, *, describe: bool) -> dict[str, Any]:
+    def inspect_share(self, parsed, *, describe: bool, tmdb_ns: dict | None = None) -> dict[str, Any]:
         """只读查询分享：是否过期、取消或违规；describe 时再列出分享，按文件名得到季、集与大小（见 describe_share）。"""
         if not parsed.share_code and parsed.ed2k:
-            return describe_ed2k(parsed)
+            return describe_ed2k(parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_ed2k(parsed)
         client = self._require_client()
         problem, entries, complete = share_check(client, parsed.share_code, parsed.receive_code)
         if problem:
@@ -246,7 +246,9 @@ class P115Storage(ShareStorage):
         extra = share_root_facts(entries, complete)
         if not describe:
             return {'status': 'available', **extra}
-        return {**describe_share(P115Share(client, parsed.share_code, parsed.receive_code), parsed), **extra}
+        share_fs = P115Share(client, parsed.share_code, parsed.receive_code)
+        described = describe_share(share_fs, parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_share(share_fs, parsed)
+        return {**described, **extra}
 
     def browse(self, cid: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
         """管理台选目录：列出 cid 下的子目录（分页）与面包屑。"""
