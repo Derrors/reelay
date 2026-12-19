@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Reelay">
+  <rect width="128" height="128" rx="26" fill="#F6B83D"/>
+  <path fill="#17191A" d="M29 56C26 38 29 21 34 12L51 24Q64 20 78 26L96 15Q102 33 99 56Q89 55 85 62H43Q39 55 29 56Z"/>
+  <g transform="rotate(5 64 36.6)">
+    <circle cx="51.5" cy="36.6" r="7.8" fill="#FFF4D9"/>
+    <circle cx="76.5" cy="36.6" r="7.8" fill="#FFF4D9"/>
+    <circle cx="53.75" cy="36.95" r="3.9" fill="#17191A"/>
+    <circle cx="78.75" cy="36.95" r="3.9" fill="#17191A"/>
+  </g>
+  <circle cx="64" cy="82" r="36" fill="#F6B83D"/>
+  <circle cx="64" cy="82" r="31" fill="#17191A"/>
+  <g fill="#17191A">
+    <circle cx="31" cy="69" r="8.25"/>
+    <circle cx="97" cy="69" r="8.25"/>
+  </g>
+  <g fill="#F6B83D">
+    <circle cx="64" cy="82" r="3.5"/>
+    <circle cx="64" cy="64.2" r="7.4"/>
+    <circle cx="80.93" cy="76.5" r="7.4"/>
+    <circle cx="74.46" cy="96.4" r="7.4"/>
+    <circle cx="53.54" cy="96.4" r="7.4"/>
+    <circle cx="47.07" cy="76.5" r="7.4"/>
+  </g>
+  <path fill="#F6B83D" d="M26.15 78v-6.5a1.1 1.1 0 0 1 2.2 0V78Zm4.57 1v-6.5a1.1 1.1 0 0 1 2.2 0V79ZM101.85 78v-6.5a1.1 1.1 0 0 0-2.2 0V78Zm-4.57 1v-6.5a1.1 1.1 0 0 0-2.2 0V79Z"/>
+</svg>

@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'landing/**'
       - 'README.md'
       - 'README.en.md'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'docs/**'
+      - 'landing/**'
       - 'README.md'
       - 'README.en.md'
       - '.github/workflows/docs.yml'

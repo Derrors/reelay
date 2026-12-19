@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vitepress dev --host 127.0.0.1",
-    "build": "vitepress build && node .vitepress/check-links.mjs",
+    "build": "vitepress build && node .vitepress/check-links.mjs && node .vitepress/assemble-landing.mjs",
     "preview": "vitepress preview --host 127.0.0.1",
     "test": "node --test .vitepress/site.test.mjs"
   },
