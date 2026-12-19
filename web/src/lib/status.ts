@@ -80,7 +80,7 @@ export const MEDIA_TYPE_LABELS: Record<string, string> = { movie: '电影', tv: 
 /** 连接、凭证与后台进程的状态：检片台、设置页「其他连接」与 115 连接卡片共用一套文案和色调。 */
 const CONNECTION_META: Record<string, { label: string; tone: Tone }> = {
   connected: { label: '已连接', tone: 'success' },
-  active: { label: '连接正常', tone: 'success' },
+  active: { label: '已连接', tone: 'success' },
   running: { label: '运行中', tone: 'success' },
   stalled: { label: '任务卡住', tone: 'danger' },
   connecting: { label: '连接中', tone: 'info' },
