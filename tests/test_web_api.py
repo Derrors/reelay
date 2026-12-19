@@ -593,6 +593,76 @@ class TestTaskActionContracts(WebCase):
         self.assertEqual(resp.status_code, 422, resp.text)
         self.assertIn("season", resp.json()["detail"])
 
+    def test_ignore_work_from_task_blocks_work_and_updates_actions(self):
+        store = self.app.state.store
+
+        def _make_tv(msg_id, title, tmdbid, *, ep=1, state=TaskState.PENDING_APPROVAL, is_media=True, is_ad=False):
+            ctx = PipelineContext(RawMessage("@test", msg_id, f"{title} E{ep:02d}"))
+            ctx.parsed = ParsedResource(
+                is_media=is_media, is_ad=is_ad, media_type="tv", title=title,
+                season=1, episodes=[ep], share_code=f"sw{msg_id}",
+                raw_fields={"tmdbid": tmdbid} if tmdbid else {},
+            )
+            if tmdbid:
+                ctx.meta["tmdb"] = {"matched": True, "tmdbid": tmdbid, "kind": "tv"}
+            ctx.save_dir_alias = "默认"
+            ctx.state = state
+            store.save_task(ctx)
+            return ctx
+
+        t1 = _make_tv("ig-1", "不想看的剧", 9001, ep=1)
+        t2 = _make_tv("ig-2", "不想看的剧", 9001, ep=2)
+        other = _make_tv("ig-3", "想看的剧", 9002, ep=1)
+        done_work = _make_tv("ig-done", "已入库但不想再收", 9003, ep=1, state=TaskState.DONE)
+        blank = _make_tv("ig-4", "   ", None, ep=1)
+        ad = _make_tv("ig-5", "广告片", None, ep=1, is_ad=True)
+
+        inbox = self.client.get("/api/inbox")
+        self.assertEqual(inbox.status_code, 200)
+        by_id = {item["task_id"]: item for item in inbox.json()["items"]}
+        self.assertIn("ignore_work", by_id[t1.task_id]["actions"])
+        self.assertIn("ignore_work", by_id[other.task_id]["actions"])
+        self.assertNotIn("ignore_work", by_id[blank.task_id]["actions"])
+        self.assertNotIn("ignore_work", by_id[ad.task_id]["actions"])
+
+        resp = self.client.post(f"/api/ignored-works/from-task/{t1.task_id}")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertEqual(body["work"]["title"], "不想看的剧")
+        self.assertEqual(body["work"]["tmdbid"], 9001)
+        self.assertEqual(body["work"]["kind"], "tv")
+        self.assertEqual(set(body["rejected"]), {t1.task_id, t2.task_id})
+
+        self.assertEqual(store.get_task(t1.task_id).state, TaskState.SKIPPED)
+        self.assertEqual(store.get_task(t2.task_id).state, TaskState.SKIPPED)
+        self.assertEqual(store.get_task(other.task_id).state, TaskState.PENDING_APPROVAL)
+
+        # 屏蔽后详情接口不再展示 ignore_work；恢复接收后重新出现
+        detail_blocked = self.client.get(f"/api/tasks/{t1.task_id}")
+        self.assertEqual(detail_blocked.status_code, 200)
+        self.assertNotIn("ignore_work", detail_blocked.json()["actions"])
+
+        listed = self.client.get("/api/ignored-works").json()["items"]
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["id"], body["work"]["id"])
+
+        rm = self.client.post("/api/ignored-works/remove", json={"id": body["work"]["id"]})
+        self.assertEqual(rm.status_code, 200)
+        detail_restored = self.client.get(f"/api/tasks/{t1.task_id}")
+        self.assertIn("ignore_work", detail_restored.json()["actions"])
+
+        # 已完成任务同样支持从详情发起「不再接收」，且不改变其 DONE 状态
+        done_detail = self.client.get(f"/api/tasks/{done_work.task_id}")
+        self.assertIn("ignore_work", done_detail.json()["actions"])
+        done_resp = self.client.post(f"/api/ignored-works/from-task/{done_work.task_id}")
+        self.assertEqual(done_resp.status_code, 200)
+        self.assertEqual(done_resp.json()["rejected"], [])
+        self.assertEqual(store.get_task(done_work.task_id).state, TaskState.DONE)
+
+        # 异常契约：不存在的任务 404，空白片名 422
+        self.assertEqual(self.client.post("/api/ignored-works/from-task/no-such-task").status_code, 404)
+        self.assertEqual(self.client.post(f"/api/ignored-works/from-task/{blank.task_id}").status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

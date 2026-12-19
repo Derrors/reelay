@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, BellPlus, Check, CircleAlert, FolderTree, Loader2, RefreshCw, RotateCcw, ShieldCheck, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, CircleAlert, FolderTree, Loader2, RefreshCw, RotateCcw, ShieldCheck, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -23,7 +23,7 @@ import { confirmDialog } from '@/lib/confirm';
 import { CONFLICT_DONE, confirmAbandon, type ConflictChoice } from '@/lib/conflict';
 import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
 import { CONFIDENCE_CAP_LABELS, MEDIA_TYPE_LABELS } from '@/lib/status';
-import { announceSubscription } from '@/lib/subscriptions';
+import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
 import {
   ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, buildParsedPatch, isParsedDirty, type PostedAction,
 } from '@/lib/taskActions';
@@ -162,12 +162,36 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     setActionError('');
     try {
       const { subscription, pending } = await subscriptionApi.addFromTask(detail.task_id);
-      announceSubscription(subscription, pending, () => onChanged?.());
+      announceSubscription(subscription, pending, () => {
+        onChanged?.();
+        loaded.reload();
+      });
       void refreshDashboard();
       onChanged?.();
       loaded.reload();
     } catch (err) {
       const msg = errorMessage(err, '订阅失败');
+      setActionError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const ignoreWork = async () => {
+    if (!detail) return;
+    if (!(await confirmIgnoreWork(parsed?.title))) return;
+    setBusy(true);
+    setActionError('');
+    try {
+      const { work, rejected } = await subscriptionApi.ignoreWorkFromTask(detail.task_id);
+      announceIgnoredWork(work, rejected, detail.task_id);
+      void refreshDashboard();
+      onChanged?.();
+      if (rejected.includes(detail.task_id)) onClose();
+      else loaded.reload();
+    } catch (err) {
+      const msg = errorMessage(err, '设置不再接收失败');
       setActionError(msg);
       toast.error(msg);
     } finally {
@@ -271,6 +295,18 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           {can('subscribe') ? (
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void subscribe()}>
               <BellPlus />追这部剧
+            </Button>
+          ) : null}
+          {can('ignore_work') ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void ignoreWork()}
+              className={dangerBtn}
+              title="忽略整部作品，之后收到该作品的消息直接过滤，且一并忽略待审批中的同作品条目"
+            >
+              <Ban />不再接收
             </Button>
           ) : null}
         </div>

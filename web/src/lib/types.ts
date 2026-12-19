@@ -111,10 +111,10 @@ export interface IUpdateStatus {
 
 /** 服务端给出的、任务此刻允许的操作（任务详情与收件箱条目都带）。
  *  correct 是修正识别结果，resolve_conflict 是整理冲突时选择删除转存文件或覆盖保存，
- *  dismiss 是忽略失败或待人工的任务，subscribe 是订阅这部剧这一季。 */
+ *  dismiss 是忽略失败或待人工的任务，subscribe 是订阅这部剧这一季，ignore_work 是不再接收整部作品。 */
 export type TaskActionName =
   | 'approve' | 'reject' | 'retry' | 'reparse' | 'correct' | 'reorganize' | 'resolve_conflict'
-  | 'reconcile' | 'accept_partial' | 'abandon' | 'dismiss' | 'subscribe';
+  | 'reconcile' | 'accept_partial' | 'abandon' | 'dismiss' | 'subscribe' | 'ignore_work';
 
 interface IAlert {
   key: string;

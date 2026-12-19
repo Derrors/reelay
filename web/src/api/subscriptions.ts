@@ -30,12 +30,18 @@ export interface ISubscriptionSuggestion {
   text: string;
 }
 
-/** 不再接收的作品：同一部作品之后的消息识别后直接忽略（在 Telegram 审批卡片点「不再接收」添加）。 */
+/** 不再接收的作品：同一部作品之后的消息识别后直接忽略（可在检片台、任务详情或 Telegram 审批卡片添加）。 */
 export interface IIgnoredWork {
   id: number;
   title: string;
   tmdbid: number | null;
   kind: 'movie' | 'tv' | null;
+}
+
+export interface IIgnoreWorkResp {
+  work: IIgnoredWork;
+  /** 待审批里一并忽略的同一部作品任务 ID（含当前这条）。 */
+  rejected: string[];
 }
 
 export interface ISubscriptionsResp {
@@ -82,5 +88,6 @@ export const subscriptionApi = {
   /** 订阅建议「不用了」：这部剧这一季不再出现在建议里（Telegram 上同样不再提示）。 */
   dismissSuggestion: (item: ShowKey) => post<{ ok: boolean }>('subscriptions/suggestions/dismiss', item),
   ignoredWorks: () => get<{ items: IIgnoredWork[] }>('ignored-works'),
+  ignoreWorkFromTask: (taskId: string) => post<IIgnoreWorkResp>(`ignored-works/from-task/${taskId}`),
   unignoreWork: (item: IIgnoredWork) => post<{ ok: boolean }>('ignored-works/remove', item),
 };

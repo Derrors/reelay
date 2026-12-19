@@ -578,7 +578,7 @@ export default function SubscriptionsPage() {
                   ) : null}
                 </>
               ) : (
-                <p className="py-1 text-xs leading-5 text-muted-foreground">暂无屏蔽作品。在 Telegram 审批卡片点「不再接收」后会记录在这里。</p>
+                <p className="py-1 text-xs leading-5 text-muted-foreground">暂无屏蔽作品。在检片台、任务详情或 Telegram 审批卡片点「不再接收」后会记录在这里。</p>
               )}
             </div>
           </section>
