@@ -16,7 +16,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[在线文档](https://derrors.github.io/reelay/) · [快速开始](https://derrors.github.io/reelay/quickstart.html) · [使用指南](https://derrors.github.io/reelay/user-guide.html) · [版本发布](https://github.com/Derrors/reelay/releases) · [社区讨论](https://github.com/Derrors/reelay/discussions) · [问题反馈](https://github.com/Derrors/reelay/issues)
+[🎬 产品介绍页](https://derrors.github.io/reelay/) · [在线文档](https://derrors.github.io/reelay/introduction.html) · [快速开始](https://derrors.github.io/reelay/quickstart.html) · [使用指南](https://derrors.github.io/reelay/user-guide.html) · [版本发布](https://github.com/Derrors/reelay/releases) · [社区讨论](https://github.com/Derrors/reelay/discussions) · [问题反馈](https://github.com/Derrors/reelay/issues)
 
 <br>
 
@@ -76,7 +76,14 @@ Reelay 是一个**自托管的 Telegram → 115 资源整理工具**，适合在
 - **按季追剧**：订阅新集放行，启用追更插件后查看缺集与提醒；v1.5.0 起支持仅处理订阅模式。
 - **转存核验**：先记录检查点，再执行转存；结果不明先核验，不盲目重复提交。电驴交给 115 云下载，不下载到宿主机。
 - **自动整理**：分类、命名模板、整理预览与重复版本处理，方便对接 Jellyfin / Emby 的命名习惯。
+- **本地影视库索引（内置插件）**：只读扫描本地实体盘或 MoviePilot 等生成的 STRM + NFO 目录，与 115 媒体库合并展示，用于转存去重、合集剔除与追剧完结判定。
 - **多种入口**：Web 管理台、Telegram 控制 Bot、MCP；支持插件扩展与 amd64 / arm64 Docker 部署。
+
+## 本地影视库索引（可选）
+
+已经有 Emby / Jellyfin 片库，或用 MoviePilot 等工具维护 STRM + NFO 目录时，可启用内置「本地影视库索引」插件：把宿主机影视库目录以只读方式（`:ro`）同时挂载给 `worker` 与 `web`，Reelay 会增量扫描、解析 NFO 并合并进媒体库，转存前据此去重、剔除合集重复项，追剧进度与完结判定也更准确。
+
+请指向**本地实体盘或本地 STRM 目录**，不要直接挂载 CloudDrive2 / rclone 的 115 FUSE 目录——扫描只读取本地元信息与 NFO，不会触发网盘风控。目录权限（容器默认 UID `10001`）与完整 Compose 示例见[部署文档 · 挂载本地影视库目录](https://derrors.github.io/reelay/deployment.html#挂载本地影视库目录可选)。
 
 ## 快速开始
 

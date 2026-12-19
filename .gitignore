@@ -21,3 +21,6 @@ data/
 .idea/
 .vscode/
 .DS_Store
+
+# 介绍页设计草稿与备选方案（成品在 landing/）
+landing-designs/

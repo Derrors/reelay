@@ -16,7 +16,7 @@ Self-hosted · AI / rules · Approval & subscriptions · Verified transfers · A
 
 [简体中文](README.md) · **English**
 
-[Documentation](https://derrors.github.io/reelay/en/) · [Quick start](https://derrors.github.io/reelay/en/quickstart.html) · [User guide](https://derrors.github.io/reelay/en/user-guide.html) · [Releases](https://github.com/Derrors/reelay/releases) · [Discussions](https://github.com/Derrors/reelay/discussions) · [Issues](https://github.com/Derrors/reelay/issues)
+[Product page (中文)](https://derrors.github.io/reelay/) · [Documentation](https://derrors.github.io/reelay/en/introduction.html) · [Quick start](https://derrors.github.io/reelay/en/quickstart.html) · [User guide](https://derrors.github.io/reelay/en/user-guide.html) · [Releases](https://github.com/Derrors/reelay/releases) · [Discussions](https://github.com/Derrors/reelay/discussions) · [Issues](https://github.com/Derrors/reelay/issues)
 
 <br>
 
@@ -78,7 +78,14 @@ The console uses a Film Screening Desk layout with darkroom dark and warm light 
 - **Season subscriptions**: allow eligible new episodes; episode tracking adds missing-episode reminders. Subscriptions-only filtering is supported from v1.5.0.
 - **Verified transfers**: checkpoint before transferring and verify uncertain results rather than blindly resubmit. eD2k uses 115 cloud downloads, not the host's disk.
 - **Automatic organizing**: categories, naming templates, previews and duplicate-version handling, with Jellyfin / Emby-friendly naming.
+- **Local library index (built-in plugin)**: read-only indexing of a local media disk or STRM + NFO folders (e.g. from MoviePilot), merged with the 115 library for pre-transfer dedup, collection cleanup and series completion.
 - **Multiple interfaces**: web console, Telegram control bot and MCP, plus plugins and amd64 / arm64 Docker images.
+
+## Local library index (optional)
+
+If you already maintain an Emby / Jellyfin library or STRM + NFO folders with MoviePilot, enable the built-in **Local library index** plugin: mount the host library folder into both `worker` and `web` read-only (`:ro`). Reelay incrementally scans it, parses NFO metadata and merges it into the media library, so transfers can be deduplicated against what you already own and series completion is judged against real inventory.
+
+Point it at a **local disk or local STRM folder** — do **not** mount a CloudDrive2 / rclone 115 FUSE directory: scanning only reads local metadata and NFO files and never triggers 115 risk control. See the [deployment guide · mounting a local library](https://derrors.github.io/reelay/en/deployment.html#mount-a-local-media-library-optional) for permissions (container UID `10001`) and a full Compose example.
 
 ## Quick start
 
