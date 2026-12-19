@@ -292,6 +292,10 @@ Do not use direct module imports to couple extensions to one another or the core
 | `episode_report` | Episode tracker | `() -> dict`: latest missing-episode inspection results, used by daily reports and the library and subscriptions pages |
 | `bot_action:<动作>` | Episode tracker | `(action, digest, original) -> (正文, 按钮, 提示)`: the plugin's own control Bot buttons; `<动作>` is the action, and the return values are body, buttons, and hint |
 | `update_status` / `update_cached` | Update check | `(force=False) -> dict` checks online (when due or forced) / `() -> dict` reads the last result without network access: used by the console's update page and one-click upgrade; unavailable when the plugin is disabled, and the console shows it as turned off |
+| `external_library` | Local library index | `() -> dict \| None`: returns a read-only external library snapshot (series, movies, library groups, policies, and `unavailable` flag) merged into deduplication, batch filtering, subscription progress, inbox advice, and library Q&A |
+| `external_library_refresh` | Local library index | `async (token=None) -> bool`: triggers a synchronous refresh before daily missing-episode completion checks; returns `True` when the inventory is complete and trustworthy, or `False` on error/degraded fallback (deferring completion via external inventory) |
+| `external_artwork` | Local library index | `(token) -> tuple[Path, tuple[str, ...], str] \| None`: resolves an allowlisted artwork token to `(trusted_root, relative_segments, raster_mime)` opened step-by-step with `O_NOFOLLOW` and magic-byte validation by `/api/library/artwork/{token}` |
+| `periodic_tick` | Local library index | `async () -> None`: non-blocking periodic background task invoked by the Worker monitor loop (incremental scans and servicing scan requests queued from the Web console) |
 
 ```python
 class MyReport:
