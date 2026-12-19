@@ -67,6 +67,10 @@ def router(service) -> APIRouter:
     async def ignored_works():
         return service.list_ignored_works()
 
+    @api.post("/api/ignored-works/from-task/{task_id}")
+    async def ignore_from_task(task_id: str):
+        return await service.ignore_work(task_id)
+
     @api.post("/api/ignored-works/remove")
     async def unignore(payload: IgnoredWorkPayload):
         await service.unignore_work(item(payload))

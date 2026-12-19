@@ -29,6 +29,7 @@ class ReviewMixin(ServiceBase):
         context = self._advice_context([ctx for _, ctx in rows]) if pending else None
         dir_paths = self.pipeline.dir_paths()
         subs = context["subs"] if context is not None else None
+        ignored_works = self.store.ignored_works() if pending else None
         for row, ctx in rows:
             p = ctx.parsed or ParsedResource()
             meta = ctx.meta
@@ -39,7 +40,7 @@ class ReviewMixin(ServiceBase):
             pairs = share.get("pairs") if from_share else [list(pair) for pair in ctx.episode_pairs()]
             items.append({
                 **{key: row[key] for key in ("task_id", "state", "source", "created_at", "updated_at", "error")},
-                "actions": self.task_actions(ctx, subs=subs),
+                "actions": self.task_actions(ctx, subs=subs, ignored_works=ignored_works),
                 "title": p.title, "year": p.year, "media_type": p.media_type,
                 "season": share.get("season") if from_share else p.season,
                 "episodes": share["episodes"] if from_share else p.episodes,

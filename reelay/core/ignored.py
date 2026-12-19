@@ -1,4 +1,4 @@
-"""不再接收的作品：在 Telegram 审批卡片点「不再接收」后，同一部作品之后的消息识别完直接忽略。
+"""不再接收的作品：在管理台或 Telegram 审批卡片点「不再接收」后，同一部作品之后的消息识别完直接忽略。
 
 用户数据，存在数据库（``Store.ignored_works``），每项::
 
@@ -27,9 +27,10 @@ def key(item: dict) -> str:
 
 def entry_for(parsed, tmdb_ns: dict) -> dict[str, Any]:
     """任务对应的条目：匹配到 TMDB 时带编号与类型，否则只有片名。"""
-    if not parsed or not parsed.title:
+    title = (parsed.title or "").strip() if parsed else ""
+    if not parsed or not title:
         raise ValueError("这条资源没有识别出片名")
-    entry: dict[str, Any] = {"title": parsed.title}
+    entry: dict[str, Any] = {"title": title}
     tmdbid = tmdb_ns.get("tmdbid") or parsed.raw_fields.get("tmdbid")
     if tmdbid:
         entry["tmdbid"] = int(tmdbid)

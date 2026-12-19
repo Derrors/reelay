@@ -19,7 +19,7 @@ import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import { CONFLICT_DONE, type ConflictChoice } from '@/lib/conflict';
 import type { ChangeScope } from '@/lib/realtime';
-import { announceSubscription } from '@/lib/subscriptions';
+import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
 import { ACTION_DONE, ACTION_ENDPOINT, actionBody, type PostedAction } from '@/lib/taskActions';
 import type { IInboxItem } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
@@ -155,6 +155,22 @@ export default function InboxPage() {
     }
   };
 
+  const ignoreWork = async (item: IInboxItem) => {
+    if (!(await confirmIgnoreWork(item.title))) return;
+    markBusy([item.task_id], true);
+    try {
+      const { work, rejected } = await subscriptionApi.ignoreWorkFromTask(item.task_id);
+      remove(rejected.length ? rejected : [item.task_id]);
+      void refreshDashboard();
+      reload();
+      announceIgnoredWork(work, rejected, item.task_id);
+    } catch (err) {
+      toast.error(errorMessage(err, '操作失败'));
+    } finally {
+      markBusy([item.task_id], false);
+    }
+  };
+
   const allSelected = items.length > 0 && items.every((i) => chosen.has(i.task_id));
   const counts = { pending_approval: pending.length, need_manual: data?.need_manual.items.length ?? 0 };
   const working = busy.size > 0;
@@ -262,6 +278,7 @@ export default function InboxPage() {
               onOpen={() => setOpenId(item.task_id)}
               onAct={(action, options) => void act(item, action, options)}
               onSubscribe={() => void subscribe(item)}
+              onIgnoreWork={() => void ignoreWork(item)}
             />
           ))}
         </div>

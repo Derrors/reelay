@@ -17,7 +17,7 @@ import { CONFLICT_DONE, type ConflictChoice } from '@/lib/conflict';
 import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
 import type { ChangeScope } from '@/lib/realtime';
 import { ACTIVE_STATES } from '@/lib/status';
-import { announceSubscription } from '@/lib/subscriptions';
+import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
 import { ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, type PostedAction } from '@/lib/taskActions';
 import { describeDeskTarget, focusSelectedQueueItem, resolveDeskShortcut } from '@/lib/shortcuts';
 import type { IInboxItem, ITaskSummary } from '@/lib/types';
@@ -386,9 +386,35 @@ export default function DashboardPage() {
       void refreshDashboard();
       announceSubscription(subscription, same, (ids) => {
         mutate((prev) => prev && { ...prev, ...withoutTasks(prev, ids) });
+        reload();
       });
     } catch (err) {
       toast.error(errorMessage(err, '订阅失败'));
+    } finally {
+      markBusy(item.task_id, false);
+    }
+  };
+
+  const ignoreWork = async (item: IInboxItem) => {
+    if (!(await confirmIgnoreWork(item.title))) return;
+    markBusy(item.task_id, true);
+    try {
+      const { work, rejected } = await subscriptionApi.ignoreWorkFromTask(item.task_id);
+      const removed = new Set(rejected.length ? rejected : [item.task_id]);
+      const currentIdx = queueItems.findIndex((i) => i.task_id === item.task_id);
+      const remaining = queueItems.filter((i) => !removed.has(i.task_id));
+      const nextAfter = currentIdx >= 0
+        ? queueItems.slice(currentIdx + 1).find((i) => !removed.has(i.task_id))
+        : undefined;
+      const nextFocus = nextAfter ?? remaining[remaining.length - 1] ?? null;
+      setFrameMotion('next');
+      setSelectedId(nextFocus?.task_id ?? null);
+      mutate((prev) => prev && { ...prev, ...withoutTasks(prev, [...removed]) });
+      void refreshDashboard();
+      reload();
+      announceIgnoredWork(work, rejected, item.task_id);
+    } catch (err) {
+      toast.error(errorMessage(err, '操作失败'));
     } finally {
       markBusy(item.task_id, false);
     }
@@ -635,6 +661,7 @@ export default function DashboardPage() {
             onOpenDetail={() => setOpenId(currentItem.task_id)}
             onAct={(action, opts) => void act(currentItem, action, opts)}
             onSubscribe={() => void subscribe(currentItem)}
+            onIgnoreWork={() => void ignoreWork(currentItem)}
           />
         ) : (
           <EmptyScreeningStage dashboard={d} />

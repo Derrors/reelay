@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, BellPlus, Check, FolderTree, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
+  AlertTriangle, Ban, BellPlus, Check, FolderTree, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -77,10 +77,11 @@ interface InboxCardProps {
   onOpen: () => void;
   onAct: (action: PostedAction, options?: { dir?: string; conflict?: ConflictChoice }) => void;
   onSubscribe: () => void;
+  onIgnoreWork: () => void;
 }
 
 /** 批量待审批 / 待人工的单张 35mm 卡片：按钮严格按服务端返回的 actions 显示。 */
-export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOpen, onAct, onSubscribe }: InboxCardProps) {
+export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOpen, onAct, onSubscribe, onIgnoreWork }: InboxCardProps) {
   const [dir, setDir] = useState('');
   const can = (action: TaskActionName) => allows(item.actions, action);
   const manual = item.state === 'need_manual';
@@ -241,6 +242,19 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
             className="shrink-0 px-2 text-muted-foreground hover:text-primary-ink"
           >
             <BellPlus /><span className="max-lg:hidden">追这部剧</span>
+          </Button>
+        ) : null}
+        {can('ignore_work') ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={onIgnoreWork}
+            title="忽略整部作品，之后收到该作品的消息直接过滤，且一并忽略待审批中的同作品条目"
+            aria-label="不再接收"
+            className={cn(ghostDanger, 'shrink-0')}
+          >
+            <Ban /><span className="max-lg:hidden">不再接收</span>
           </Button>
         ) : null}
         {can('abandon') ? (

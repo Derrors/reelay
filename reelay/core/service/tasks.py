@@ -9,7 +9,7 @@ from dataclasses import asdict
 from typing import Any
 
 
-from .. import messages, subscriptions, works
+from .. import ignored, messages, subscriptions, works
 from ..contracts import ParsedResource, PipelineContext, TaskState
 from ..validation import MEDIA_SCHEMA, validate_resource
 from .base import _BUSY, ConflictError, NotFoundError, ServiceBase
@@ -42,7 +42,8 @@ class TaskOpsMixin(ServiceBase):
         except Exception as exc:  # noqa: BLE001 - 订阅建议不影响批准
             log.warning("订阅建议生成失败：%s", exc)
 
-    def task_actions(self, ctx: PipelineContext, *, subs: list[dict[str, Any]] | None = None) -> list[str]:
+    def task_actions(self, ctx: PipelineContext, *, subs: list[dict[str, Any]] | None = None,
+                     ignored_works: list[dict[str, Any]] | None = None) -> list[str]:
         """这条任务现在允许的人工操作（管理台按它显示按钮）；判断与各操作自己的检查一致。"""
         state, storage = ctx.state, ctx.meta.get("storage") or {}
         unknown_transfer = storage.get("phase") == "receiving" and bool(storage.get("manifest"))
@@ -53,6 +54,12 @@ class TaskOpsMixin(ServiceBase):
                 active_subs = self.store.subscriptions() if subs is None else subs
                 if not subscriptions.subscribed(active_subs, ctx):
                     out.append("subscribe")
+        if state in (TaskState.PENDING_APPROVAL, TaskState.SKIPPED, TaskState.DONE, TaskState.FAILED) \
+                and ctx.parsed and ctx.parsed.is_media and not ctx.parsed.is_ad \
+                and ctx.parsed.title and ctx.parsed.title.strip():
+            active_ignored = self.store.ignored_works() if ignored_works is None else ignored_works
+            if ignored.match(active_ignored, ctx.parsed, ctx.meta.get("tmdb", {})) is None:
+                out.append("ignore_work")
         if state == TaskState.FAILED:
             out.append("retry")
         if state == TaskState.NEED_MANUAL:

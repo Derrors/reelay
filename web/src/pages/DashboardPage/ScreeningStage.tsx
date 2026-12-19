@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, ArrowRight, BellPlus, Check, CheckCircle2, FolderTree, Loader2, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
+  AlertTriangle, ArrowRight, Ban, BellPlus, Check, CheckCircle2, FolderTree, Loader2, ShieldCheck, SlidersHorizontal, Star, Trash2, X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { ISubscription } from '@/api/subscriptions';
@@ -41,6 +41,7 @@ interface ScreeningStageProps {
   onOpenDetail: () => void;
   onAct: (action: PostedAction, options?: { dir?: string; conflict?: ConflictChoice }) => void;
   onSubscribe: () => void;
+  onIgnoreWork: () => void;
 }
 
 /** 35mm 胶片帧风格的季集连续轨：已有集数亮青色，缺集标安全灯红，本次待审集数亮琥珀金。 */
@@ -116,7 +117,7 @@ function SeasonFilmStrip({ item, subscription }: { item: IInboxItem; subscriptio
 
 /** 右侧全幅检片舞台：紧凑承接海报、技术规格、判定依据、消息原文与决策操作栏，不留大片空洞。 */
 export function ScreeningStage({
-  item, index, total, dirs, dirPaths, dir, onDirChange, subscription, busy, motion = 'idle', onOpenDetail, onAct, onSubscribe,
+  item, index, total, dirs, dirPaths, dir, onDirChange, subscription, busy, motion = 'idle', onOpenDetail, onAct, onSubscribe, onIgnoreWork,
 }: ScreeningStageProps) {
   const can = (action: TaskActionName) => allows(item.actions, action);
   const manual = item.state === 'need_manual';
@@ -312,7 +313,7 @@ export function ScreeningStage({
 
         {/* 决策动作台：紧承判定与原始消息下方，缩短视线与操作距离 */}
         <div className="mt-5 flex flex-col gap-3 border-t border-border pt-4 sm:mt-6 sm:flex-row sm:items-end sm:justify-between">
-          <div className="min-w-0 sm:max-w-[340px] sm:flex-1">
+          <div className="min-w-0 sm:max-w-[300px] sm:flex-1">
             <span className="mb-1 block text-[11.5px] text-faint">
               {can('approve') && dirs.length > 1 ? '115 保存目录（留空按分类自动落盘）' : '115 目标落盘路径'}
             </span>
@@ -334,8 +335,8 @@ export function ScreeningStage({
           </div>
 
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
-            {/* 次级操作组：手机端等宽左右齐平，与上下通栏控件对齐 */}
-            <div className="flex w-full gap-2 [&>*]:flex-1 sm:w-auto sm:[&>*]:flex-none">
+            {/* 次级操作组：手机端两两自动换行齐平，桌面端紧凑同行 */}
+            <div className="flex w-full flex-wrap gap-2 [&>*]:min-w-[calc(50%-0.25rem)] [&>*]:flex-1 sm:w-auto sm:[&>*]:min-w-0 sm:[&>*]:flex-none">
               {!detailIsPrimary ? (
                 <Button size="default" variant="outline" disabled={busy} onClick={onOpenDetail}>
                   <SlidersHorizontal className="size-3.5" />
@@ -346,6 +347,19 @@ export function ScreeningStage({
                 <Button size="default" variant="outline" disabled={busy} onClick={onSubscribe} title="订阅这部剧这一季，之后的新集自动转存">
                   <BellPlus className="size-3.5" />
                   <span>追这部剧</span>
+                </Button>
+              ) : null}
+              {can('ignore_work') ? (
+                <Button
+                  size="default"
+                  variant="outline"
+                  disabled={busy}
+                  className="text-destructive-ink not-disabled:hover:bg-destructive/12"
+                  onClick={onIgnoreWork}
+                  title="忽略整部作品，之后收到该作品的消息直接过滤，且一并忽略待审批中的同作品条目"
+                >
+                  <Ban className="size-3.5" />
+                  <span>不再接收</span>
                 </Button>
               ) : null}
               {can('abandon') ? (
