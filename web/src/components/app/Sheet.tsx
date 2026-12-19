@@ -26,6 +26,11 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
         <DialogPrimitive.Content
           // 打开时聚焦抽屉本身而不是关闭按钮：屏幕阅读器照常进入，关闭按钮不会一打开就亮着焦点框
           onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus({ preventScroll: true }); }}
+          // 点击或聚焦浮在抽屉之上的 toast（如「一并转存 N 条」）时，不把这次交互当成点在遮罩外关闭抽屉
+          onInteractOutside={(e) => {
+            const target = e.target instanceof Element ? e.target : null;
+            if (target?.closest('[data-sonner-toaster]')) e.preventDefault();
+          }}
           className={cn(
             'fixed inset-y-0 z-50 flex w-full flex-col bg-popover text-popover-foreground shadow-overlay outline-none duration-300 data-[state=open]:ease-(--ease-out-strong)',
             'data-[state=open]:animate-in data-[state=closed]:animate-out',

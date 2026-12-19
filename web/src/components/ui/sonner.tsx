@@ -19,7 +19,8 @@ function Toaster({ className, style, icons, ...props }: ToasterProps) {
   return (
     <Sonner
       theme={theme as ToasterProps['theme']}
-      className={cn('toaster group', className)}
+      // Radix 模态抽屉/弹窗打开时会给 body 设 pointer-events: none；这里显式恢复，确保 toast 上的操作与关闭按钮始终可点。
+      className={cn('toaster group pointer-events-auto', className)}
       toastOptions={{ classNames: { toast: 'glass-blur !shadow-raised !border-0 !text-[13px]', description: '!text-muted-foreground', actionButton: '!rounded-md !bg-primary !text-primary-foreground' } }}
       position="top-center"
       icons={{
