@@ -230,6 +230,19 @@ export interface IInboxItem {
   subscribed?: boolean;
   /** 审批建议；关闭建议（ai.advice=false）时为 null。 */
   advice?: IAdvice | null;
+  /** 实测画质未高于本地影视库版本或正片变更时的独立二次确认信息。 */
+  mismatch_reconfirm?: {
+    actual_resolution: string;
+    actual_file: string;
+    existing_resolution: string;
+    approval_round: number;
+    changed?: boolean;
+  } | null;
+  /** 本地影视库索引不可用时忽略核对仍要转存的独立确认信息。 */
+  unavailable_reconfirm?: {
+    approval_round: number;
+  } | null;
+  approval_round?: number;
   /** 待人工任务的失败解释（失败解释扩展写入）。 */
   explanation?: IExplanation | null;
   actions: TaskActionName[];

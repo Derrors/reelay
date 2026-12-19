@@ -189,7 +189,9 @@ export function FlowOverview({ catalog, hooks, events, config }: FlowOverviewPro
                 <Clock3 className="size-3.5" />后台事件 · 旁路运行，失败不影响主流程
               </p>
               <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                {events.map(x => <PluginNode key={x.name} x={x} enabled={isEnabled(x, plugins)} meta={stageNames(x.slot).join(' · ')} />)}
+                {events.map(x => (
+                  <PluginNode key={x.name} x={x} enabled={isEnabled(x, plugins)} meta={metaAt('', x) ?? stageNames(x.slot).join(' · ')} />
+                ))}
               </div>
             </div>
           ) : null}

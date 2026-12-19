@@ -1,3 +1,5 @@
+import { posterUrl } from './format';
+
 /** 海报主色调：只取色相与饱和度（限制上限，免得卡片底色过艳），明度由使用方决定。参照 MoviePilot 的做法。 */
 export interface PosterTone {
   /** 0–359 */
@@ -46,7 +48,7 @@ function rgbToTone(red: number, green: number, blue: number): PosterTone {
  *  用页面上不显示的 w92 尺寸：显示用的海报是普通请求，TMDB 对不带 Origin 的请求不回跨域头，浏览器缓存了那份响应后，
  *  同一地址再按跨域读取会失败。 */
 export function loadPosterTone(path: string | null | undefined): Promise<PosterTone | null> {
-  const url = path ? `https://image.tmdb.org/t/p/w92${path}` : null;
+  const url = posterUrl(path, 'w92');
   if (!url || typeof document === 'undefined') return Promise.resolve(null);
   const hit = cache.get(url);
   if (hit) return hit;

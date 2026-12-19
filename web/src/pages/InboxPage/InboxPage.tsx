@@ -17,10 +17,10 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard } from '@/hooks/useDashboard';
-import { CONFLICT_DONE, type ConflictChoice } from '@/lib/conflict';
+import { CONFLICT_DONE } from '@/lib/conflict';
 import type { ChangeScope } from '@/lib/realtime';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
-import { ACTION_DONE, ACTION_ENDPOINT, actionBody, type PostedAction } from '@/lib/taskActions';
+import { ACTION_DONE, ACTION_ENDPOINT, actionBody, type ActionOptions, type PostedAction } from '@/lib/taskActions';
 import type { IInboxItem } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 import {
@@ -101,7 +101,7 @@ export default function InboxPage() {
     setSelected((prev) => new Set([...prev].filter((id) => !ids.includes(id))));
   };
 
-  const act = async (item: IInboxItem, action: PostedAction, options: { dir?: string; conflict?: ConflictChoice } = {}) => {
+  const act = async (item: IInboxItem, action: PostedAction, options: ActionOptions = {}) => {
     markBusy([item.task_id], true);
     try {
       await taskApi.act(item.task_id, ACTION_ENDPOINT[action], actionBody(action, options));

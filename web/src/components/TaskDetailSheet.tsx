@@ -62,6 +62,15 @@ interface TaskMeta {
   confidence?: { score?: number; caps?: string[] };
   organize?: { plan?: Array<{ target_dir: string; target_name: string }>; error?: string; pending_conflict?: IOrganizeConflict };
   storage?: { partial?: ITransferPartial };
+  task?: { approval_round?: number };
+  external_library?: {
+    movie_in_library?: boolean;
+    upgrade_basis?: string;
+    actual_resolution?: string;
+    actual_file?: string;
+    existing_resolution?: string;
+    unavailable?: boolean;
+  };
 }
 
 export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDetailSheetProps) {
@@ -131,14 +140,34 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
     setActionError('');
     let savedFirst = false;
     try {
+      let current = detail;
       if (dirty && can('correct') && (action === 'approve' || action === 'reorganize' || action === 'resolve_conflict')) {
         const next = await taskApi.correct(detail.task_id, patchPayload());
+        current = next;
         loaded.mutate(() => next);
         savedFirst = true;
         void refreshDashboard();
         onChanged?.();
       }
-      await taskApi.act(detail.task_id, ACTION_ENDPOINT[action], actionBody(action, { dir: targetDir, conflict: conflictChoice }));
+      const extMeta = (current.context.meta?.external_library ?? {}) as NonNullable<TaskMeta['external_library']>;
+      const taskMeta = (current.context.meta?.task ?? {}) as NonNullable<TaskMeta['task']>;
+      const isMismatchReconfirm = Boolean(extMeta.movie_in_library && extMeta.upgrade_basis === 'mismatch_reconfirm');
+      const isUnavailableReconfirm = Boolean(extMeta.unavailable);
+      await taskApi.act(
+        detail.task_id,
+        ACTION_ENDPOINT[action],
+        actionBody(action, {
+          dir: targetDir,
+          conflict: conflictChoice,
+          ...(action === 'approve' && isMismatchReconfirm
+            ? { confirmMismatch: true, approvalRound: taskMeta.approval_round ?? 0 }
+            : action === 'approve' && isUnavailableReconfirm
+              ? { confirmUnavailable: true, approvalRound: taskMeta.approval_round ?? 0 }
+              : action === 'approve' && (taskMeta.approval_round ?? 0) > 0
+                ? { approvalRound: taskMeta.approval_round }
+                : {}),
+        }),
+      );
       finish(
         conflictChoice
           ? CONFLICT_DONE[conflictChoice]
@@ -324,7 +353,13 @@ export function TaskDetailSheet({ taskId, onClose, onChanged, saveDirs }: TaskDe
           {can('approve') ? (
             <Button size="sm" disabled={busy} onClick={() => void run('approve')}>
               {busy ? <Loader2 className="animate-spin" /> : <Check />}
-              {dirty ? '保存并转存' : '确认转存'}
+              {dirty
+                ? '保存并转存'
+                : meta.external_library?.upgrade_basis === 'mismatch_reconfirm'
+                  ? '确认仍要转存'
+                  : meta.external_library?.unavailable
+                    ? '忽略核对仍转存'
+                    : '确认转存'}
             </Button>
           ) : null}
         </div>
