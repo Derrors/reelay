@@ -38,7 +38,7 @@
 .VPHero .tagline { max-width: 650px; line-height: 1.8; font-size: 19px; }
 .VPHero .name { letter-spacing: -.035em; }
 .reelay-hero-mark { display: grid; justify-items: center; gap: 24px; padding: 28px; }
-.reelay-hero-mark img { border-radius: 25%; }
+.reelay-hero-mark img { border-radius: 20.3%; }
 .reelay-hero-mark p { color: var(--vp-c-text-2); font-size: 15px; letter-spacing: .16em; text-align: center; }
 :lang(en) .reelay-hero-mark p { letter-spacing: .02em; }
 /* 同页直接修改 hash 时浏览器原生滚动也要避开固定导航栏。 */
