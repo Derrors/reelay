@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-19
+
+### 新增
+
+- 新增内置「本地影视库索引」插件（`local_library`）：只读扫描本地视频、非空 `.strm`、BDMV 原盘与 Emby / MoviePilot 的 NFO，支持增量缓存、掉盘保护、跨进程扫描协调与只读代理海报。
+- 内核通过 `external_library` / `external_library_refresh` / `external_artwork` / `periodic_tick` 能力解耦接入外部库存，覆盖电影与剧集去重、高画质洗版二次确认、合集按集剔除、订阅进度与每日追更巡检、媒体库合并展示，以及 AI / MCP 媒体库问答。
+- 管理台新增「不再接收」整部作品：在检片台、批量待审批卡片与任务详情抽屉均可带确认地屏蔽同作品全部待审项，并可在「追剧订阅 → 不再接收」中随时恢复；后端新增屏蔽接口并预加载屏蔽列表。
+- 全新品牌视觉：黑猫抱胶片盘 Logo 与琥珀金 / 墨黑配色，同步更新站点与 PWA 图标、favicon。
+- 胶片暗房风格产品介绍页上线 GitHub Pages 根路径，中英文 README 重新设计。
+
+### 修复
+
+- 修复任务详情抽屉 / 弹窗打开时 Sonner Toast 按钮（如「一并转存 N 条」）无法点击的问题；为批量转存补齐单飞防连点、看板刷新与详情状态重载。
+- 加固审批轮次与文件 / 目标 CID 的绑定、单次原子外部快照读取、整理冲突逐条一次性消费，以及跨作品覆盖 / 目录迁移后的去重一致性。
+
+### 变更
+
+- 订阅批量转存加固，批量操作更稳；媒体库合并展示外部库存，洗版等操作提供二次确认。
+- 文档补充本地影视库的 `:ro` 只读挂载、容器 UID `10001` 权限与「不要挂载 CloudDrive2 / rclone 的 115 FUSE 目录」等说明。
+
 ## [1.6.5] - 2026-12-19
 
 ### 修复
@@ -608,6 +628,7 @@
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
 [Unreleased]: https://github.com/Derrors/reelay/compare/v1.6.5...HEAD
+[1.7.0]: https://github.com/Derrors/reelay/releases/tag/v1.7.0
 [1.6.5]: https://github.com/Derrors/reelay/releases/tag/v1.6.5
 [1.6.4]: https://github.com/Derrors/reelay/releases/tag/v1.6.4
 [1.6.3]: https://github.com/Derrors/reelay/releases/tag/v1.6.3
