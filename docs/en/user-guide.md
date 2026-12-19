@@ -202,7 +202,7 @@ If a subscription is shown as “Missing-episode reminders only” (「只提醒
 | Stop receiving (「不再接收」) | Blocks future matching messages by title and ignores pending items for the same title | Does not delete files already in the library |
 | Resume receiving (「恢复接收」) | Removes the title's block record | Does not automatically replay previously ignored messages |
 
-You can choose “Stop receiving” on a Telegram approval card, then view and restore blocked titles on the console's subscriptions page or with `/ignored`.
+You can choose “Stop receiving” (「不再接收」) from the console (screening desk, pending approval cards, or task detail) or on a Telegram approval card, then view and restore blocked titles on the console's subscriptions page or with `/ignored`.
 
 <!-- Preserve the legacy documentation bookmark; new links use #subscriptions-only. -->
 <a id="仅处理订阅未发布"></a>
