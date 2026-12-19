@@ -54,7 +54,7 @@ Approve one by one or in bulk, auto-approve trusted sources by rule, and correct
 
 📺 **Season tracking**
 
-Subscribe and new episodes relay automatically; a 35mm-style rail tracks missing episodes with reminders; block whole titles and restore anytime.
+Subscribe and new episodes relay automatically; a 35mm-style rail tracks missing episodes with reminders; block whole titles and restore anytime. Subscriptions-only mode is supported from v1.5.0.
 
 </td>
 </tr>
