@@ -8,7 +8,6 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..core import runtime
 from ..core.config import config_revision
 
 
@@ -76,7 +75,7 @@ def router(service, registry) -> APIRouter:
         if not isinstance(payload, dict):
             raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象")
         try:
-            with runtime.scope(service.pipeline.cfg):
+            with service.pipeline.scope():
                 result = method(payload)
                 if inspect.isawaitable(result):
                     result = await result

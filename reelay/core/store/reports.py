@@ -34,16 +34,27 @@ class ReportRepository(TaskRepository):
         rows = self._conn.execute(
             "SELECT updated_at, json_extract(snapshot,'$.save_dir_alias') alias, "
             "json_extract(snapshot,'$.parsed') parsed, json_extract(snapshot,'$.meta.storage.landed') landed, "
+            "COALESCE(json_extract(snapshot,'$.meta.storage.provider'),"
+            " json_extract(snapshot,'$.meta.storage.identity.provider'), 'p115') provider, "
             "json_extract(snapshot,'$.meta.storage.manifest.pairs') pairs, "
-            f"json_extract(snapshot,'$.meta.organize.plan') plan FROM tasks WHERE {where} ORDER BY updated_at DESC", args)
+            "json_extract(snapshot,'$.meta.storage.manifest.files') manifest_files, "
+            "json_extract(snapshot,'$.meta.tmdb.kind') tmdb_kind, "
+            "json_extract(snapshot,'$.meta.organize.plan') plan, "
+            "json_extract(snapshot,'$.meta.organize.conflicts') conflicts, "
+            "json_extract(snapshot,'$.meta.organize.skipped_ids') skipped_ids, "
+            f"json_extract(snapshot,'$.meta.external_library.movie_force_approved') movie_force_approved FROM tasks WHERE {where} ORDER BY updated_at DESC", args)
         def load(text: str | None) -> Any:
             return json.loads(text) if text else None
 
         out = []
         for r in rows:
             out.append({"updated_at": r["updated_at"], "save_dir_alias": r["alias"], "parsed": load(r["parsed"]),
-                        "meta": {"storage": {"landed": load(r["landed"]), "manifest": {"pairs": load(r["pairs"])}},
-                                 "organize": {"plan": load(r["plan"])}}})
+                        "meta": {"storage": {"provider": r["provider"], "landed": load(r["landed"]),
+                                             "manifest": {"pairs": load(r["pairs"]), "files": load(r["manifest_files"])}},
+                                 "tmdb": {"kind": r["tmdb_kind"]} if r["tmdb_kind"] else {},
+                                 "external_library": {"movie_force_approved": True} if r["movie_force_approved"] else {},
+                                 "organize": {"plan": load(r["plan"]), "conflicts": load(r["conflicts"]),
+                                              "skipped_ids": load(r["skipped_ids"])}}})
         return out
 
     @_locked
@@ -81,13 +92,33 @@ class ReportRepository(TaskRepository):
             "AND state NOT IN ('rejected','skipped') GROUP BY title ORDER BY count DESC", (since,))]
 
     @_locked
+    def replaced_file_keys(self) -> frozenset[tuple[str, str]]:
+        """按存储命名空间 ``(provider, file_id)`` 隔离的已移除文件键集合：避免不同网盘间相同 file_id 互相误隐藏。"""
+        done = TaskState.DONE.value
+        p_expr = (
+            "COALESCE(json_extract(tasks.snapshot,'$.meta.storage.provider'),"
+            " json_extract(tasks.snapshot,'$.meta.storage.identity.provider'), 'p115')"
+        )
+        return self._cached("replaced_file_keys", lambda: frozenset((str(r[0]), str(r[1])) for r in self._conn.execute(
+            f"SELECT {p_expr}, json_extract(c.value,'$.existing_id') FROM tasks, "
+            f"json_each(tasks.snapshot,'$.meta.organize.conflicts') c "
+            f"WHERE tasks.state=? AND json_extract(c.value,'$.action') IN ('replace','upgrade') "
+            f"UNION "
+            f"SELECT {p_expr}, s.value FROM tasks, json_each(tasks.snapshot,'$.meta.organize.skipped_ids') s "
+            f"WHERE tasks.state=? "
+            f"UNION "
+            f"SELECT {p_expr}, COALESCE(json_extract(c.value,'$.incoming_id'), json_extract(p.value,'$.src_id')) FROM tasks, "
+            f"json_each(tasks.snapshot,'$.meta.organize.conflicts') c, "
+            f"json_each(tasks.snapshot,'$.meta.organize.plan') p "
+            f"WHERE tasks.state=? AND json_extract(c.value,'$.action')='skip' "
+            f"AND (COALESCE(json_extract(p.value,'$.target_dir'),'') || '/' || COALESCE(json_extract(p.value,'$.target_name'),''))"
+            f"=json_extract(c.value,'$.target')",
+            (done, done, done)) if r[1] is not None))
+
+    @_locked
     def replaced_file_ids(self) -> frozenset[str]:
-        """已入库后又被覆盖保存或洗版替换掉（进了回收站）的文件 ID，取自替换方任务记下的整理冲突。"""
-        return self._cached("replaced_file_ids", lambda: frozenset(str(r[0]) for r in self._conn.execute(
-            "SELECT json_extract(c.value,'$.existing_id') FROM tasks, "
-            "json_each(tasks.snapshot,'$.meta.organize.conflicts') c "
-            "WHERE tasks.state=? AND json_extract(c.value,'$.action') IN ('replace','upgrade')",
-            (TaskState.DONE.value,)) if r[0] is not None))
+        """兼容接口：返回不含命名空间的已移除文件 ID 集合（媒体库汇总应优先使用 ``replaced_file_keys``）。"""
+        return frozenset(fid for _, fid in self.replaced_file_keys())
 
     @_locked
     def title_media_types(self) -> dict[str, str]:

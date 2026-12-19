@@ -27,6 +27,6 @@ export const configApi = {
     post<{ results: IProxyTestResult[] }>(
       'proxy/test', password?.trim() ? { ...form, password: password.trim() } : form, 60_000),
   /** 调用插件在 ui_actions 里声明的动作（如 organizer 的 preview_naming）；返回结构由插件决定。 */
-  extensionAction: <T>(name: string, action: string, payload: Record<string, unknown> = {}) =>
-    post<T>(`extensions/${encodeURIComponent(name)}/actions/${encodeURIComponent(action)}`, payload),
+  extensionAction: <T>(name: string, action: string, payload: Record<string, unknown> = {}, timeoutMs?: number) =>
+    post<T>(`extensions/${encodeURIComponent(name)}/actions/${encodeURIComponent(action)}`, payload, timeoutMs),
 };

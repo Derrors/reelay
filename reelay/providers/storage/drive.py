@@ -49,8 +49,14 @@ def _dir_item(raw: dict, cid: int) -> dict[str, Any]:
     """webapi 目录项 → 统一结构。文件有 fid（cid 是所在目录）；目录没有 fid，cid 是它自己、pid 是所在目录。"""
     name = str(raw.get('n') or '')
     if raw.get('fid'):
-        return {'id': int(raw['fid']), 'parent_id': int(raw.get('cid') or cid), 'name': name, 'is_dir': False,
-                'size': _int_or_none(raw.get('s')), 'sha1': raw.get('sha') or None}
+        item: dict[str, Any] = {
+            'id': int(raw['fid']), 'parent_id': int(raw.get('cid') or cid), 'name': name, 'is_dir': False,
+            'size': _int_or_none(raw.get('s')), 'sha1': raw.get('sha') or None,
+        }
+        vdi = _int_or_none(raw.get('vdi'))
+        if vdi is not None:
+            item['vdi'] = vdi
+        return item
     return {'id': int(raw['cid']), 'parent_id': int(raw.get('pid') or cid), 'name': name, 'is_dir': True,
             'size': None, 'sha1': None}
 
@@ -192,10 +198,20 @@ def share_check(client, share_code: str, receive_code: str | None) -> tuple[str 
     if expire.isdigit() and 0 < int(expire) < time.time():
         return '链接已过期', [], False
     listed = [item for item in data.get('list') or [] if isinstance(item, dict)]
-    entries = [{'name': str(item.get('n') or item.get('name') or ''),
-                'size': item.get('s') if type(item.get('s')) is int else None,
-                'vdi': item.get('vdi') if type(item.get('vdi')) is int else None} for item in listed]
-    return None, [entry for entry in entries if entry['name']], len(listed) < SHARE_ROOT_LIMIT
+    entries = []
+    for item in listed:
+        name = str(item.get('n') or item.get('name') or '')
+        if not name:
+            continue
+        entry: dict[str, Any] = {
+            'name': name,
+            'size': item.get('s') if type(item.get('s')) is int else None,
+            'vdi': item.get('vdi') if type(item.get('vdi')) is int else None,
+        }
+        if item.get('is_dir') or item.get('is_directory') or (not item.get('fid') and item.get('cid') is not None):
+            entry['is_dir'] = True
+        entries.append(entry)
+    return None, entries, len(listed) < SHARE_ROOT_LIMIT
 
 
 def share_problem(client, share_code: str, receive_code: str | None) -> str | None:

@@ -169,3 +169,18 @@ plugins:
   daily_report:
     enabled: true
     narrative: true
+
+  # 本地影视库索引（默认关闭）：读取本地已整理影视库（支持视频文件、.strm 与 Emby/MP 刮削的 NFO），
+  # 让去重过滤、合集剔除、追剧订阅进度、收件箱建议与媒体库问答都能看到完整影视库存。
+  # Docker 部署需将宿主机影视库以只读（:ro）挂载到 worker 与 web 容器，切勿指向网盘 FUSE 挂载点。
+  local_library:
+    enabled: false
+    scan_interval_minutes: 15     # 后台增量扫描间隔（分钟），0 表示仅手动与每日巡检前扫描
+    include_strm: true            # 识别 .strm 文件
+    include_video: true           # 识别常见视频文件与 BDMV 蓝光原盘
+    roots: []                     # 例：[{path: /media, type: auto}]（type：auto | movie | tv）
+    dedup_episodes: true          # 剧集去重、合集按集剔除与订阅进度联动
+    # 本地已有电影时的处理策略：skip_same_or_lower（同/低清晰度跳过，更高清晰度转人工洗版）| ask | skip_all | off
+    movie_policy: skip_same_or_lower
+    upgrade_better_quality: false # 剧集已有但新资源清晰度更高时，是否转人工确认洗版
+    merge_into_library: true      # 合并展示到管理台「媒体库」页与 AI / MCP 问答

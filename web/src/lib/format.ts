@@ -1,4 +1,5 @@
 /** 展示用格式化：时间、季集、媒体类型、比例、海报地址。 */
+import { appUrl } from '@/api/request';
 import { MEDIA_TYPE_LABELS } from './status';
 
 const RTF = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
@@ -75,9 +76,11 @@ export function mediaTypeLabel(type?: string | null): string {
 export const percent = (value: number | null | undefined) =>
   value === null || value === undefined ? '—' : `${Math.round(value * 100)}%`;
 
-/** TMDB 海报地址；没有路径时返回 null，由调用方显示生成封面。 */
-export function posterUrl(path?: string | null, size: 'w185' | 'w342' | 'w500' = 'w342'): string | null {
-  return path ? `https://image.tmdb.org/t/p/${size}${path}` : null;
+/** TMDB 或本地代理海报地址；没有路径时返回 null，由调用方显示生成封面。 */
+export function posterUrl(path?: string | null, size: 'w92' | 'w185' | 'w342' | 'w500' | 'w780' = 'w342'): string | null {
+  if (!path) return null;
+  if (path.startsWith('/api/')) return appUrl(path);
+  return `https://image.tmdb.org/t/p/${size}${path}`;
 }
 
 /** 由字符串得到稳定的色相，用于生成封面配色。 */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseReleaseNoteLines } from '@/api/update';
-import { buildParsedPatch, isParsedDirty, parseEpisodes } from '@/lib/taskActions';
+import { actionBody, buildParsedPatch, isParsedDirty, parseEpisodes } from '@/lib/taskActions';
 import type { IParsedResource } from '@/lib/types';
 
 const sampleTv: IParsedResource = {
@@ -67,5 +67,16 @@ describe('版本更新说明行整理', () => {
   it('保留非重复子标题与单行内容', () => {
     expect(parseReleaseNoteLines('### 破坏性变更\n- 配置项重命名')).toEqual(['### 破坏性变更', '- 配置项重命名']);
     expect(parseReleaseNoteLines('# v1.5.11 更新说明')).toEqual(['# v1.5.11 更新说明']);
+  });
+});
+
+describe('审批请求载荷（含画质不符独立二次确认）', () => {
+  it('普通批准不携带 confirm_mismatch，二次确认携带独立标记与审批轮次', () => {
+    expect(actionBody('approve', { dir: '电影' })).toEqual({ save_dir_alias: '电影' });
+    expect(actionBody('approve', { confirmMismatch: true, approvalRound: 2 })).toEqual({
+      save_dir_alias: null,
+      confirm_mismatch: true,
+      approval_round: 2,
+    });
   });
 });

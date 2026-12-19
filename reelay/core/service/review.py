@@ -38,6 +38,24 @@ class ReviewMixin(ServiceBase):
             share = meta.get("share") or {}
             from_share = not p.episodes and bool(share.get("episodes"))
             pairs = share.get("pairs") if from_share else [list(pair) for pair in ctx.episode_pairs()]
+            ext_meta = meta.get("external_library") or {}
+            approval_round = int((meta.get("task") or {}).get("approval_round") or 0)
+            mismatch_reconfirm = (
+                {
+                    "actual_resolution": ext_meta.get("actual_resolution") or "未知",
+                    "actual_file": ext_meta.get("actual_file") or "",
+                    "existing_resolution": ext_meta.get("existing_resolution") or "",
+                    "approval_round": approval_round,
+                    "changed": bool(ext_meta.get("mismatch_changed")),
+                }
+                if ext_meta.get("movie_in_library") and ext_meta.get("upgrade_basis") == "mismatch_reconfirm"
+                else None
+            )
+            unavailable_reconfirm = (
+                {"approval_round": approval_round}
+                if ext_meta.get("unavailable")
+                else None
+            )
             items.append({
                 **{key: row[key] for key in ("task_id", "state", "source", "created_at", "updated_at", "error")},
                 "actions": self.task_actions(ctx, subs=subs, ignored_works=ignored_works),
@@ -64,6 +82,9 @@ class ReviewMixin(ServiceBase):
                 "organize_error": meta.get("organize", {}).get("error"),
                 "organize_conflict": meta.get("organize", {}).get("pending_conflict"),
                 "transfer_partial": meta.get("storage", {}).get("partial"),
+                "approval_round": approval_round,
+                "mismatch_reconfirm": mismatch_reconfirm,
+                "unavailable_reconfirm": unavailable_reconfirm,
                 **(self._advice_fields(ctx, context) if pending
                    else {"explanation": self.explanation(ctx.task_id, ctx.state.value)}),
             })
@@ -78,16 +99,18 @@ class ReviewMixin(ServiceBase):
             contexts = [ctx for _, ctx in self.store.list_task_contexts(
                 [TaskState.PENDING_APPROVAL], 1000, descending=False)]
         cfg = self.pipeline.cfg
-        return {"stored": self.store.stored_series(), "subs": self.store.subscriptions(),
+        return {"stored": self.pipeline.known_series(), "subs": self.store.subscriptions(),
                 "versions": inbox.pick_versions([c for c in contexts if c.parsed], cfg["release"]),
                 "movies": {tmdb.normalize(title) for title in self.store.library_titles("movie")},
+                "external_movies": [m for m, p in self.pipeline.external_movies()
+                                    if p.get("movie_policy", "skip_same_or_lower") != "off"],
                 "cache": self.store.state_items("inbox_advice"), "enabled": cfg["ai"]["advice"]}
 
     def _advice_facts(self, ctx: PipelineContext, context: dict) -> tuple[dict, str, bool]:
         sub = subscriptions.match(context["subs"], ctx.parsed, ctx.meta.get("tmdb", {}),
                                   seasons=subscriptions.seasons_of(ctx), auto_only=False)
         facts = inbox.facts(ctx, stored=context["stored"], versions=context["versions"], subscribed=bool(sub),
-                            movie_titles=context["movies"])
+                            movie_titles=context["movies"], external_movies=context.get("external_movies") or ())
         return facts, inbox.action(facts, ctx.source_rule.get("confidence_threshold", 0.5)), bool(sub)
 
     def _advice_fields(self, ctx: PipelineContext, context: dict) -> dict[str, Any]:

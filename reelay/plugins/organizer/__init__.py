@@ -419,7 +419,7 @@ class Organizer(_MediaLibrary):
             await run_blocking(self._apply_sync, ctx, ctx.parsed, plan, drive)
             await run_blocking(self._cleanup, ctx, drive)
             ctx.ns("organize")["applied"] = True
-            for key in ("error", "pending_conflict", "resolve", "skipped"):
+            for key in ("error", "pending_conflict", "resolve", "resolve_target", "skipped", "pending_removals", "dir_changed"):
                 ctx.ns("organize").pop(key, None)
             ctx.log("整理文件 ID、目录和名称全部读回核验通过")
         except StorageBusy:
@@ -493,24 +493,68 @@ class Organizer(_MediaLibrary):
         else:
             doomed = []
         if doomed:
-            # 先把替换记进任务并落库（媒体库据此不再计入旧文件），再删除；中断后重放时旧文件已不在
+            # 先把替换记录与待核验删除登记进任务并落库，再逐个删除；
+            # 若删除未生效就报错，后续重试会按远端真实读回结果撤销未发生的删除记录，绝不把失败意图当永久墓碑。
+            pending_removals = ctx.ns("organize").setdefault("pending_removals", {})
             for old in doomed:
                 self._record_conflict(ctx, item, strategy, old["id"])
+                pending_removals[str(old["id"])] = {"target_cid": target_cid}
             names = "、".join(f"「{old.get('name')}」" for old in doomed)
             ctx.log(f"覆盖保存：删除库里的{names}，换成本次转存的文件" if strategy == "replace"
                     else f"洗版：本次转存的「{item.get('src_name')}」更好，删除库里的{names}")
             runtime.services().save_task(ctx)
-            for old in doomed:
-                self._remove(drive, _drive_id(old["id"]), target_cid, "库里的旧文件")
+            for idx, old in enumerate(doomed):
+                old_id = _drive_id(old["id"])
+                try:
+                    self._remove(drive, old_id, target_cid, "库里的旧文件")
+                except Exception:
+                    unattempted = {str(x["id"]) for x in doomed[idx + 1:]}
+                    still_alive = set(unattempted)
+                    try:
+                        live_ids = {str(x["id"]) for x in drive.iterdir(_drive_id(target_cid))}
+                        if str(old["id"]) in live_ids:
+                            still_alive.add(str(old["id"]))
+                    except Exception:
+                        pass
+                    if still_alive:
+                        self._prune_unremoved_conflicts(ctx, still_alive)
+                        if ctx.ns("organize").get("resolve") and str(old["id"]) in still_alive:
+                            ctx.ns("organize")["pending_conflict"] = {
+                                "target_dir": item["target_dir"], "target_name": item["target_name"],
+                                "existing": {"id": str(old["id"]), "name": old.get("name"), "size": old.get("size")},
+                                "incoming": {"id": str(source_id), "name": item.get("src_name"), "size": candidate.get("size")},
+                            }
+                    raise
+                pending_removals.pop(str(old["id"]), None)
+            if not pending_removals:
+                ctx.ns("organize").pop("pending_removals", None)
             return strategy, name, doomed
         kept, parent_id = others[0], _drive_id(source_parent)
-        # 先把「删除本次的文件」连同冲突记录、轨迹记进任务并落库，再删除：中断后重放时据此只核对删除，不再当作新文件整理
+        # 先把「删除本次的文件」连同冲突记录、被删入件 ID 与轨迹记进任务并落库，再删除：中断后重放时据此只核对删除，不再当作新文件整理
         self._record_conflict(ctx, item, "skip", kept["id"])
+        skipped_ids = ctx.ns("organize").setdefault("skipped_ids", [])
+        if str(source_id) not in skipped_ids:
+            skipped_ids.append(str(source_id))
         ctx.ns("organize").setdefault("skipped", {})[str(source_id)] = {
             "kept": str(kept["id"]), "name": name, "parent": parent_id}
         ctx.log(f"删除本次转存的「{item.get('src_name')}」，保留库里的「{kept.get('name')}」")
         runtime.services().save_task(ctx)
-        self._remove(drive, source_id, parent_id, "本次转存的文件")
+        try:
+            self._remove(drive, source_id, parent_id, "本次转存的文件")
+        except Exception:
+            still_alive = False
+            try:
+                still_alive = any(_drive_id(x["id"]) == source_id for x in drive.iterdir(parent_id))
+            except Exception:
+                pass
+            if still_alive and ctx.ns("organize").get("resolve"):
+                # 读回确认本次文件仍在盘上：保留待决冲突供用户按需改选覆盖保存；若直接点「重新整理」则继续完成本次 skip 删除
+                ctx.ns("organize")["pending_conflict"] = {
+                    "target_dir": item["target_dir"], "target_name": item["target_name"],
+                    "existing": {"id": str(kept["id"]), "name": kept.get("name"), "size": kept.get("size")},
+                    "incoming": {"id": str(source_id), "name": item.get("src_name"), "size": candidate.get("size")},
+                }
+            raise
         return "skip", name, []
 
     # ------------------------------------------------------------------ #
@@ -524,12 +568,81 @@ class Organizer(_MediaLibrary):
         return None
 
     @staticmethod
+    def _prune_unremoved_conflicts(ctx: PipelineContext, alive_ids: set[str]) -> None:
+        """撤销盘上读回确认仍存活文件对应的未生效 replace/upgrade 冲突记录，并同步清理 pending_removals。"""
+        if not alive_ids:
+            return
+        organize = ctx.ns("organize")
+        conflicts = organize.get("conflicts")
+        if isinstance(conflicts, list):
+            organize["conflicts"] = [
+                c for c in conflicts
+                if not (
+                    isinstance(c, dict)
+                    and c.get("action") in ("replace", "upgrade")
+                    and str(c.get("existing_id")) in alive_ids
+                )
+            ]
+        pending = organize.get("pending_removals")
+        if isinstance(pending, dict):
+            for aid in alive_ids:
+                pending.pop(aid, None)
+            if not pending:
+                organize.pop("pending_removals", None)
+
+    @staticmethod
+    def _prune_unremoved_skip(ctx: PipelineContext, source_id: str, kept_id: str | None = None) -> None:
+        """撤销盘上读回确认仍存活入件对应的未生效 skip 意图，防止改选覆盖或换目录时被误删或被媒体库隐藏。"""
+        organize = ctx.ns("organize")
+        skipped_map = organize.get("skipped")
+        if isinstance(skipped_map, dict):
+            entry = skipped_map.pop(str(source_id), None)
+            if kept_id is None and isinstance(entry, dict) and entry.get("kept") is not None:
+                kept_id = str(entry["kept"])
+            if not skipped_map:
+                organize.pop("skipped", None)
+        skipped_ids = organize.get("skipped_ids")
+        if isinstance(skipped_ids, list):
+            organize["skipped_ids"] = [sid for sid in skipped_ids if str(sid) != str(source_id)]
+            if not organize["skipped_ids"]:
+                organize.pop("skipped_ids", None)
+        conflicts = organize.get("conflicts")
+        if isinstance(conflicts, list) and kept_id is not None:
+            organize["conflicts"] = [
+                c for c in conflicts
+                if not (
+                    isinstance(c, dict)
+                    and c.get("action") == "skip"
+                    and str(c.get("existing_id")) == str(kept_id)
+                )
+            ]
+
+    @staticmethod
     def _record_conflict(ctx: PipelineContext, item: dict, action: str, existing_id: int | str) -> None:
-        """记下这次冲突怎么处理的（同一个目标与库中文件只记一次）；落库由调用方在删除前统一做。"""
+        """记下这次冲突怎么处理的（同一个目标与库中文件只记一次，且新结论覆盖相反的未生效旧意图）；落库由调用方在删除前统一做。"""
         conflicts = ctx.ns("organize").setdefault("conflicts", [])
         target = f"{item['target_dir']}/{item['target_name']}"
-        if not any(c["target"] == target and c["existing_id"] == str(existing_id) for c in conflicts):
-            conflicts.append({"target": target, "action": action, "existing_id": str(existing_id)})
+        ex_str = str(existing_id)
+        if action == "skip":
+            conflicts[:] = [
+                c for c in conflicts
+                if not (isinstance(c, dict) and c.get("existing_id") == ex_str and c.get("action") in ("replace", "upgrade"))
+            ]
+        elif action in ("replace", "upgrade"):
+            conflicts[:] = [
+                c for c in conflicts
+                if not (isinstance(c, dict) and c.get("existing_id") == ex_str and c.get("action") == "skip")
+            ]
+        if not any(c["target"] == target and c["existing_id"] == ex_str and c.get("action") == action for c in conflicts):
+            rec: dict = {"target": target, "action": action, "existing_id": ex_str}
+            if ctx.parsed and _episodic(ctx.parsed):
+                mapping = _manifest_mapping(ctx)
+                src = item.get("src_name") or ""
+                s, e = mapping.get(src) or _episode_of(src)
+                if type(e) is int:
+                    rec["season"] = int(s if s is not None else (ctx.parsed.season if ctx.parsed.season is not None else 1))
+                    rec["episode"] = int(e)
+            conflicts.append(rec)
 
     def _apply_sync(self, ctx: PipelineContext, p, plan: list[dict], drive) -> None:
         base_cid = _drive_id(ctx.save_dir_cid if ctx.save_dir_cid not in (None, "") else 0)
@@ -569,17 +682,44 @@ class Organizer(_MediaLibrary):
 
         organize = ctx.ns("organize")
         organize.setdefault("conflicts", [])  # 每处冲突怎么处理的（见 _record_conflict），媒体库据此排除被替换的文件
-        # 人工在冲突时选的处理（删除转存文件 / 覆盖保存）优先于配置的策略，整理成功后清除
-        strategy = organize.get("resolve") or runtime.get("plugins.organizer.conflict", "manual")
+        # 重放前先核验上一轮尚未读回确认的删除登记：仍在盘上的撤销旧 replace/upgrade 意图，已不在盘上的确认删除成立
+        pending_removals = organize.get("pending_removals")
+        if isinstance(pending_removals, dict) and pending_removals:
+            still_alive: set[str] = set()
+            confirmed_gone: set[str] = set()
+            for oid, info in list(pending_removals.items()):
+                tcid = info.get("target_cid") if isinstance(info, dict) else None
+                if tcid is None:
+                    continue
+                try:
+                    live_ids = {str(x["id"]) for x in entries_of(_drive_id(tcid))}
+                except FileNotFoundError:
+                    confirmed_gone.add(str(oid))
+                    continue
+                if str(oid) in live_ids:
+                    still_alive.add(str(oid))
+                else:
+                    confirmed_gone.add(str(oid))
+            if still_alive:
+                self._prune_unremoved_conflicts(ctx, still_alive)
+            if confirmed_gone and isinstance(organize.get("pending_removals"), dict):
+                for gid in confirmed_gone:
+                    organize["pending_removals"].pop(gid, None)
+                if not organize["pending_removals"]:
+                    organize.pop("pending_removals", None)
+        # 配置默认冲突策略；人工单次冲突裁决（resolve + resolve_target）按 (目标、旧文件 ID、入件 ID) 绑定并一次性消费，
+        # 绝不把针对第一处冲突的确认复用到同批次中未向用户展示的其他文件上。
+        base_strategy = runtime.get("plugins.organizer.conflict", "manual")
         new_rank = resolution_rank(p.resolution)
         template, mapping = _template(p)[0], _manifest_mapping(ctx)
         ours = {_drive_id(item["src_id"]) for item in plan}  # 同一批的其他文件（如分段电影）不算冲突
 
         def apply(item: dict) -> None:
             source_id = _drive_id(item["src_id"])
+            item_target = f"{item['target_dir']}/{item['target_name']}"
             skipped = (organize.get("skipped") or {}).get(str(source_id))
             if skipped:
-                # 冲突时已决定删除本次的新文件：上次删除结果不明就再删一次并读回
+                # 冲突时曾决定删除本次的新文件：先读回确认是否已删；若仍在盘上且用户已改选策略或更换目标目录，撤销未生效 skip 意图
                 parent = skipped.get("parent")
                 try:
                     still_there = parent is not None and any(
@@ -588,8 +728,18 @@ class Organizer(_MediaLibrary):
                 except FileNotFoundError:
                     still_there = False  # 原目录都已不在，文件也就不在那里了
                 if still_there:
-                    self._remove(drive, source_id, parent, "本次转存的文件")
-                return
+                    rt = organize.get("resolve_target")
+                    resolve_replace_this = (
+                        organize.get("resolve") == "replace"
+                        and (not isinstance(rt, dict) or not rt.get("incoming_id") or str(rt["incoming_id"]) == str(source_id))
+                    )
+                    if resolve_replace_this or organize.get("dir_changed"):
+                        self._prune_unremoved_skip(ctx, str(source_id), skipped.get("kept"))
+                    else:
+                        self._remove(drive, source_id, parent, "本次转存的文件")
+                        return
+                else:
+                    return
             target_cid = ensure_dir(item["target_dir"])
             current = drive.get_attr(source_id)
             if item.get("size") is not None and current.get("size") != item["size"]:
@@ -598,6 +748,9 @@ class Organizer(_MediaLibrary):
                 raise ValueError("落地文件内容已变化，停止整理")
             target_name = item["target_name"]
             current_entries = entries_of(target_cid)
+            live_here = {str(x["id"]) for x in current_entries if not x.get("is_dir")}
+            if live_here:
+                self._prune_unremoved_conflicts(ctx, live_here)
             values = _file_values(p, item["src_name"], mapping)
             others = [x for x in current_entries if _drive_id(x["id"]) != source_id and (
                 x["name"] == target_name or _drive_id(x["id"]) not in ours and _same_slot(template, values, x))]
@@ -607,7 +760,30 @@ class Organizer(_MediaLibrary):
             if others:
                 # 同名的先处理（覆盖后目标名要空出来），其余按名称排定，重放时顺序不变
                 others.sort(key=lambda x: (x.get("name") != target_name, x.get("name") or ""))
-                if strategy == "manual":
+                manual_choice = organize.get("resolve")
+                rt = organize.get("resolve_target")
+                item_strategy = base_strategy
+                used_manual_resolve = False
+                if manual_choice:
+                    if isinstance(rt, dict):
+                        bound_target = str(rt.get("target") or "")
+                        bound_existing = str(rt.get("existing_id") or "")
+                        bound_incoming = str(rt.get("incoming_id") or "")
+                        matched_existing = (
+                            next((x for x in others if str(x["id"]) == bound_existing), None)
+                            if bound_existing else others[0]
+                        )
+                        target_ok = not bound_target or bound_target == item_target
+                        incoming_ok = not bound_incoming or bound_incoming == str(source_id)
+                        if target_ok and incoming_ok and matched_existing is not None:
+                            if matched_existing is not others[0]:
+                                others = [matched_existing, *(x for x in others if x is not matched_existing)]
+                            item_strategy = manual_choice
+                            used_manual_resolve = True
+                    else:
+                        item_strategy = manual_choice
+                        used_manual_resolve = True
+                if item_strategy == "manual":
                     # 留给管理台展示两份文件，供人选择删除转存文件或覆盖保存
                     existing = others[0]
                     organize["pending_conflict"] = {
@@ -617,8 +793,12 @@ class Organizer(_MediaLibrary):
                         "incoming": {"id": str(source_id), "name": item.get("src_name"), "size": current.get("size")},
                     }
                 action, target_name, removed = self._resolve_conflict(
-                    ctx, strategy, drive, target_cid, item, source_id, current["parent_id"], others, candidate,
+                    ctx, item_strategy, drive, target_cid, item, source_id, current["parent_id"], others, candidate,
                     target_items=current_entries)
+                if used_manual_resolve:
+                    # 一次性消费该处人工冲突裁决，绝不复用到下一处未展示的冲突文件
+                    organize.pop("resolve", None)
+                    organize.pop("resolve_target", None)
                 if removed:
                     gone = {_drive_id(x["id"]) for x in removed}
                     target_entries[target_cid] = [x for x in target_entries[target_cid] if _drive_id(x["id"]) not in gone]

@@ -87,8 +87,9 @@ class TaskRepository(Database):
                 (f"{ctx.task_id}:{key}", ctx.task_id, delivery["kind"], delivery["event"],
                  delivery["target"], snapshot, now, now),
             )
-        # 尚未发送的准备阶段结束时，状态和释放占位一起提交，不能留下终态占位。
-        if ctx.state in (TaskState.RECEIVED, TaskState.SKIPPED, TaskState.REJECTED, TaskState.FAILED) \
+        # 尚未发送的准备阶段结束或退回待审批时，状态和释放占位一起提交，不能留下占位阻塞后续任务。
+        if ctx.state in (TaskState.RECEIVED, TaskState.PENDING_APPROVAL, TaskState.SKIPPED,
+                         TaskState.REJECTED, TaskState.FAILED) \
                 and ctx.meta.get("storage", {}).get("phase") in (None, "preparing", "ready"):
             self._conn.execute("DELETE FROM resource_claims WHERE task_id=?", (ctx.task_id,))
         return version

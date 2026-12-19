@@ -1,7 +1,7 @@
 import { FolderTree, LayoutGrid, LibraryBig, List, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { libraryApi, type ILibraryResp, type ITitleGroup } from '@/api/library';
+import { libraryApi, type ILibraryResp, type ITitleGroup, type LibrarySourceFilter } from '@/api/library';
 import { EmptyState } from '@/components/app/EmptyState';
 import { ErrorState } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
@@ -56,12 +56,30 @@ const VIEWS = [
   { value: 'list' as const, title: '列表', label: <><List className="size-4" /><span className="sr-only">列表</span></> },
 ];
 
-/** 同名作品（如翻拍）按 TMDB 编号区分。 */
-const groupKey = (group: ITitleGroup) => `${group.media_type ?? ''}:${group.tmdbid ?? group.title}`;
+const SOURCES: Array<{ value: LibrarySourceFilter; label: string }> = [
+  { value: 'all', label: '全部来源' },
+  { value: 'reelay', label: 'Reelay' },
+  { value: 'local', label: '本地库' },
+];
+const SOURCE_LABELS: Record<NonNullable<ITitleGroup['source']>, string> = {
+  reelay: 'Reelay 入库',
+  local: '本地影视库',
+  both: 'Reelay + 本地库',
+};
+
+/** 同名作品（如翻拍）与同 ID 的动画电影/剧集按 TMDB 身份空间与编号或年份区分。 */
+const groupKey = (group: ITitleGroup) =>
+  `${group.tmdb_kind ?? group.media_type ?? ''}:${group.tmdbid ?? `${group.title}:${group.year ?? ''}`}`;
 
 function gbText(bytes: number): string {
   const gb = bytes / 1024 ** 3;
   return gb >= 100 ? `${gb.toFixed(0)} GB` : `${gb.toFixed(1)} GB`;
+}
+
+/** 体积或 STRM 标签：纯 STRM 不显示 0.0 GB，以免误导。 */
+function sizeLabel(group: ITitleGroup): string {
+  if (group.bytes <= 0 && group.storage_kind === 'strm') return 'STRM';
+  return gbText(group.bytes);
 }
 
 /** 已收录集数：跨多季时按（季, 集）计，否则各季的同号集会被当成一集。 */
@@ -77,9 +95,9 @@ function seasonGroups(group: ITitleGroup): Array<[number | null, number[]]> {
   return [...bySeason].sort((a, b) => a[0] - b[0]).map(([season, eps]) => [season, eps.sort((a, b) => a - b)]);
 }
 
-/** 海报角标：剧集显示已收录集数，电影不显示。 */
+/** 海报角标：剧集显示已收录集数，电影（含动画电影）不显示。 */
 function summary(group: ITitleGroup): string {
-  if (group.media_type === 'movie') return group.year ? String(group.year) : '电影';
+  if (group.media_type === 'movie' || group.tmdb_kind === 'movie') return group.year ? String(group.year) : '电影';
   const eps = episodeCount(group);
   return [group.year, eps ? `${eps} 集` : ''].filter(Boolean).join(' · ');
 }
@@ -98,12 +116,19 @@ function GroupSheet({ group, onClose }: { group: ITitleGroup | null; onClose: ()
           <div className={cn('flex gap-4', group.backdrop_path && 'pt-24')}>
             <MediaCover title={group.title} posterPath={group.poster_path} mediaType={group.media_type} className="relative w-28 shrink-0 shadow-raised" />
             <dl className="relative grid content-end gap-x-4 gap-y-2 text-sm [grid-template-columns:auto_1fr]">
-              {group.rating ? <><dt className="text-muted-foreground">TMDB 评分</dt><dd className="tabular-nums">{group.rating.toFixed(1)}</dd></> : null}
-              <dt className="text-muted-foreground">保存目录</dt><dd>{group.save_dir_alias ?? '—'}</dd>
+              {group.rating ? (
+                <>
+                  <dt className="text-muted-foreground">{group.rating_source === 'nfo' ? '评分' : 'TMDB 评分'}</dt>
+                  <dd className="tabular-nums">{group.rating.toFixed(1)}</dd>
+                </>
+              ) : null}
+              {group.source ? <><dt className="text-muted-foreground">来源</dt><dd>{SOURCE_LABELS[group.source]}</dd></> : null}
+              <dt className="text-muted-foreground">{group.source === 'local' ? '目录分类' : '保存目录'}</dt><dd>{group.save_dir_alias ?? '—'}</dd>
               {group.resolution ? <><dt className="text-muted-foreground">清晰度</dt><dd>{group.resolution}</dd></> : null}
-              <dt className="text-muted-foreground">估算体积</dt><dd className="tabular-nums">{gbText(group.bytes)}</dd>
-              <dt className="text-muted-foreground">转存次数</dt><dd className="tabular-nums">{group.tasks}</dd>
-              <dt className="text-muted-foreground">最近入库</dt>
+              <dt className="text-muted-foreground">{group.bytes <= 0 && group.storage_kind === 'strm' ? '文件形式' : '估算体积'}</dt>
+              <dd className="tabular-nums">{sizeLabel(group)}</dd>
+              {group.tasks > 0 ? <><dt className="text-muted-foreground">转存次数</dt><dd className="tabular-nums">{group.tasks}</dd></> : null}
+              <dt className="text-muted-foreground">最近更新</dt>
               <dd title={fullTime(group.updated_at)}>{relativeTime(group.updated_at)}</dd>
             </dl>
           </div>
@@ -160,16 +185,17 @@ export default function LibraryPage() {
   const [query, setQuery] = useState('');
   const submitted = useDebounced(query);
   const [type, setType] = useState('');
+  const [source, setSource] = useState<LibrarySourceFilter>('all');
   const [sort, setSort] = useState<Sort>('recent');
   const [view, setView] = useState<View>(readStoredView);
   const [open, setOpen] = useState<ITitleGroup | null>(null);
 
   // 按片名排序要用浏览器的中文拼音排序，必须读全部；其余排序由后端排好、分页读取
   const paged = sort !== 'title';
-  const params = { q: submitted || undefined, mediaType: type || undefined, sort: paged ? sort : undefined };
+  const params = { q: submitted || undefined, mediaType: type || undefined, source, sort: paged ? sort : undefined };
   const library = useAsync(
     () => libraryApi.list({ ...params, limit: paged ? LIBRARY_PAGE_SIZE : undefined }),
-    [submitted, type, sort],
+    [submitted, type, source, sort],
     '读取媒体库失败',
   );
   const result = library.stale ? undefined : library.data;
@@ -228,13 +254,20 @@ export default function LibraryPage() {
       description="已入库的影视作品，按片名汇总。"
       actions={result ? (
         <span className="text-sm text-muted-foreground">
-          <b className="font-semibold tabular-nums text-foreground">{total}</b> 部 ·
-          约 <b className="font-semibold tabular-nums text-foreground">{estimatedGb}</b> GB
+          <b className="font-semibold tabular-nums text-foreground">{total}</b> 部
+          {estimatedGb > 0 ? (
+            <> · 约 <b className="font-semibold tabular-nums text-foreground">{estimatedGb}</b> GB</>
+          ) : null}
         </span>
       ) : null}
     >
-      <div className="mb-5 flex flex-col gap-3 md:flex-row md:items-center">
-        <Segmented label="类型" size="md" value={type} onChange={setType} options={TYPES} className="shrink-0 self-start" />
+      <div className="mb-5 flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center">
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented label="类型" size="md" value={type} onChange={setType} options={TYPES} className="shrink-0" />
+          {result?.has_local || source !== 'all' ? (
+            <Segmented label="来源" size="md" value={source} onChange={setSource} options={SOURCES} className="shrink-0" />
+          ) : null}
+        </div>
         <div className="flex flex-1 gap-2 md:justify-end">
           <div className="relative flex-1 md:max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -255,9 +288,9 @@ export default function LibraryPage() {
         )
       ) : groups.length === 0 ? (
         <EmptyState
-          icon={submitted || type ? Search : LibraryBig}
-          title={submitted || type ? '没有匹配的作品' : '媒体库还是空的'}
-          description={submitted || type ? '换个关键词或类型试试。' : '资源转存并整理完成后，会按片名汇总到这里。'}
+          icon={submitted || type || source !== 'all' ? Search : LibraryBig}
+          title={submitted || type || source !== 'all' ? '没有匹配的作品' : '媒体库还是空的'}
+          description={submitted || type || source !== 'all' ? '换个关键词、类型或来源试试。' : '资源转存并整理完成后，会按片名汇总到这里。'}
         />
       ) : view === 'grid' ? (
         <div className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-4 sm:gap-x-4 md:grid-cols-5 lg:grid-cols-6">
@@ -267,8 +300,8 @@ export default function LibraryPage() {
               // 海报墙可能上千部：屏外卡片跳过布局/绘制，contain-intrinsic-size 给预估高度避免滚动条跳动
               className="[content-visibility:auto] [contain-intrinsic-size:auto_320px]"
               details={[g.resolution, g.media_type !== 'movie' && g.episodes.length
-                ? (g.episode_pairs ? seasonsLabel(g.episode_pairs) : `${episodeCount(g)} 集`) : null, gbText(g.bytes)]
-                .filter(Boolean).join(' · ')} />
+                ? (g.episode_pairs ? seasonsLabel(g.episode_pairs) : `${episodeCount(g)} 集`) : null,
+                sizeLabel(g)].filter(Boolean).join(' · ')} />
           ))}
         </div>
       ) : (
@@ -285,10 +318,11 @@ export default function LibraryPage() {
                   {mediaTypeLabel(g.media_type)}{g.resolution ? ` · ${g.resolution}` : ''}
                   {g.media_type !== 'movie' && g.episodes.length
                     ? ` · ${g.episode_pairs ? seasonsLabel(g.episode_pairs) : `${g.episodes.length} 集：${compactEpisodes(g.episodes, 4)}`}` : ''}
+                  {g.source === 'local' ? ' · 本地库' : g.source === 'both' ? ' · 双库' : ''}
                 </div>
               </div>
-              <span className="hidden w-16 shrink-0 text-xs text-muted-foreground sm:block">{g.save_dir_alias ?? ''}</span>
-              <span className="w-16 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{gbText(g.bytes)}</span>
+              <span className="hidden w-24 shrink-0 truncate text-xs text-muted-foreground sm:block">{g.save_dir_alias ?? ''}</span>
+              <span className="w-16 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{sizeLabel(g)}</span>
             </button>
           ))}
         </div>

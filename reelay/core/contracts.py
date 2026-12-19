@@ -113,6 +113,27 @@ class AlreadyStored(RuntimeError):
     """分享清单中的内容已全部入库；按去重命中处理。"""
 
 
+class UpgradeReview(RuntimeError):
+    """正式准备清单时发现已入库集存在更高画质文件，须在创建暂存目录前转人工确认洗版。"""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        upgrade_pairs: list[tuple[int, int]],
+        file_ranks: dict[str, int],
+        share_pairs: list[list[int]],
+        share_pair_ranks: dict[str, int],
+        missing_pairs: list[tuple[int, int]] = (),
+    ) -> None:
+        super().__init__(reason)
+        self.upgrade_pairs = list(upgrade_pairs)
+        self.file_ranks = dict(file_ranks)
+        self.share_pairs = [list(p) for p in share_pairs]
+        self.share_pair_ranks = dict(share_pair_ranks)
+        self.missing_pairs = list(missing_pairs)
+
+
 class ShareUnavailable(NeedsManual):
     """分享已不可用（过期、取消、违规），无法转存；消息是 115 给出的原因。"""
 

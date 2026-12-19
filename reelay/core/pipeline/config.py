@@ -30,7 +30,44 @@ class _ConfigMixin(_PipelineState):
         with self.scope():
             return self.services.query(capability, *args, **kwargs)
 
-    def apply_config(self, config: dict) -> None:
+    def known_series(self, ctx=None, *, _snaps: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """合并后的已知剧集库存（Reelay 自身入库 ∪ 已启用外部影视库）；传 ctx 时沿用任务快照配置。"""
+        with self.scope(ctx):
+            return self.services.known_series(_snaps=_snaps)
+
+    def external_library_view(self, ctx=None) -> dict[str, Any]:
+        """单次原子读取全部已启用外部影视库快照（电影、剧集与可用性同代一致）；传 ctx 时沿用任务快照配置。"""
+        with self.scope(ctx):
+            return self.services.external_library_view()
+
+    def external_series(self, ctx=None) -> list[dict[str, Any]]:
+        with self.scope(ctx):
+            return self.services.external_series()
+
+    def external_movies(self, ctx=None) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        with self.scope(ctx):
+            return self.services.external_movies()
+
+    def external_libraries_unavailable(self, ctx=None, *, for_movie: bool = False, for_episode: bool = False) -> bool:
+        with self.scope(ctx):
+            return self.services.external_libraries_unavailable(for_movie=for_movie, for_episode=for_episode)
+
+    def external_library_groups(self) -> list[dict[str, Any]]:
+        with self.scope():
+            return self.services.external_library_groups()
+
+    def external_artwork(self, token: str):
+        with self.scope():
+            return self.services.external_artwork(token)
+
+    def apply_config(
+        self,
+        config: dict,
+        *,
+        authoritative: bool = False,
+        config_seq: int | None = None,
+    ) -> None:
+        prev_revision = getattr(self, "revision", None)
         cfg = normalize_config(config)
         self.reg.validate_config(cfg)
         self.cfg, self.save_dirs = cfg, cfg["save_dirs"]
@@ -38,6 +75,63 @@ class _ConfigMixin(_PipelineState):
         self.revision = config_revision(cfg)
         self.store.put_config_snapshot(self.revision, cfg)
         self.config_error = None
+        if authoritative and config_seq is None and hasattr(self.store, "record_active_config"):
+            config_seq = self.store.record_active_config(self.revision)
+        if prev_revision is not None and self.revision != prev_revision:
+            notify_seq = self._authoritative_seq_for_notify(authoritative=authoritative, config_seq=config_seq)
+            if notify_seq is not None:
+                self._notify_config_changed(cfg, config_seq=notify_seq)
+
+    def _authoritative_seq_for_notify(self, *, authoritative: bool, config_seq: int | None) -> int | None:
+        """核验本进程刚应用的修订是否仍是最新权威配置；若已被其他进程（如 Web 保存）推进到更新修订，返回 None 跳过过时回调。"""
+        active = self.store.active_config_state() if hasattr(self.store, "active_config_state") else None
+        active_rev = active.get("revision") if isinstance(active, dict) else None
+        active_seq = int(active.get("seq") or 0) if isinstance(active, dict) else 0
+        if not authoritative:
+            # 1) 磁盘配置文件若已推进到更新修订，说明本进程手里的是过时快照
+            if self.config_path is not None and self.config_path.exists():
+                try:
+                    disk_rev = config_revision(load_config(self.config_path))
+                except Exception:  # noqa: BLE001
+                    disk_rev = None
+                if disk_rev is not None and disk_rev != self.revision:
+                    self._config_stamp = None
+                    return None
+                if disk_rev == self.revision and active_rev and active_rev != self.revision:
+                    # 用户直接编辑了磁盘上的配置文件（未经过 save_config）：以最新磁盘文件推进权威修订
+                    return self.store.record_active_config(self.revision)
+            # 2) 无磁盘文件或磁盘未更新但存储已有更新的权威修订：本进程回调已过时
+            if active_rev and active_rev != self.revision:
+                return None
+            return active_seq
+        if active_rev and active_rev != self.revision:
+            return None
+        if config_seq is not None and active_seq > config_seq:
+            return None
+        return config_seq if config_seq is not None else active_seq
+
+    def _notify_config_changed(self, cfg: dict, *, config_seq: int | None = None) -> None:
+        """权威配置变更后通知声明了 ``on_config_changed`` 能力的扩展（含新近禁用的扩展），以便终止已被取代的旧配置异步任务。"""
+        import inspect
+
+        seen: set[int] = set()
+        for obj in self.reg.instances():
+            if id(obj) in seen:
+                continue
+            method_name = (getattr(obj, "provides", None) or {}).get("on_config_changed")
+            if not method_name:
+                continue
+            seen.add(id(obj))
+            try:
+                method = getattr(obj, method_name)
+                params = inspect.signature(method).parameters
+                with self.scope(cfg):
+                    if "config_seq" in params:
+                        method(cfg, config_seq=config_seq)
+                    else:
+                        method(cfg)
+            except Exception as exc:  # noqa: BLE001 - 扩展配置变更回调隔离，不阻塞配置生效
+                log.warning("扩展配置变更回调失败 %s: %s", self.reg.extension_name(obj), exc)
 
     def reload_config(self) -> bool:
         if self.config_path is None:
@@ -141,7 +235,10 @@ class _ConfigMixin(_PipelineState):
         return f"{root.rstrip('/')}/{rest}" if rest else root
 
     def target_preview(self, ctx: PipelineContext) -> str:
-        """不手动改目录时任务将存入的位置（含二级分类），供审批卡片与管理台展示。"""
+        """不手动改目录时任务将存入的位置（已固定目录优先，否则按二级分类），供审批卡片与管理台展示。"""
+        pinned = (ctx.meta.get("library") or {}).get("pinned")
+        if pinned:
+            return pinned
         with self.scope(ctx):
             for hook in self.reg.hooks_for("before_save", self.task_config(ctx)):
                 if hasattr(hook, "preview"):

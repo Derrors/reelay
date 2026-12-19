@@ -19,10 +19,25 @@ export const ACTION_DONE: Record<PostedAction, string> = {
   reconcile: '已排队核验转存', accept_partial: '已排队：按已到的文件继续整理', abandon: '已排队：放弃并删除暂存目录',
 };
 
+export interface ActionOptions {
+  dir?: string;
+  conflict?: ConflictChoice;
+  confirmMismatch?: boolean;
+  confirmUnavailable?: boolean;
+  approvalRound?: number;
+}
+
 /** 操作的请求体：确认与重新整理可指定保存目录（空 = 自动分类 / 保持当前目录），处理冲突要带上选择。 */
-export function actionBody(action: PostedAction, options: { dir?: string; conflict?: ConflictChoice } = {}): unknown {
+export function actionBody(action: PostedAction, options: ActionOptions = {}): unknown {
   if (action === 'resolve_conflict') return { conflict: options.conflict };
-  if (action === 'approve' || action === 'reorganize') return { save_dir_alias: options.dir || null };
+  if (action === 'approve') {
+    const body: Record<string, unknown> = { save_dir_alias: options.dir || null };
+    if (options.confirmMismatch) body.confirm_mismatch = true;
+    if (options.confirmUnavailable) body.confirm_unavailable = true;
+    if (options.approvalRound !== undefined) body.approval_round = options.approvalRound;
+    return body;
+  }
+  if (action === 'reorganize') return { save_dir_alias: options.dir || null };
   return undefined;
 }
 

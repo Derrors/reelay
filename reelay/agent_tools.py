@@ -30,7 +30,7 @@ _TRAIL_LINES = 15
 _SAFE_RAW_FIELDS = ("tmdbid", "parser_confidence")
 _HEALTH_FIELDS = ("status", "stale", "error", "config_error")
 _LIBRARY_FIELDS = ("title", "year", "media_type", "tmdbid", "resolution", "release", "seasons",
-                   "origin_country", "save_dir_alias")
+                   "origin_country", "save_dir_alias", "source", "storage_kind")
 _URL_RE = re.compile(r"https?://\S+")
 
 
@@ -102,16 +102,18 @@ TOOLS: tuple[Tool, ...] = (
          "可用的保存目录别名及其 115 目录 CID，approve 的 save_dir_alias 取这里的键。\n"
          "Map of save-dir alias to 115 folder CID; use an alias as approve's save_dir_alias."),
     Tool("search_library", "检索媒体库",
-         "查询已入库的作品，可按片名、类型（anime 按 TMDB 动画类型判断）、最低清晰度、两位国家/地区代码与 "
-         "TMDB 类型 ID 筛选；返回各季已入库的集，可用来判断是否已有某资源。\n"
-         "Search the organized library by title, media type (anime is decided by the TMDB animation genre), "
-         "minimum resolution, two-letter origin country and TMDB genre id; returns stored episodes per season, "
-         "useful to check whether something is already in the library.",
+         "查询已入库的作品（含启用的本地影视库），可按片名、类型（anime 按 TMDB 动画类型判断）、最低清晰度、"
+         "两位国家/地区代码、TMDB 类型 ID 与来源筛选；返回各季已入库的集，可用来判断是否已有某资源。\n"
+         "Search the organized library (including enabled local libraries) by title, media type (anime is decided "
+         "by the TMDB animation genre), minimum resolution, two-letter origin country, TMDB genre id and source; "
+         "returns stored episodes per season, useful to check whether something is already in the library.",
          (Param("query", str, "片名关键字 / Title keyword"),
           Param("media_type", str, "类型 / Media type", enum=("movie", "tv", "anime")),
           Param("min_resolution", str, "最低清晰度 / Minimum resolution", enum=tuple(MIN_RESOLUTIONS)),
           Param("origin_country", str, "两位国家/地区代码，如 JP / Two-letter country code, e.g. JP"),
-          Param("genre_id", int, "TMDB 类型 ID / TMDB genre id"), _LIMIT)),
+          Param("genre_id", int, "TMDB 类型 ID / TMDB genre id"),
+          Param("source", str, "来源：all 全部 / reelay 仅 Reelay 入库 / local 仅本地影视库 / Library source",
+                enum=("all", "reelay", "local")), _LIMIT)),
     Tool("missing_episodes", "缺集情况",
          "缺集情况：每日追更巡检的结果（缺哪几集、TMDB 已播几集、哪几集播出多天仍未入库）。\n"
          "Missing episodes from the daily tracker: gaps, episodes aired on TMDB, and episodes aired "
@@ -366,9 +368,10 @@ class AgentTools:
 
     def search_library(self, query: str | None = None, media_type: str | None = None,
                        min_resolution: str | None = None, origin_country: str | None = None,
-                       genre_id: int | None = None, limit: int = 20) -> dict[str, Any]:
+                       genre_id: int | None = None, source: str | None = None, limit: int = 20) -> dict[str, Any]:
         result = self.service.library_query(query=query, media_type=media_type, min_resolution=min_resolution,
-                                            origin_country=origin_country, genre_id=genre_id, limit=_clamp(limit))
+                                            origin_country=origin_country, genre_id=genre_id, source=source,
+                                            limit=_clamp(limit))
         return {"total": result["total"],
                 "items": [{key: item.get(key) for key in _LIBRARY_FIELDS} for item in result["items"]]}
 

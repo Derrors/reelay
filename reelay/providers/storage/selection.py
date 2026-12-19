@@ -5,8 +5,19 @@ import re
 from typing import Any
 
 from ...core import ai, assist, release, runtime
-from ...core.contracts import AlreadyStored, NeedsManual, PipelineContext, TransferUncertain
-from ...core.media import episode_of, is_extra, is_video, resolution_label, resolution_rank, summarize_pairs
+from ...core.contracts import AlreadyStored, NeedsManual, PipelineContext, TransferUncertain, UpgradeReview
+from ...core.media import (
+    episode_of,
+    file_resolution_rank,
+    is_episodic,
+    is_extra,
+    is_video,
+    pairs_text,
+    parse_episodes_in_filename,
+    resolution_label,
+    resolution_rank,
+    summarize_pairs,
+)
 
 # 电影分享中小于最大文件该比例的视频视为花絮/样片。
 MOVIE_EXTRA_RATIO = 0.15
@@ -34,7 +45,8 @@ def _movie_choice_problem(videos: list[dict], chosen: str, parsed) -> str | None
 
 
 def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: str = 'share',
-                        hints: dict | None = None) -> dict:
+                        hints: dict | None = None, tmdb_ns: dict | None = None,
+                        upgrade_check: dict[str, int] | None = None) -> dict:
     """确定本次转存的文件。分享清单是集数的事实来源，消息/LLM 给出的集数只作提示。
 
     返回 ``{'files', 'episodes', 'season', 'pairs'}``：每个文件带自己的季与集，``pairs`` 为
@@ -48,7 +60,7 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
     在电影多个正片候选中选清晰度最高（或与消息一致）的一个；与文件名冲突或校验不过照样转人工。
     """
     hints = hints or {}
-    episodic = parsed.media_type in ('tv', 'anime') or bool(parsed.episodes)
+    episodic = is_episodic(parsed, tmdb_ns)
     videos = [x for x in video_items if not is_extra(x.get('name', ''))]
     if not videos and not episodic:
         # 原盘、合集的文件名常列出附带内容（如「花絮中字」）：分享里总有正片，按文件名全像花絮时改按大小判断
@@ -77,9 +89,15 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                 raise NeedsManual(f'方案选择的「{chosen}」不是正片候选')
         return {'files': videos, 'episodes': [], 'season': None, 'pairs': []}
 
-    detected = []
+    detected: list[tuple[dict, list[tuple[int | None, int]], bool]] = []
     for x in videos:
         name = x.get('name', '')
+        multi, has_unparsed = parse_episodes_in_filename(name)
+        if has_unparsed:
+            raise NeedsManual(f'文件名包含未能完整解析的季集标记「{name}」，需人工确认')
+        if len(multi) > 1:
+            detected.append((x, multi, True))
+            continue
         file_season, ep = episode_of(name)
         if name in hints.get('episodes', {}):
             hint_season, hint_ep = hints['episodes'][name]
@@ -89,31 +107,101 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
                 raise NeedsManual(f'方案的季号与文件名不一致：{name}')
             file_season = file_season if file_season is not None else hint_season
             ep = hint_ep
-        detected.append((x, file_season, ep))
-    unknown = [x.get('name', '') for x, _, ep in detected if ep is None]
+        detected.append((x, [(file_season, ep)] if ep is not None else [], False))
+    unknown = [x.get('name', '') for x, ps, _ in detected if not ps]
     if unknown:
         raise NeedsManual(f'无法从文件名识别集号：{"、".join(unknown[:5])}')
-    marked = {s for _, s, _ in detected if s is not None}
+    marked = {s for _, ps, _ in detected for s, _ in ps if s is not None}
     chosen = hints.get('season') if hints.get('season') in marked else None
+    groups: dict[tuple[int, int], list[dict]] = {}
+    multi_items: list[tuple[dict, list[tuple[int, int]]]] = []
     if parsed.season is not None or len(marked) <= 1 or chosen is not None:
         # 单季：消息指定的季、分享里唯一的季，或 AI 按消息选出的那一季；文件名不带季号的视为该季
         season = parsed.season if parsed.season is not None else (
             chosen if chosen is not None else (marked.pop() if marked else 1))
-        picked = [(item, season, ep) for item, s, ep in detected if s in (None, season)]
+        for item, ps, is_multi in detected:
+            matched_ps = [(season, ep) for s, ep in ps if s in (None, season)]
+            if not matched_ps:
+                continue
+            if is_multi:
+                multi_items.append((item, matched_ps))
+            else:
+                groups.setdefault(matched_ps[0], []).append(item)
     else:
         # 跨多季的合集：按文件名中的季号逐季转存；不带季号的文件无法判断属于哪一季
-        bare = [item.get('name', '') for item, s, _ in detected if s is None]
+        bare = [item.get('name', '') for item, ps, _ in detected if any(s is None for s, _ in ps)]
         if bare:
             raise NeedsManual(f'分享包含多季 {sorted(marked)}，但有文件名不带季号：{"、".join(bare[:5])}')
         if scope == 'message' and parsed.episodes:
             raise NeedsManual(f'分享包含多季 {sorted(marked)}，消息只写了集数，需先指定季号')
-        season, picked = None, detected
-    groups: dict[tuple[int, int], list[dict]] = {}
-    for item, s, ep in picked:
-        groups.setdefault((s, ep), []).append(item)
+        season = None
+        for item, ps, is_multi in detected:
+            resolved_ps = [(int(s), ep) for s, ep in ps if s is not None]
+            if is_multi:
+                multi_items.append((item, resolved_ps))
+            else:
+                groups.setdefault(resolved_ps[0], []).append(item)
+    all_pairs = set(groups) | {pair for _, ps in multi_items for pair in ps}
+    if not all_pairs:
+        raise NeedsManual(f'分享内没有第 {season} 季的视频')
+    target_pairs: set[tuple[int, int]] | None = None
+    if scope == 'message' and parsed.episodes:
+        target_pairs = {(season, ep) for ep in parsed.episodes}
+        missing = set(parsed.episodes) - {ep for _, ep in all_pairs}
+        if missing:
+            raise NeedsManual(f'分享内未找到消息声明的集数 {sorted(missing)}')
+        groups = {pair: items for pair, items in groups.items() if pair in target_pairs}
+        multi_items = [(item, ps) for item, ps in multi_items if set(ps) & target_pairs]
+    # 先剔除已入库或超出选择范围的单文件多集：仅当确实需要接收（含缺集或潜在洗版）该合并文件时才转人工
+    stored_set = {(int(s), int(ep)) for s, ep in stored}
+    for item, ps in multi_items:
+        relevant = [p for p in ps if target_pairs is None or p in target_pairs]
+        needed_in_item = [p for p in relevant if p not in stored_set]
+        upgradable_in_item = [
+            p for p in relevant
+            if p in stored_set and upgrade_check
+            and (base_r := int(upgrade_check.get(f'{p[0]}:{p[1]}') or 0)) > 0
+            and file_resolution_rank(item) > base_r
+        ]
+        if needed_in_item or upgradable_in_item:
+            span = pairs_text(ps, with_season=True)
+            raise NeedsManual(f'分享内存在单文件多集「{item.get("name", "")}」（覆盖 {span}），需人工确认')
+    # 开启剧集洗版时，先对已入库的重叠集按实际文件清晰度检查是否可升级，再执行普通去重
+    if upgrade_check:
+        upgrade_hits: list[tuple[int, int]] = []
+        up_file_ranks: dict[str, int] = {}
+        for pair in sorted(set(groups) & stored_set):
+            base_r = int(upgrade_check.get(f'{pair[0]}:{pair[1]}') or 0)
+            if base_r <= 0:
+                continue
+            best_r = max((file_resolution_rank(x) for x in groups[pair]), default=0)
+            if best_r > base_r:
+                upgrade_hits.append(pair)
+                up_file_ranks[f'{pair[0]}:{pair[1]}'] = best_r
+        if upgrade_hits:
+            all_single = sorted(groups)
+            share_pair_ranks = {
+                f'{s}:{e}': max((file_resolution_rank(x) for x in groups[(s, e)]), default=0)
+                for s, e in all_single
+            }
+            missing_after_stored = sorted(set(groups) - stored_set)
+            raise UpgradeReview(
+                '准备阶段发现已入库集存在更高画质文件，需人工确认洗版',
+                upgrade_pairs=upgrade_hits,
+                file_ranks=up_file_ranks,
+                share_pairs=[[s, e] for s, e in all_single],
+                share_pair_ranks=share_pair_ranks,
+                missing_pairs=missing_after_stored,
+            )
+    wanted = sorted(set(groups) - stored_set)
+    if not wanted:
+        covered = set(groups) | {p for _, ps in multi_items for p in ps if target_pairs is None or p in target_pairs}
+        raise AlreadyStored(f'分享内第 {season} 季的 {len(covered)} 集均已入库' if season is not None
+                            else f'分享内 {len({s for s, _ in covered})} 季共 {len(covered)} 集均已入库')
     dropped = set(hints.get('drop', []))
     by_pair: dict[tuple[int, int], dict] = {}
-    for (s, ep), items in groups.items():
+    for s, ep in wanted:
+        items = groups[(s, ep)]
         label = f'第 {ep} 集' if season is not None else f'第 {s} 季第 {ep} 集'
         kept = [x for x in items if x.get('name') not in dropped]
         if not kept:
@@ -124,29 +212,22 @@ def _select_video_items(video_items: list[dict], parsed, *, stored=(), scope: st
         if any(resolution_rank(x.get('name')) > rank for x in items if x is not kept[0]):
             raise NeedsManual(f'方案保留的{label}版本清晰度低于被丢弃的版本')
         by_pair[(s, ep)] = kept[0]
-    if not by_pair:
-        raise NeedsManual(f'分享内没有第 {season} 季的视频')
-    if scope == 'message' and parsed.episodes:
-        missing = set(parsed.episodes) - {ep for _, ep in by_pair}
-        if missing:
-            raise NeedsManual(f'分享内未找到消息声明的集数 {sorted(missing)}')
-        by_pair = {(season, ep): by_pair[(season, ep)] for ep in parsed.episodes}
-    wanted = sorted(set(by_pair) - {(s, ep) for s, ep in stored})
-    if not wanted:
-        raise AlreadyStored(f'分享内第 {season} 季的 {len(by_pair)} 集均已入库' if season is not None
-                            else f'分享内 {len({s for s, _ in by_pair})} 季共 {len(by_pair)} 集均已入库')
     files = [{**by_pair[pair], 'season': pair[0], 'episode': pair[1]} for pair in wanted]
     season, episodes = summarize_pairs(wanted)
     return {'files': files, 'episodes': episodes, 'season': season, 'pairs': [list(pair) for pair in wanted]}
 
 
 def file_record(item: dict) -> dict:
-    return {'id': str(item['id']), 'name': item.get('name', ''),
-            'size': item.get('size'), 'sha1': item.get('sha1') or None,
-            'is_dir': bool(item.get('is_directory') or item.get('is_dir'))}
+    rec = {'id': str(item['id']), 'name': item.get('name', ''),
+           'size': item.get('size'), 'sha1': item.get('sha1') or None,
+           'is_dir': bool(item.get('is_directory') or item.get('is_dir'))}
+    if item.get('vdi') is not None:
+        rec['vdi'] = item['vdi']
+    return rec
 
 
-def describe_share(share_fs, parsed, *, max_dirs: int = DESCRIBE_MAX_DIRS) -> dict[str, Any]:
+def describe_share(share_fs, parsed, *, max_dirs: int = DESCRIBE_MAX_DIRS,
+                   tmdb_ns: dict | None = None) -> dict[str, Any]:
     """只读描述分享内容，供待审批展示：视频数、总大小、季与集，以及转存时会转人工的原因。
 
     status：``ok`` 已确定季与集；``issue`` 能读取但转存时需人工（note 为原因）；``unavailable``
@@ -176,16 +257,22 @@ def describe_share(share_fs, parsed, *, max_dirs: int = DESCRIBE_MAX_DIRS) -> di
                 queue.append((item['id'], depth + 1))
             elif is_video(item.get('name', '')):
                 videos.append(file_record(item))
-    return _describe_videos(videos, parsed)
+    return _describe_videos(videos, parsed, tmdb_ns=tmdb_ns)
 
 
-def _describe_videos(videos: list[dict], parsed) -> dict[str, Any]:
-    """视频清单 → 视频数、总大小、季与集（与转存同一套选集规则），选不出时 status 为 issue。"""
+def _describe_videos(videos: list[dict], parsed, *, tmdb_ns: dict | None = None) -> dict[str, Any]:
+    """视频清单 → 视频数、总大小、季与集及逐集清晰度（与转存同一套选集规则），选不出时 status 为 issue。"""
     result: dict[str, Any] = {'status': 'ok', 'videos': len(videos),
                               'size': sum(x['size'] for x in videos if type(x.get('size')) is int)}
     try:
-        selection = _select_video_items(videos, parsed, scope='share')
+        selection = _select_video_items(videos, parsed, scope='share', tmdb_ns=tmdb_ns)
         result.update(season=selection['season'], episodes=selection['episodes'], pairs=selection['pairs'])
+        if selection['pairs']:
+            result['pair_ranks'] = {
+                f"{f['season']}:{f['episode']}": file_resolution_rank(f)
+                for f in selection['files']
+                if type(f.get('season')) is int and type(f.get('episode')) is int
+            }
     except NeedsManual as exc:
         result.update(status='issue', note=str(exc))
     return result
@@ -193,20 +280,36 @@ def _describe_videos(videos: list[dict], parsed) -> dict[str, Any]:
 
 def share_root_facts(entries: list[dict], complete: bool) -> dict[str, Any]:
     """消息没写版本信息时卡片按分享根目录里的视频补：分辨率（文件名，没写时用 115 识别的清晰度）、
-    片源等（文件名），以及根目录列全时这些视频的个数与总大小（与这次要转存的对得上时卡片才用）。"""
-    videos = [entry for entry in entries if is_video(entry['name'])]
+    片源等（文件名），以及根目录列全时这些视频的个数与总大小（与这次要转存的对得上时卡片才用）。
+    - 根目录只有预告/花絮而没有正片时，不提取预告片清晰度/版本，避免预告污染正片去重；
+    - 根目录包含子目录时标记 ``has_dirs=True``，表明根目录视频数不代表整份分享的全部视频。"""
+    has_dirs = any(
+        e.get('is_dir') or e.get('is_directory')
+        or (e.get('size') is None and not is_video(e.get('name', '')) and '.' not in (e.get('name') or ''))
+        for e in entries
+    )
+    videos = [
+        entry for entry in entries
+        if not entry.get('is_dir') and not entry.get('is_directory') and is_video(entry['name'])
+    ]
     if not videos:
         return {}
+    main_videos = [v for v in videos if not is_extra(v['name'])]
+    if not main_videos:
+        return {}
     out: dict[str, Any] = {}
-    resolution = next(filter(None, (resolution_label(v['name']) for v in videos)), None) or next(
-        filter(None, (VDI_RESOLUTION.get(v['vdi']) for v in videos)), None)
+    resolution = next(filter(None, (resolution_label(v['name']) for v in main_videos)), None) or next(
+        filter(None, (VDI_RESOLUTION.get(v['vdi']) for v in main_videos)), None)
     if resolution:
         out['resolution'] = resolution
-    info = {key: value for key, value in release.from_text(videos[0]['name']).items() if value}
+    info = {key: value for key, value in release.from_text(main_videos[0]['name']).items() if value}
     if info:
         out['release'] = info
     if complete and all(v['size'] is not None for v in videos):
-        out['root'] = {'videos': len(videos), 'size': sum(v['size'] for v in videos)}
+        root_info: dict[str, Any] = {'videos': len(videos), 'size': sum(v['size'] for v in videos)}
+        if has_dirs:
+            root_info['has_dirs'] = True
+        out['root'] = root_info
     return out
 
 
@@ -216,13 +319,13 @@ def ed2k_listing(parsed) -> list[dict]:
              'url': item['url']} for item in parsed.ed2k if is_video(item['name'])]
 
 
-def describe_ed2k(parsed) -> dict[str, Any]:
+def describe_ed2k(parsed, *, tmdb_ns: dict | None = None) -> dict[str, Any]:
     """电驴链接的文件名与大小就写在链接里：不访问 115，按与分享同样的规则得出季、集、大小与版本信息。"""
     videos = ed2k_listing(parsed)
     if not videos:
         return {'status': 'issue', 'videos': 0, 'note': '电驴链接里没有视频文件', 'kind': 'ed2k'}
     entries = [{'name': v['name'], 'size': v['size'], 'vdi': None} for v in videos]
-    return {**_describe_videos(videos, parsed), **share_root_facts(entries, True), 'kind': 'ed2k'}
+    return {**_describe_videos(videos, parsed, tmdb_ns=tmdb_ns), **share_root_facts(entries, True), 'kind': 'ed2k'}
 
 
 def _landing_progress(expected: list[dict], actual: list[dict]) -> dict | None:
@@ -280,7 +383,9 @@ class ShareStorage(ai.UsesAI):  # 转人工前的 AI 兜底
     def _select(ctx: PipelineContext, listing: list[dict], hints: dict | None = None) -> dict:
         return _select_video_items(listing, ctx.parsed,
                                    stored=ctx.ns('storage').get('stored_episodes') or [],
-                                   scope=ctx.source_rule.get('episodes_from', 'share'), hints=hints)
+                                   scope=ctx.source_rule.get('episodes_from', 'share'),
+                                   hints=hints, tmdb_ns=ctx.meta.get('tmdb'),
+                                   upgrade_check=ctx.ns('storage').get('upgrade_check'))
 
     async def select(self, ctx: PipelineContext, listing: list[dict]) -> dict:
         """按规则确定转存文件；规则无法确定时先让 AI 给出方案，方案经同一套规则校验，不过再转人工。"""

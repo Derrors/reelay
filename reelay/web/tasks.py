@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field
 class ActionPayload(BaseModel):
     save_dir_alias: str | None = None
     conflict: Literal["skip", "replace"] | None = None  # 重新整理时处理文件冲突
+    confirm_mismatch: bool = False  # 电影实测画质未高于库中版本或正片变更时的独立二次确认
+    confirm_unavailable: bool = False  # 本地影视库索引不可用时忽略核对仍要转存的独立确认
+    approval_round: int | None = None  # 绑定当前审批轮次，拒绝过时重试/旧卡片回调
 
 
 class ParsePatchPayload(BaseModel):
@@ -46,7 +49,16 @@ def router(service) -> APIRouter:
 
     @api.post("/api/tasks/{task_id}/approve")
     async def approve(task_id: str, payload: ActionPayload | None = None):
-        await service.approve(task_id, save_dir_alias=payload.save_dir_alias if payload else None)
+        if payload and (payload.confirm_mismatch or payload.confirm_unavailable or payload.approval_round is not None):
+            await service.approve(
+                task_id,
+                save_dir_alias=payload.save_dir_alias,
+                confirm_mismatch=bool(payload.confirm_mismatch),
+                confirm_unavailable=bool(payload.confirm_unavailable),
+                approval_round=payload.approval_round,
+            )
+        else:
+            await service.approve(task_id, save_dir_alias=payload.save_dir_alias if payload else None)
         return {"ok": True}
 
     @api.post("/api/tasks/{task_id}/reject")

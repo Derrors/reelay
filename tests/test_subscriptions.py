@@ -66,6 +66,7 @@ class TestSubscriptionDecision(ServiceCase):
         self.store.finish_transfer(stored)
         duplicate = tv_ctx(msg_id="2", episodes=(3,))
         duplicate.source_rule["preferences"] = "只要 4K"
+        duplicate.meta["share"] = {"status": "ok", "season": 1, "episodes": [3], "pairs": [[1, 3]]}
         provider = LLMDecision()
         provider._client = FakeAI({"decision": "save", "reason": "不该问到这里"})
         self.assertEqual(await self.decide(duplicate, provider), Decision.SKIP)

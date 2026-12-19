@@ -100,9 +100,10 @@ describe('其他展示值', () => {
     expect(mediaTypeLabel(null)).toBe('未知类型');
   });
 
-  it('posterUrl：没有路径返回 null，默认 w342', () => {
+  it('posterUrl：没有路径返回 null，默认 w342，支持站内 /api/ 本地代理路径', () => {
     expect(posterUrl('/a.jpg')).toBe('https://image.tmdb.org/t/p/w342/a.jpg');
     expect(posterUrl('/a.jpg', 'w185')).toBe('https://image.tmdb.org/t/p/w185/a.jpg');
+    expect(posterUrl('/api/library/artwork/abc123')).toBe('/api/library/artwork/abc123');
     expect(posterUrl('')).toBeNull();
     expect(posterUrl(null)).toBeNull();
   });

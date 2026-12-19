@@ -16,12 +16,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 
 from ...core import runtime
 from ...core.contracts import PipelineContext, StorageBusy, TaskState
-from ...core.media import format_episodes, pairs_label, size_text
+from ...core.media import format_episodes, is_episodic, pairs_label, size_text
 from ...core.registry import register
 
 log = logging.getLogger("reelay.plugin.share_probe")
@@ -43,6 +44,7 @@ class ShareProbe:
                       "补出实际的季、集与大小。")
     stage = "after_parse"
     order = 60
+    provides = {"share_describe": "describe"}
 
     def __init__(self) -> None:
         self._slots = asyncio.Semaphore(PROBE_CONCURRENCY)
@@ -63,9 +65,9 @@ class ShareProbe:
 
     @staticmethod
     def _wanted(ctx: PipelineContext) -> bool:
-        """还要列出分享读取季集：消息没写集数的剧集。"""
+        """还要列出分享读取季集：消息没写集数的剧集（TMDB 已确认为 movie 的动画电影不列季集）。"""
         p = ctx.parsed
-        return not p.episodes and p.media_type in ("tv", "anime")
+        return not p.episodes and is_episodic(p, ctx.meta.get("tmdb"))
 
     @classmethod
     def _basis(cls, ctx: PipelineContext) -> list:
@@ -88,7 +90,7 @@ class ShareProbe:
             return True
         # 读哪种链接、要不要访问网络由存储 Provider 决定（电驴链接的文件名与大小写在链接里，115 不必联网）：
         # 这里不按字段猜链接种类，一律经 _read_share 在线程里执行，受并发上限与出错兜底约束
-        result = await self._read_share(storage, ctx)
+        result = await self._read_share(storage, ctx, describe=self._wanted(ctx))
         if result.get("size"):
             result["size_text"] = size_text(result["size"])
         result.update(probed_at=time.time(), version=PROBE_VERSION, basis=self._basis(ctx))
@@ -98,10 +100,29 @@ class ShareProbe:
         ctx.log(self._summary(result))
         return True
 
-    async def _read_share(self, storage, ctx: PipelineContext) -> dict:
+    async def describe(self, ctx: PipelineContext) -> dict | None:
+        """受插件开关与并发上限约束的按需完整分享描述（供决策层在即将仅凭消息集数 SKIP 前核实完整季集）。"""
+        storage = self._storage(ctx)
+        if storage is None:
+            return None
+        result = await self._read_share(storage, ctx, describe=True)
+        if result.get("size"):
+            result["size_text"] = size_text(result["size"])
+        result.update(probed_at=time.time(), version=PROBE_VERSION, basis=self._basis(ctx))
+        ns = ctx.ns("share")
+        ns.clear()
+        ns.update(result)
+        return result
+
+    async def _read_share(self, storage, ctx: PipelineContext, *, describe: bool) -> dict:
         async with self._slots:
             try:
-                return await asyncio.to_thread(storage.inspect_share, ctx.parsed, describe=self._wanted(ctx))
+                params = inspect.signature(storage.inspect_share).parameters
+                if "tmdb_ns" in params:
+                    return await asyncio.to_thread(
+                        storage.inspect_share, ctx.parsed, describe=describe, tmdb_ns=ctx.meta.get("tmdb"),
+                    )
+                return await asyncio.to_thread(storage.inspect_share, ctx.parsed, describe=describe)
             except StorageBusy as exc:
                 return {"status": "error", "note": str(exc)}
             except Exception as exc:  # noqa: BLE001 - 读取失败只影响展示

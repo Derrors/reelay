@@ -292,6 +292,10 @@ runtime.observe("my_api", "failed", "TimeoutError")    # 记录一次外部调�
 | `episode_report` | 追更提醒 | `() -> dict`：最近一次缺集巡检结果，日报、媒体库与订阅页使用 |
 | `bot_action:<动作>` | 追更提醒 | `(action, digest, original) -> (正文, 按钮, 提示)`：控制 Bot 上这个插件自己的按钮 |
 | `update_status` / `update_cached` | 版本更新检查 | `(force=False) -> dict` 联网检查（到期或 force 时）/ `() -> dict` 只读上次的结果：管理台「版本更新」页与一键升级使用；插件关闭时取不到，管理台按「已关闭」显示 |
+| `external_library` | 本地影视库索引 | `() -> dict \| None`：返回外部影视库只读快照（剧集、电影、媒体库分组、策略及未就绪标记 `unavailable`），供去重、合集剔除、订阅进度、收件箱与媒体库问答合并 |
+| `external_library_refresh` | 本地影视库索引 | `async (token=None) -> bool`：供每日缺集追更巡检在判定完结前触发同步刷新，返回 `True` 表示库存完整可信、`False` 表示失败或降级为旧快照（巡检据此延后凭外部库完结订阅） |
+| `external_artwork` | 本地影视库索引 | `(token) -> tuple[Path, tuple[str, ...], str] \| None`：按白名单 token 返回 `(可信根目录, 相对路径段, 固定光栅 MIME)`，由 `/api/library/artwork/{token}` 从根目录 fd 逐层 `O_NOFOLLOW` 非阻塞打开并校验魔数 |
+| `periodic_tick` | 本地影视库索引 | `async () -> None`：由 Worker 监控循环非阻塞触发的后台周期任务（增量扫描与承接 Web 端扫描请求） |
 
 ```python
 class MyReport:

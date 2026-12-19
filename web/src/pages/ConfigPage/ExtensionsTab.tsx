@@ -141,7 +141,7 @@ function ExtensionCard({ x, config, saved, setConfig, busy, open, catalog, onOpe
               {x.fields.map(f => <SchemaField key={f.path} field={f} config={config} setConfig={setConfig} />)}
             </div>
           ) : null}
-          {x.config_type ? <PluginConfigEditor extension={x} config={config} setConfig={setConfig} /> : null}
+          {x.config_type ? <PluginConfigEditor extension={x} config={config} saved={saved} setConfig={setConfig} /> : null}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-xs text-muted-foreground">
             <span>{dirty ? '修改后点页面底部的「保存并生效」，只对新任务生效。' : '设置保存后只对新任务生效。'}</span>
             {dirty ? (

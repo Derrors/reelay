@@ -1,5 +1,7 @@
 import type { ComponentType } from 'react';
 import type { Obj } from '@/lib/values';
+import { localLibraryFlowNote } from './local_library/config';
+import { LocalLibraryEditor } from './local_library/LocalLibraryEditor';
 import { organizerFlowNote } from './organizer/layouts';
 import { OrganizerEditor } from './organizer/OrganizerEditor';
 import type { PluginEditorProps } from './types';
@@ -18,4 +20,5 @@ export interface PluginUi {
  */
 export const PLUGIN_UI: Record<string, PluginUi> = {
   media_library: { editor: OrganizerEditor, flowNote: organizerFlowNote },
+  local_library: { editor: LocalLibraryEditor, flowNote: localLibraryFlowNote },
 };

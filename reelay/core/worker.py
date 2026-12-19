@@ -26,6 +26,7 @@ Worker 不认识具体的网盘：凭证探活、风控冷却、告警键与任�
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import os
 import random
@@ -105,6 +106,7 @@ class Worker:
         # 监控循环最近一次推进完一轮的 monotonic 时刻；None 表示尚未开始。只在内存里，不放进心跳时间戳。
         self._monitor_at: float | None = None
         self._last_start: float | None = None  # 上一个任务开始转存/整理的时刻（monotonic），供任务间隔使用
+        self._periodic_tasks: dict[int, tuple[asyncio.Task, float, bool]] = {}  # key → (task, started_monotonic, warned)
 
     @property
     def storage_paused(self) -> str | None:
@@ -134,9 +136,11 @@ class Worker:
             await asyncio.gather(*tasks)  # 持久层故障不能让消费者悄悄退出、留下空转进程
         finally:
             self._stop.set()
-            for task in tasks:
+            pending = [*tasks, *(entry[0] for entry in self._periodic_tasks.values())]
+            for task in pending:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*pending, return_exceptions=True)
+            self._periodic_tasks.clear()
             try:
                 self.store.heartbeat("worker", status="stopped", config_revision=self.pipeline.revision)
             finally:
@@ -392,7 +396,8 @@ class Worker:
         while not self._stop.is_set():
             try:
                 self.pipeline.reload_config()
-                self.store.heartbeat("worker", status="running", pid=os.getpid(),
+                from .health import WORKER_STATUS_RUNNING
+                self.store.heartbeat("worker", status=WORKER_STATUS_RUNNING, pid=os.getpid(),
                                      config_revision=self.pipeline.revision,
                                      config_error=self.pipeline.config_error,
                                      inflight=len(self._seen_inflight), concurrency=self.concurrency,
@@ -444,6 +449,42 @@ class Worker:
             await self.pipeline.emit_daily()
         except Exception as exc:  # noqa: BLE001 - 日报失败不影响主链路
             log.warning("每日系统事件发送失败：%s", exc)
+        self.start_periodic_extensions()
+
+    def start_periodic_extensions(self) -> None:
+        """触发声明了 ``periodic_tick`` 能力的已启用扩展。
+
+        真实执行结束前保留在途标记，不因超时提前清除而重复开线程（避免慢盘持续阻塞默认线程池）；
+        超过 ``MONITOR_STEP_TIMEOUT_SEC`` 仍在执行时仅告警一次。
+        """
+        now_mono = time.monotonic()
+        for method in self.pipeline.reg.capabilities("periodic_tick", self.pipeline.cfg):
+            key = id(getattr(method, "__self__", method))
+            entry = self._periodic_tasks.get(key)
+            if entry is not None:
+                running, started_at, warned = entry
+                if not running.done():
+                    if not warned and now_mono - started_at > MONITOR_STEP_TIMEOUT_SEC:
+                        log.warning("扩展周期任务运行已超过 %ss，继续等待其自然结束（不重复启动）", MONITOR_STEP_TIMEOUT_SEC)
+                        self._periodic_tasks[key] = (running, started_at, True)
+                    continue
+
+            async def _run(fn=method, task_key=key) -> None:
+                try:
+                    with self.pipeline.scope():
+                        result = fn()
+                        if inspect.isawaitable(result):
+                            await result
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 扩展周期任务失败隔离
+                    log.warning("扩展周期任务执行失败（已隔离）：%s", exc)
+                finally:
+                    cur = self._periodic_tasks.get(task_key)
+                    if cur is not None and cur[0] is asyncio.current_task():
+                        self._periodic_tasks.pop(task_key, None)
+
+            self._periodic_tasks[key] = (asyncio.create_task(_run()), now_mono, False)
 
     async def record_dir_paths(self) -> None:
         """记录各目录别名在网盘中的路径，管理台与审批卡片据此显示真实去向。

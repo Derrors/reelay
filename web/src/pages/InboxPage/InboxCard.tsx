@@ -8,10 +8,10 @@ import { ToneBadge } from '@/components/app/StatusBadge';
 import { ConflictButtons } from '@/components/OrganizeConflict';
 import { Button } from '@/components/ui/button';
 import { toneWash, usePosterTone } from '@/hooks/usePosterTone';
-import { confirmAbandon, type ConflictChoice } from '@/lib/conflict';
+import { confirmAbandon } from '@/lib/conflict';
 import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
 import { ADVICE_TONE, CONFIDENCE_CAP_LABELS, TONE_CLASS } from '@/lib/status';
-import { allows, type PostedAction } from '@/lib/taskActions';
+import { allows, type ActionOptions, type PostedAction } from '@/lib/taskActions';
 import type { IAdvice, IInboxItem, IShareProbe, TaskActionName } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { shareBadge } from './inbox';
@@ -75,7 +75,7 @@ interface InboxCardProps {
   busy: boolean;
   onToggle: () => void;
   onOpen: () => void;
-  onAct: (action: PostedAction, options?: { dir?: string; conflict?: ConflictChoice }) => void;
+  onAct: (action: PostedAction, options?: ActionOptions) => void;
   onSubscribe: () => void;
   onIgnoreWork: () => void;
 }
@@ -315,11 +315,21 @@ export function InboxCard({ item, dirs, dirPaths, selected, busy, onToggle, onOp
           <Button
             size="sm"
             disabled={busy}
-            onClick={() => onAct('approve', { dir: dir || undefined })}
-            variant={suggested === 'reject' ? 'outline' : 'default'}
+            onClick={() => onAct('approve', {
+              dir: dir || undefined,
+              ...(item.mismatch_reconfirm
+                ? { confirmMismatch: true, approvalRound: item.mismatch_reconfirm.approval_round }
+                : item.unavailable_reconfirm
+                  ? { confirmUnavailable: true, approvalRound: item.unavailable_reconfirm.approval_round }
+                  : item.approval_round && item.approval_round > 0
+                    ? { approvalRound: item.approval_round }
+                    : {}),
+            })}
+            variant={(item.mismatch_reconfirm || item.unavailable_reconfirm) ? 'outline' : (suggested === 'reject' ? 'outline' : 'default')}
             className="shrink-0"
           >
-            <Check />转存
+            {(item.mismatch_reconfirm || item.unavailable_reconfirm) ? <AlertTriangle /> : <Check />}
+            {item.mismatch_reconfirm ? '仍要转存' : item.unavailable_reconfirm ? '忽略核对仍转存' : '转存'}
           </Button>
         ) : null}
       </div>

@@ -59,12 +59,13 @@ class SettingsMixin(ServiceBase):
                 if expected_revision is not None and expected_revision != config_revision(current):
                     raise ConflictError("配置已被其他页面或进程修改，请重新加载后再保存")
                 write_config(self.config_path, config)
+                cfg_seq = self.store.record_active_config(config_revision(config))
             cleared = [key for section, field, key in _KEY_FOR_URL
                        if config[section][field] != current[section][field] and secret_store.get(key)]
             if cleared:
                 secret_store.current().update({key: None for key in cleared})
                 log.info("地址已更改，清除了原来的密钥：%s", "、".join(cleared))
-            self.pipeline.apply_config(config)
+            self.pipeline.apply_config(config, authoritative=True, config_seq=cfg_seq)
         return {"config": config, "revision": config_revision(config), "cleared_secrets": cleared}
 
     async def save_config_sections(self, sections: Any, revision: str) -> dict[str, Any]:
