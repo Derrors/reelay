@@ -1,7 +1,7 @@
 import {
-  Ban, BellPlus, BellRing, ChevronLeft, ChevronRight, CircleAlert, Flag, Lightbulb, Loader2, Search, Trash2, Undo2, X,
+  Ban, BellPlus, BellRing, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Flag, Lightbulb, Loader2, Search, Trash2, Undo2, X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { subscriptionApi, type IIgnoredWork, type IResolveResp, type IShowCandidate, type ISubscription } from '@/api/subscriptions';
@@ -180,6 +180,53 @@ function SubscriptionRow({ item, busy, onRemove, onReopen }: {
         )}
       </div>
     </div>
+  );
+}
+
+/** 已完结归档折叠区：默认收起，避免历史完结剧目拉长主列表。 */
+export function FinishedArchiveSection({ count, defaultOpen = false, children }: {
+  count: number;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const contentId = useId();
+
+  return (
+    <section className="overflow-hidden rounded-lg bg-card/85 shadow-card">
+      <h2>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={contentId}
+          onClick={() => setOpen((v) => !v)}
+          className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 sm:px-5"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Flag className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+            <span className="text-[13px] font-semibold text-muted-foreground transition-colors group-hover:text-foreground">已完结归档</span>
+            <span className="font-mono text-[11.5px] font-normal text-faint tabular-nums">{count} 部</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2.5 text-xs font-normal text-faint">
+            <span className="hidden font-mono text-[11.5px] sm:inline">播完且全部入库后自动结束</span>
+            <ChevronDown
+              className={cn(
+                'size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:text-foreground',
+                open && 'rotate-180',
+              )}
+            />
+          </span>
+        </button>
+      </h2>
+      {open ? (
+        <div
+          id={contentId}
+          className="divide-y divide-border/70 border-t border-border/75"
+        >
+          {children}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -459,15 +506,9 @@ export default function SubscriptionsPage() {
           )}
 
           {finished.length ? (
-            <section className="space-y-2.5 pt-1">
-              <div className="flex items-center justify-between text-xs text-faint">
-                <span className="font-semibold text-muted-foreground">已完结归档</span>
-                <span className="font-mono">播完且全部入库后自动结束</span>
-              </div>
-              <div className="divide-y divide-border/70 overflow-hidden rounded-lg bg-card/85 shadow-card">
-                {finished.map(renderRow)}
-              </div>
-            </section>
+            <FinishedArchiveSection count={finished.length}>
+              {finished.map(renderRow)}
+            </FinishedArchiveSection>
           ) : null}
         </div>
 
