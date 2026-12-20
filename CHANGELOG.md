@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-20
+
+### 变更
+
+- 追剧订阅页「已完结归档」默认折叠，展示归档数量，点击可展开或收起。
+
 ## [1.7.1] - 2026-12-19
 
 ### 修复
@@ -633,7 +639,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.6.5...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/Derrors/reelay/releases/tag/v1.7.2
 [1.7.1]: https://github.com/Derrors/reelay/releases/tag/v1.7.1
 [1.7.0]: https://github.com/Derrors/reelay/releases/tag/v1.7.0
 [1.6.5]: https://github.com/Derrors/reelay/releases/tag/v1.6.5
