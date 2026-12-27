@@ -21,7 +21,8 @@ from ..core.bootstrap import open_service
 from ..core.config import load_env
 from ..core.contracts import StorageBusy
 from ..core.service import ConflictError, NotFoundError
-from . import ai, auth, config, follow, library, sources, storage, system, tasks
+from ..core.telegram_auth import TelegramAuthManager
+from . import ai, auth, config, follow, library, sources, storage, system, tasks, telegram as telegram_web
 from .realtime import EventBus, close_all_streams
 
 log = logging.getLogger("reelay.web")
@@ -110,18 +111,21 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     store, pipeline = service.store, service.pipeline
     registry = pipeline.reg
     bus = EventBus(store=store)
+    tg_auth = TelegramAuthManager(service, session_path=data / paths.USERBOT_SESSION.name)
     from ..mcp_server import http_endpoint
     mcp = http_endpoint(service)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.store, app.state.pipeline, app.state.service, app.state.bus = store, pipeline, service, bus
+        app.state.telegram_auth = tg_auth
         upgrade.settle(store)  # 一键升级后重启：核对版本，记下升级结果
         bus.start()
         try:
             async with mcp.run() if mcp else nullcontext():
                 yield
         finally:
+            await tg_auth.close_all()
             await bus.stop()
             store.close()
 
@@ -137,7 +141,7 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     for api in (auth.router(store, service), system.router(service, store, bus, log_file=data / paths.LOG.name),
                 tasks.router(service), config.router(service, registry),
                 storage.router(service), sources.router(service), follow.router(service),
-                library.router(service), ai.router(service)):
+                library.router(service), ai.router(service), telegram_web.router(tg_auth)):
         app.include_router(api)
     mount_provider_routes(app, registry, service)
     if mcp:

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
+import types
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from telethon.errors import FloodWaitError
@@ -74,6 +77,46 @@ class TestBackoff(unittest.TestCase):
         backoff = telegram.Backoff()
         self.assertEqual(backoff.next_delay(), telegram.RECONNECT_SEC)
         self.assertEqual(backoff.next_delay(), telegram.RECONNECT_SEC * 2)
+
+
+class TestSessionInvalidated(unittest.IsolatedAsyncioTestCase):
+    def test_identifies_revoked_and_duplicated_session_errors(self):
+        from telethon.errors import (
+            AccessTokenInvalidError,
+            AuthKeyDuplicatedError,
+            AuthKeyInvalidError,
+            AuthKeyUnregisteredError,
+            SessionExpiredError,
+            SessionRevokedError,
+        )
+        for cls in (AuthKeyDuplicatedError, AuthKeyUnregisteredError, AuthKeyInvalidError,
+                    SessionRevokedError, SessionExpiredError):
+            with self.subTest(error=cls.__name__):
+                self.assertTrue(telegram.session_invalidated(cls(request=None)))
+        self.assertFalse(telegram.session_invalidated(AccessTokenInvalidError(request=None)))
+        self.assertFalse(telegram.session_invalidated(ConnectionError("reset")))
+
+    async def test_reset_session_disconnects_and_removes_sqlite_sidecars(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root) / "controlbot.session"
+            sidecars = [Path(f"{base}{s}") for s in ("", "-journal", "-wal", "-shm")]
+            for p in sidecars:
+                p.write_bytes(b"data")
+
+            class Client:
+                disconnects = 0
+                session = types.SimpleNamespace(
+                    filename=str(base),
+                    delete=lambda: base.unlink(missing_ok=True) or True,
+                )
+
+                async def disconnect(self):
+                    self.disconnects += 1
+
+            client = Client()
+            self.assertTrue(await telegram.reset_session(client, base))
+            self.assertEqual(client.disconnects, 1)
+            self.assertTrue(all(not p.exists() for p in sidecars))
 
 
 if __name__ == "__main__":

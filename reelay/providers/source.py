@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from ..core import paths, proxy, runtime, secret_store, telegram
@@ -23,8 +25,8 @@ from ..core.registry import register
 EmitFn = Callable[[RawMessage], Awaitable[None]]
 log = logging.getLogger("reelay.source")
 RETRY_SECONDS = 30  # 还没配置 / 没登录 / 连不上时多久重新检查一次；被拒绝时从这里起逐次加倍
-LOGIN_HINT =("监听会话还没有登录：在终端执行 python -m reelay.login（Docker 部署见 docs/quickstart.md），"
-              "登录后自动接上，不用重启")
+LOGIN_HINT = ("监听会话还没有登录：请在管理台「设置 → Telegram」扫码或验证码登录"
+              "（或在终端执行 python -m reelay.login），登录后自动接上，不用重启")
 
 
 # --------------------------------------------------------------------------- #
@@ -37,6 +39,7 @@ class TelegramUserbotSource:
     def __init__(self) -> None:
         self._client = None
         self._authorized = False
+        self._account: dict[str, str] | None = None
         self._problem: tuple[str, str] | None = None  # (状态, 说明)：还没配置、没登录或连不上
         self._targets: list[str] = []
         self._session = str(paths.USERBOT_SESSION)
@@ -65,7 +68,7 @@ class TelegramUserbotSource:
             status, error = self._problem
             out = {"status": status, "error": error}
         elif connected and self._authorized:
-            return {"status": "connected"}
+            return {"status": "connected", **({"account": self._account} if self._account else {})}
         else:
             out = {"status": "connecting" if connected else "disconnected"}
         if self._down_at is not None and out["status"] in ("connecting", "disconnected"):
@@ -74,7 +77,7 @@ class TelegramUserbotSource:
 
     async def close(self) -> None:
         """断开并丢弃当前客户端；重复调用不会重复断开。"""
-        client, self._client, self._authorized = self._client, None, False
+        client, self._client, self._authorized, self._account = self._client, None, False, None
         await telegram.disconnect(client)
 
     async def listen(self, emit: EmitFn) -> None:
@@ -117,8 +120,10 @@ class TelegramUserbotSource:
                 if self._down_at is not None:
                     log.info("Telegram 监听已重新连上")
                     self._down_at = None
-                # 断开（连接被重置、心跳没有回应、处理更新出错）后用新的客户端重新连接
+                # 断开（连接被重置、心跳没有回应、处理更新出错、或管理台替换/清除了会话文件）后用新的客户端重新连接
                 error = None
+                session_replaced = False
+                connected_ino = _session_inode(self._session)
                 try:
                     # 放行实时消息之前记下各来源的水位：实时消息会推高水位，之后再读会漏掉停机或断开期间的消息
                     marks = await self._watermarks()
@@ -130,16 +135,23 @@ class TelegramUserbotSource:
                         log.warning("历史消息补拉失败：%s", exc)
                     finally:
                         self.backfill_done = True
-                    await self._client.run_until_disconnected()
-                    reason = "连接已断开"
+                    session_replaced = await self._wait_disconnected_or_replaced(connected_ino)
+                    reason = "会话文件已更新" if session_replaced else "连接已断开"
                 except Exception as exc:  # noqa: BLE001
                     error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
+                if session_replaced:
+                    log.info("Telegram 监听会话文件已更新，正在切换到新会话")
+                    await self.close()
+                    continue
                 self._down_at = time.monotonic()
                 delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
                 log.info("Telegram 监听断开（%s），%.0f 秒后重新连接", reason, delay)
                 await self.close()
-                # 与 _connect 一样：等待期间在管理台改了 API ID / Hash 或代理就不再等
-                await telegram.wait_unless_changed(delay, _settings, self._connected_with)
+                # 与 _connect 一样：等待期间在管理台改了 API ID / Hash 或代理、或替换了会话文件就不再等
+                stamp = _session_stamp(self._session)
+                await telegram.wait_unless_changed(
+                    delay, lambda: (_settings(), _session_stamp(self._session)), (self._connected_with, stamp)
+                )
         finally:
             ready.set()
             await self.close()
@@ -190,18 +202,50 @@ class TelegramUserbotSource:
             if problem != reported:
                 log.warning("Telegram 监听没有连上：%s", problem[1])
                 reported = problem
-            if await telegram.wait_unless_changed(wait, _settings, settings):
+            stamp = _session_stamp(self._session)
+            if await telegram.wait_unless_changed(
+                wait, lambda: (_settings(), _session_stamp(self._session)), (settings, stamp)
+            ):
                 rejections = 0
 
-    @staticmethod
-    async def _login_problem(client) -> tuple[str, str] | None:
+    async def _wait_disconnected_or_replaced(self, connected_ino: int | None) -> bool:
+        """等客户端断开；期间若管理台原子替换或删除了会话文件（inode 变化），主动结束并立即切换。"""
+        if connected_ino is None:
+            await self._client.run_until_disconnected()
+            return False
+
+        async def _watch_inode() -> None:
+            while _session_inode(self._session) == connected_ino:
+                await asyncio.sleep(telegram.SETTINGS_POLL_SEC)
+
+        run_task = asyncio.create_task(self._client.run_until_disconnected())
+        watch_task = asyncio.create_task(_watch_inode())
+        try:
+            done, _ = await asyncio.wait({run_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
+            if watch_task in done and run_task not in done:
+                run_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await run_task
+                return True
+            run_task.result()  # 重新抛出 run_until_disconnected 的异常
+            return False
+        finally:
+            for task in (watch_task, run_task):
+                if not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+
+    async def _login_problem(self, client) -> tuple[str, str] | None:
         """连上并确认会话登录的是个人账号；有问题时返回 (状态, 说明)。"""
         await client.connect()
         if not await client.is_user_authorized():
             return "not_logged_in", LOGIN_HINT
-        if getattr(await client.get_me(), "bot", True):
+        me = await client.get_me()
+        if getattr(me, "bot", True):
             return "not_logged_in", ("监听会话登录的是 Bot，需要个人账号："
-                                     f"删除 {paths.USERBOT_SESSION.name} 后重新执行 python -m reelay.login")
+                                     f"删除 {paths.USERBOT_SESSION.name} 后重新登录（管理台「设置 → Telegram」或 python -m reelay.login）")
+        self._account = telegram.account_info(me)
         return None
 
     async def _watermarks(self) -> list[tuple[Any, str, int]]:
@@ -283,12 +327,33 @@ def _settings() -> tuple[str, str, dict | None]:
             proxy.telethon())
 
 
+def _session_inode(path: str) -> int | None:
+    """会话文件的 inode：管理台原子替换或删除会话文件时一定会变化，SQLite 正常写缓存不变。"""
+    try:
+        return Path(path).stat().st_ino
+    except OSError:
+        return None
+
+
+def _session_stamp(path: str) -> tuple[int, int, int] | None:
+    """会话文件指纹（inode、修改时间、大小）：重新执行 reelay.login 或网页登录后监听可立即重连。"""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
+
 def _rejected(exc: Exception) -> str:
     """Telegram 拒绝了连接或登录（不是网络问题）时给 health 的说明：哪项设置不对、去哪里改。"""
     if (api := telegram.api_credentials_rejected(exc)) is not None:
         return api
+    if telegram.session_invalidated(exc):
+        return (f"Telegram 监听会话已失效（{type(exc).__name__}：{telegram.describe(exc)}）："
+                "若使用代理请先固定 Telegram 出口节点并确认未重复运行实例，"
+                "再在管理台「设置 → Telegram」重新登录（或执行 python -m reelay.login）")
     return (f"Telegram 拒绝了监听会话的连接（{type(exc).__name__}：{telegram.describe(exc)}）："
-            "检查「设置 → Telegram」中的 API ID / API Hash；仍不行时重新执行 python -m reelay.login 登录")
+            "检查「设置 → Telegram」中的 API ID / API Hash；仍不行时请在「设置 → Telegram」重新登录（或执行 python -m reelay.login）")
 
 
 def _entity_name(entity: Any) -> str:

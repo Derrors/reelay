@@ -19,10 +19,27 @@ async def login() -> None:
     if not api_id or not api_hash:
         raise SystemExit("请先在管理台「设置 → Telegram」中填写个人账号的 API ID 与 API Hash，再执行登录")
     paths.USERBOT_SESSION.parent.mkdir(parents=True, exist_ok=True)
-    client = TelegramClient(str(paths.USERBOT_SESSION), int(api_id), api_hash, proxy=proxy.telethon(load_config()))
+    via = proxy.telethon(load_config())
+    client = None
+    account = None
     try:
-        await client.start()
-        account = await client.get_me()
+        for attempt in range(2):
+            client = TelegramClient(str(paths.USERBOT_SESSION), int(api_id), api_hash, proxy=via)
+            try:
+                await client.start()
+                account = await client.get_me()
+            except Exception as exc:
+                if attempt == 0 and telegram.session_invalidated(exc):
+                    print(f"旧监听会话已失效（{type(exc).__name__}），正在清理旧会话并重新登录…")
+                    deleted = await telegram.reset_session(client, paths.USERBOT_SESSION)
+                    client = None
+                    if deleted:
+                        continue
+                    raise SystemExit(
+                        f"旧监听会话已失效（{type(exc).__name__}），但无法删除 {paths.USERBOT_SESSION}，请手动删除后重试"
+                    ) from None
+                raise
+            break
         if not account or getattr(account, "bot", False):
             raise SystemExit(f"这个会话登录的是 Bot，监听需要个人账号：删除 {paths.USERBOT_SESSION} 后重新执行登录")
         name = f"@{account.username}" if getattr(account, "username", None) else str(account.id)

@@ -334,6 +334,80 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
 
+    async def test_duplicated_session_reports_guidance_and_wakes_when_session_replaced(self):
+        """监听会话遇 AuthKeyDuplicatedError 给出明确指引；执行 reelay.login 替换会话文件后立即唤醒重连。"""
+        import tempfile
+        from pathlib import Path
+        from telethon.errors import AuthKeyDuplicatedError
+
+        with tempfile.TemporaryDirectory() as root:
+            session_file = Path(root) / "userbot.session"
+            session_file.write_bytes(b"stale-session")
+            broken = [True]
+
+            async def connect(client):
+                if broken[0]:
+                    raise AuthKeyDuplicatedError(request=None)
+
+            with self.fake_telethon(lambda *a, **kw: self.FakeClient(on_connect=connect)), \
+                    patch("reelay.providers.source.RETRY_SECONDS", 60), \
+                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
+                    secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+                source = TelegramUserbotSource()
+                source._session = str(session_file)
+                listener = asyncio.create_task(source.listen(lambda raw: None))
+                health = await self.wait_for_status(source, "error")
+                self.assertIn("监听会话已失效", health["error"])
+                self.assertIn("固定 Telegram 出口节点", health["error"])
+                self.assertIn("reelay.login", health["error"])
+                broken[0] = False
+                session_file.unlink()
+                session_file.write_bytes(b"fresh-authorized-session")
+                await self.wait_for_status(source, "connected", timeout=1)
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+
+    async def test_connected_source_hotswaps_when_session_file_is_atomically_replaced(self):
+        """已在线时管理台通过原子替换更新 userbot.session，监听主动断开旧连接并立即切到新会话。"""
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as root:
+            session_file = Path(root) / "userbot.session"
+            session_file.write_bytes(b"account-1")
+            clients = []
+
+            def factory(*args, **kwargs):
+                idx = len(clients) + 1
+                c = self.FakeClient()
+                c.get_me = lambda: asyncio.sleep(0, result=types.SimpleNamespace(
+                    id=idx * 100, username=f"user{idx}", first_name=f"User{idx}", last_name="", bot=False
+                ))
+                clients.append(c)
+                return c
+
+            with self.fake_telethon(factory), \
+                    patch("reelay.core.telegram.RECONNECT_SEC", 30), \
+                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
+                    secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+                source = TelegramUserbotSource()
+                source._session = str(session_file)
+                listener = asyncio.create_task(source.listen(lambda raw: None))
+                await self.until(lambda: len(clients) == 1 and source.health()["status"] == "connected")
+                self.assertEqual(source.health()["account"]["username"], "user1")
+
+                # 模拟 Web 登录完成后的原子替换（新 inode）
+                replacement = Path(root) / "userbot.session.web-new"
+                replacement.write_bytes(b"account-2")
+                os.replace(replacement, session_file)
+
+                await self.until(lambda: len(clients) == 2 and source.health()["status"] == "connected", timeout=1)
+                self.assertEqual(clients[0].disconnects, 1)
+                self.assertEqual(source.health()["account"]["username"], "user2")
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+
     async def test_unexpected_errors_after_connecting_reconnect_instead_of_exiting(self):
         """连上之后读水位等步骤意外出错：当作断开、稍后重新连接，监听不结束。"""
         clients = []
