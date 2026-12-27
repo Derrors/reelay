@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCheck, Inbox, Search, Sparkles, Wand2, X } from 'lucide-react';
+import { ArrowLeft, CheckCheck, Inbox, ScanSearch, Search, Sparkles, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveReload } from '@/hooks/useLiveReload';
@@ -20,12 +20,12 @@ import { refreshDashboard } from '@/hooks/useDashboard';
 import { CONFLICT_DONE } from '@/lib/conflict';
 import type { ChangeScope } from '@/lib/realtime';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
-import { ACTION_DONE, ACTION_ENDPOINT, actionBody, type ActionOptions, type PostedAction } from '@/lib/taskActions';
+import { ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, type ActionOptions, type PostedAction } from '@/lib/taskActions';
 import type { IInboxItem } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
 import {
-  adviceBatches, adviceKey, advicePending, markSubscribed, visibleItems, withoutTasks,
-  type InboxData, type InboxSort, type InboxTab,
+  adviceBatches, adviceKey, advicePending, batchableIds, batchDoneMessage, markSubscribed, visibleItems, withoutTasks,
+  type InboxBatchAction, type InboxData, type InboxSort, type InboxTab,
 } from './inbox';
 import { InboxCard } from './InboxCard';
 
@@ -39,6 +39,78 @@ const fetchInbox = (): Promise<InboxData> => Promise.all([inboxApi.list('pending
   .then(([pending_approval, need_manual]) => ({ pending_approval, need_manual }));
 
 const LIVE_SCOPES: ChangeScope[] = ['counts', 'tasks'];
+
+interface InboxBatchBarProps {
+  allSelected: boolean;
+  chosenCount: number;
+  totalCount: number;
+  working: boolean;
+  dirs: string[];
+  batchDir: string;
+  canReparse: boolean;
+  reparseCount: number;
+  hasAdvice: boolean;
+  onToggleAll: () => void;
+  onBatchDirChange: (dir: string) => void;
+  onReparse: () => void;
+  onFollowAdvice: () => void;
+  onReject: () => void;
+  onApprove: () => void;
+}
+
+/** 批量待审批吸顶操作条：全选、统一目录、批量重新识别、按建议处理、批量忽略与批量转存。 */
+export function InboxBatchBar({
+  allSelected, chosenCount, totalCount, working, dirs, batchDir, canReparse, reparseCount, hasAdvice,
+  onToggleAll, onBatchDirChange, onReparse, onFollowAdvice, onReject, onApprove,
+}: InboxBatchBarProps) {
+  return (
+    <div className={cn(
+      'sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 mb-4 flex flex-wrap items-center gap-2 rounded-lg bg-popover px-3.5 py-2.5 ring-1 shadow-raised lg:top-[4.25rem]',
+      chosenCount > 0 ? 'ring-primary/50' : 'ring-line-strong',
+    )}>
+      <label className="flex min-h-9 cursor-pointer items-center gap-2 px-1 text-sm sm:min-h-0">
+        <input type="checkbox" checked={allSelected} className="size-4 rounded-sm accent-primary"
+          onChange={onToggleAll} />
+        {chosenCount ? (
+          <span className="font-mono text-xs text-foreground">
+            已选 <b className="font-semibold text-primary-ink tabular-nums">{chosenCount}</b>
+            <span className="max-sm:hidden"> / {totalCount} 条</span>
+          </span>
+        ) : (
+          <span className="text-xs text-muted-foreground">
+            全选<span className="max-sm:hidden">本页（{totalCount} 条）</span>
+          </span>
+        )}
+      </label>
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        {dirs.length > 1 ? (
+          <Select value={batchDir} onValueChange={onBatchDirChange} disabled={!chosenCount || working}
+            placeholder="各自按分类存放" aria-label="批量保存目录"
+            options={dirs.map((d) => ({ value: d, label: `改存到「${d}」` }))} className="hidden w-40 font-mono text-xs md:block" />
+        ) : null}
+        {canReparse ? (
+          <Button size="sm" variant="outline" disabled={!reparseCount || working} onClick={onReparse}
+            title="清空所选条目的识别结果并重新解析原始消息">
+            <ScanSearch /><span>重新识别</span>
+          </Button>
+        ) : null}
+        {hasAdvice ? (
+          <Button size="sm" variant="outline" disabled={!chosenCount || working} onClick={onFollowAdvice}
+            title="所选条目按各自的建议批准或忽略；需要你看一下的保留">
+            <Wand2 /><span>按建议<span className="max-sm:hidden">处理</span></span>
+          </Button>
+        ) : null}
+        <Button size="sm" variant="outline" disabled={!chosenCount || working} onClick={onReject}
+          className="text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink">
+          <X /><span>忽略<span className="max-sm:hidden">所选</span></span>
+        </Button>
+        <Button size="sm" disabled={!chosenCount || working} onClick={onApprove}>
+          <CheckCheck /><span>转存<span className="max-sm:hidden">所选</span></span>
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 export default function InboxPage() {
   const [params, setParams] = useSearchParams();
@@ -117,7 +189,7 @@ export default function InboxPage() {
   };
 
   /** dir 只对批准生效：统一改存到该目录，空值各自按分类存放。 */
-  const batch = async (action: 'approve' | 'reject', ids: string[], dir?: string) => {
+  const batch = async (action: InboxBatchAction, ids: string[], dir?: string) => {
     if (!ids.length) return;
     markBusy(ids, true);
     try {
@@ -126,7 +198,7 @@ export default function InboxPage() {
       remove(ids.filter((id) => !failedIds.has(id)));
       void refreshDashboard();
       if (result.failed.length) toast.error(`${result.done} 条成功，${result.failed.length} 条失败：${result.failed[0].error}`);
-      else toast.success(action === 'approve' ? `已批准 ${result.done} 条，开始转存` : `已忽略 ${result.done} 条`);
+      else toast.success(batchDoneMessage(action, result.done));
     } catch (err) {
       toast.error(errorMessage(err, '批量操作失败'));
     } finally {
@@ -174,11 +246,13 @@ export default function InboxPage() {
   const allSelected = items.length > 0 && items.every((i) => chosen.has(i.task_id));
   const counts = { pending_approval: pending.length, need_manual: data?.need_manual.items.length ?? 0 };
   const working = busy.size > 0;
+  const canReparse = pending.some((i) => allows(i.actions, 'reparse'));
+  const reparseIds = useMemo(() => batchableIds(pending, chosen, 'reparse'), [pending, chosen]);
 
   return (
     <Page
       title="批量待审批"
-      description="多选批量转存、统一改目录或按建议一键处理；逐条精审可返回检片台。"
+      description="多选批量转存、重新识别、统一改目录或按建议一键处理；逐条精审可返回检片台。"
       actions={(
         <Button asChild variant="outline" size="sm">
           <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回检片台</Link>
@@ -205,45 +279,23 @@ export default function InboxPage() {
       {data && inbox.error ? <RefreshError error={`刷新失败：${inbox.error}`} onRetry={reload} /> : null}
 
       {tab === 'pending_approval' && items.length > 0 ? (
-        <div className={cn(
-          'sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 mb-4 flex flex-wrap items-center gap-2 rounded-lg bg-popover px-3.5 py-2.5 ring-1 shadow-raised lg:top-[4.25rem]',
-          chosen.size > 0 ? 'ring-primary/50' : 'ring-line-strong',
-        )}>
-          <label className="flex min-h-9 cursor-pointer items-center gap-2 px-1 text-sm sm:min-h-0">
-            <input type="checkbox" checked={allSelected} className="size-4 rounded-sm accent-primary"
-              onChange={() => setSelected(allSelected ? new Set() : new Set(items.map((i) => i.task_id)))} />
-            {chosen.size ? (
-              <span className="font-mono text-xs text-foreground">
-                已选 <b className="font-semibold text-primary-ink tabular-nums">{chosen.size}</b>
-                <span className="max-sm:hidden"> / {items.length} 条</span>
-              </span>
-            ) : (
-              <span className="text-xs text-muted-foreground">
-                全选<span className="max-sm:hidden">本页（{items.length} 条）</span>
-              </span>
-            )}
-          </label>
-          <div className="ml-auto flex items-center gap-2">
-            {dirs.length > 1 ? (
-              <Select value={batchDir} onValueChange={setBatchDir} disabled={!chosen.size || working}
-                placeholder="各自按分类存放" aria-label="批量保存目录"
-                options={dirs.map((d) => ({ value: d, label: `改存到「${d}」` }))} className="hidden w-40 font-mono text-xs md:block" />
-            ) : null}
-            {pending.some((i) => i.advice) ? (
-              <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void followAdvice()}
-                title="所选条目按各自的建议批准或忽略；需要你看一下的保留">
-                <Wand2 /><span>按建议<span className="max-sm:hidden">处理</span></span>
-              </Button>
-            ) : null}
-            <Button size="sm" variant="outline" disabled={!chosen.size || working} onClick={() => void batch('reject', [...chosen])}
-              className="text-destructive-ink not-disabled:hover:bg-destructive/12 not-disabled:hover:text-destructive-ink">
-              <X /><span>忽略<span className="max-sm:hidden">所选</span></span>
-            </Button>
-            <Button size="sm" disabled={!chosen.size || working} onClick={() => void batch('approve', [...chosen], batchDir)}>
-              <CheckCheck /><span>转存<span className="max-sm:hidden">所选</span></span>
-            </Button>
-          </div>
-        </div>
+        <InboxBatchBar
+          allSelected={allSelected}
+          chosenCount={chosen.size}
+          totalCount={items.length}
+          working={working}
+          dirs={dirs}
+          batchDir={batchDir}
+          canReparse={canReparse}
+          reparseCount={reparseIds.length}
+          hasAdvice={pending.some((i) => i.advice)}
+          onToggleAll={() => setSelected(allSelected ? new Set() : new Set(items.map((i) => i.task_id)))}
+          onBatchDirChange={setBatchDir}
+          onReparse={() => void batch('reparse', reparseIds)}
+          onFollowAdvice={() => void followAdvice()}
+          onReject={() => void batch('reject', [...chosen])}
+          onApprove={() => void batch('approve', [...chosen], batchDir)}
+        />
       ) : null}
 
       {!data ? (

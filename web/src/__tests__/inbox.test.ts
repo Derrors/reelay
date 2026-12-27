@@ -3,7 +3,8 @@ import type { IInboxResp } from '@/api/inbox';
 import type { IInboxItem } from '@/lib/types';
 import { actionBody, ACTION_ENDPOINT } from '@/lib/taskActions';
 import {
-  adviceBatches, adviceKey, advicePending, markSubscribed, shareBadge, visibleItems, withoutTasks, type InboxData,
+  adviceBatches, adviceKey, advicePending, batchableIds, batchDoneMessage, markSubscribed, shareBadge, visibleItems,
+  withoutTasks, type InboxData,
 } from '@/pages/InboxPage/inbox';
 
 const item = (id: string, patch: Partial<IInboxItem> = {}): IInboxItem => ({
@@ -85,6 +86,19 @@ describe('按建议处理与本地更新', () => {
   it('只为规则写的、还没请求过的建议请求 AI 措辞', () => {
     const requested = new Set([adviceKey(data.pending_approval.items[0])]);
     expect(advicePending(data.pending_approval.items, requested).map((i) => i.task_id)).toEqual(['b']);
+  });
+
+  it('批量操作按服务端允许的 actions 筛选所选条目并生成对应提示文案', () => {
+    const list = [
+      item('a', { actions: ['approve', 'reject', 'reparse'] }),
+      item('b', { actions: ['approve', 'reject'] }),
+      item('c', { actions: ['approve', 'reject', 'reparse'] }),
+    ];
+    expect(batchableIds(list, new Set(['a', 'b', 'c']), 'reparse')).toEqual(['a', 'c']);
+    expect(batchableIds(list, new Set(['b']), 'reparse')).toEqual([]);
+    expect(batchDoneMessage('approve', 3)).toBe('已批准 3 条，开始转存');
+    expect(batchDoneMessage('reject', 2)).toBe('已忽略 2 条');
+    expect(batchDoneMessage('reparse', 5)).toBe('已将 5 条放回识别队列');
   });
 });
 
