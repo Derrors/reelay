@@ -162,12 +162,14 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
             fake_telethon = types.ModuleType("telethon")
             fake_telethon.TelegramClient = FakeClient
             output = io.StringIO()
-            with patch.dict("sys.modules", {"telethon": fake_telethon}), \
+            with secret_store.override(telegram_api_id="1", telegram_api_hash="h") as store, \
+                    patch.dict("sys.modules", {"telethon": fake_telethon}), \
                     patch.object(paths, "USERBOT_SESSION", session_path), \
+                    patch.object(paths, "SECRETS", data / "secrets.json"), \
+                    patch.object(login_mod.secret_store, "use", return_value=store), \
                     patch.object(login_mod, "ensure_config"), \
                     patch.object(login_mod, "load_config", return_value={}), \
                     patch.object(login_mod.proxy, "telethon", return_value=None), \
-                    secret_store.override(telegram_api_id="1", telegram_api_hash="h"), \
                     contextlib.redirect_stdout(output):
                 await login_mod.login()
 
@@ -200,12 +202,14 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
 
             fake_telethon = types.ModuleType("telethon")
             fake_telethon.TelegramClient = LockedClient
-            with patch.dict("sys.modules", {"telethon": fake_telethon}), \
+            with secret_store.override(telegram_api_id="1", telegram_api_hash="h") as store, \
+                    patch.dict("sys.modules", {"telethon": fake_telethon}), \
                     patch.object(paths, "USERBOT_SESSION", session_path), \
+                    patch.object(paths, "SECRETS", Path(root) / "secrets.json"), \
+                    patch.object(login_mod.secret_store, "use", return_value=store), \
                     patch.object(login_mod, "ensure_config"), \
                     patch.object(login_mod, "load_config", return_value={}), \
                     patch.object(login_mod.proxy, "telethon", return_value=None), \
-                    secret_store.override(telegram_api_id="1", telegram_api_hash="h"), \
                     contextlib.redirect_stdout(io.StringIO()), \
                     self.assertRaises(SystemExit) as cm:
                 await login_mod.login()
