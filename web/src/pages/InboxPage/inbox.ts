@@ -1,10 +1,12 @@
 /** 待审批页的数据整理：筛选排序、读取分享的提示、按建议分组、本地移除。不涉及请求与界面。 */
 import type { IInboxResp } from '@/api/inbox';
 import type { Tone } from '@/lib/status';
+import { allows } from '@/lib/taskActions';
 import type { IInboxItem, IShareProbe } from '@/lib/types';
 
 export type InboxTab = 'pending_approval' | 'need_manual';
 export type InboxSort = 'newest' | 'oldest' | 'confidence';
+export type InboxBatchAction = 'approve' | 'reject' | 'reparse';
 
 export interface InboxData {
   pending_approval: IInboxResp;
@@ -49,6 +51,18 @@ export function adviceBatches(items: IInboxItem[], selected: ReadonlySet<string>
     approve: chosen.filter((i) => i.advice?.action === 'approve').map((i) => i.task_id),
     reject: chosen.filter((i) => i.advice?.action === 'reject').map((i) => i.task_id),
   };
+}
+
+/** 所选条目里服务端允许执行该批量操作的任务 ID（按列表顺序）。 */
+export function batchableIds(items: IInboxItem[], selected: ReadonlySet<string>, action: InboxBatchAction): string[] {
+  return items.filter((i) => selected.has(i.task_id) && allows(i.actions, action)).map((i) => i.task_id);
+}
+
+/** 批量操作全部成功时的提示文案。 */
+export function batchDoneMessage(action: InboxBatchAction, done: number): string {
+  if (action === 'approve') return `已批准 ${done} 条，开始转存`;
+  if (action === 'reparse') return `已将 ${done} 条放回识别队列`;
+  return `已忽略 ${done} 条`;
 }
 
 const mapItems = (data: InboxData, fn: (items: IInboxItem[]) => IInboxItem[]): InboxData => ({
