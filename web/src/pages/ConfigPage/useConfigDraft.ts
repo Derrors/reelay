@@ -43,6 +43,17 @@ export function useConfigDraft(keys: string[]) {
     try { apply(await configApi.get()); } catch (e) { setLoadError(errorMessage(e, '配置加载失败')); }
   };
 
+  /** 后端独立写入某个字段（如网页登录 Telegram 后自动回填机主 ID）时同步最新版本号与该字段，不覆盖页面上其他未保存修改。 */
+  const syncServerField = async (path: string) => {
+    try {
+      const fresh = await configApi.get();
+      setData((prev) => (prev ? { ...prev, config: fresh.config, revision: fresh.revision, connections: fresh.connections } : fresh));
+      setConfig((prev) => (getPath(prev, path) ? prev : setPath(prev, path, getPath(fresh.config, path))));
+    } catch {
+      // 忽略静默同步失败
+    }
+  };
+
   const changed = (path: string) => data !== null && !equal(getPath(config, path), getPath(data.config, path));
   const dirtyKeys = data ? keys.filter((k) => !equal(config[k], data.config[k])) : [];
   const dirty = dirtyKeys.length > 0;
@@ -151,7 +162,7 @@ export function useConfigDraft(keys: string[]) {
 
   return {
     data, config, setConfig, update, setField, restore, changed, dirtyKeys, dirty, busy, loadError, errors,
-    reload, save, applySections, toggleExtension, setSecrets,
+    reload, syncServerField, save, applySections, toggleExtension, setSecrets,
     dirNames, rememberDir: (id: string, name: string) => setDirNames((prev) => ({ ...prev, [id]: name })),
     pendingSecrets, setPendingSecret,
   };

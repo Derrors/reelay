@@ -576,6 +576,41 @@ class TestReconnect(ServiceCase):
         finally:
             loop.set_exception_handler(previous)
 
+    async def test_duplicated_session_at_start_is_reset_and_reconnected(self):
+        from telethon.errors import AuthKeyDuplicatedError
+        self.session["bot"] = "123"
+        self.failures.append(AuthKeyDuplicatedError(request=None))
+        bot = ControlBot(self.service)
+        await bot.start()
+        self.assertEqual(bot.health()["status"], "connected")
+        self.assertEqual(len(self.clients), 2)
+        self.assertEqual((self.clients[0].disconnects, self.clients[0].connected), (1, False))
+        self.assertIs(bot._client, self.clients[1])
+
+    async def test_duplicated_session_at_runtime_resets_and_reconnects(self):
+        from telethon.errors import AuthKeyDuplicatedError
+        bot = await self.started()
+        await self.until(lambda: self.clients[-1].gone is not None)
+        first = self.clients[-1]
+        first.drop(AuthKeyDuplicatedError(request=None))
+        await self.until(lambda: len(self.clients) == 2 and bot.health()["status"] == "connected")
+        self.assertEqual(first.disconnects, 1)
+        self.assertEqual(self.session["bot"], "123")
+
+    async def test_undeletable_duplicated_session_reports_clear_error(self):
+        from telethon.errors import AuthKeyDuplicatedError
+        self.session["bot"], self.session_locked = "123", True
+        self.failures.append(AuthKeyDuplicatedError(request=None))
+        bot = ControlBot(self.service)
+        await bot.start()
+        health = bot.health()
+        self.assertEqual(health["status"], "error")
+        self.assertIn("控制 Bot 的会话已失效", health["error"])
+        self.assertIn("controlbot.session", health["error"])
+        self.assertIsNone(bot._client)
+        self.assertEqual(len(self.clients), 1)
+        self.assertEqual(self.clients[0].disconnects, 1)
+
 class TestFindShow(ServiceCase):
     """「/subs 片名」：在 TMDB 找剧，点选一季订阅；待审批里已有这部剧时可以一并转存。"""
 

@@ -8,9 +8,11 @@ ping 没有回应时，``run_until_disconnected()`` 立即结束，由监听与�
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 CLIENT_OPTIONS = {"auto_reconnect": False}  # 监听与控制 Bot 的 TelegramClient 都带上
@@ -84,6 +86,44 @@ def api_credentials_rejected(exc: BaseException) -> str | None:
             "在管理台「设置 → Telegram」中检查并重新填写，改好后自动重新连接")
 
 
+def session_invalidated(exc: BaseException) -> bool:
+    """会话本身已作废（多 IP 并发触发 AuthKeyDuplicatedError 或被远端注销）：旧 session 文件不能再用。"""
+    from telethon.errors import (  # 延迟导入
+        AuthKeyDuplicatedError,
+        AuthKeyInvalidError,
+        AuthKeyUnregisteredError,
+        SessionExpiredError,
+        SessionRevokedError,
+    )
+    return isinstance(exc, (AuthKeyDuplicatedError, AuthKeyUnregisteredError, AuthKeyInvalidError,
+                            SessionRevokedError, SessionExpiredError))
+
+
+async def reset_session(client: Any, path: Path | str | None = None) -> bool:
+    """断开客户端并删除已作废的会话文件（含可能残留的 SQLite 附属文件），供重建会话前调用。"""
+    await disconnect(client)
+    deleted = False
+    session = getattr(client, "session", None)
+    session_file = getattr(session, "filename", None)
+    if session is not None and hasattr(session, "delete"):
+        result = session.delete()
+        if inspect.isawaitable(result):
+            result = await result
+        deleted = bool(result)
+    elif path is not None:
+        session_file = str(path)
+    if isinstance(session_file, str) and session_file and session_file != ":memory:":
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            target = Path(f"{session_file}{suffix}")
+            try:
+                target.unlink()
+                if not suffix:
+                    deleted = True
+            except OSError:
+                pass
+    return deleted
+
+
 class Backoff:
     """断线后重新连接的等待时间：连接撑不到 STABLE_SEC 就又断开（连上又被重置）时逐次翻倍，最长 RECONNECT_MAX_SEC。
 
@@ -108,6 +148,18 @@ class Backoff:
 def describe(exc: BaseException) -> str:
     """连不上的原因（给 health 与日志）。"""
     return str(exc) or ("连接超时" if isinstance(exc, TimeoutError) else type(exc).__name__)
+
+
+def account_info(account: Any) -> dict[str, str] | None:
+    """把 Telethon User 对象规整为可展示的账号摘要（id / username / name）。"""
+    uid = getattr(account, "id", None)
+    if uid is None:
+        return None
+    username = (getattr(account, "username", None) or "").strip()
+    first = (getattr(account, "first_name", None) or "").strip()
+    last = (getattr(account, "last_name", None) or "").strip()
+    name = " ".join(part for part in (first, last) if part) or (f"@{username}" if username else str(uid))
+    return {"id": str(uid), "username": username, "name": name}
 
 
 async def disconnect(client: Any) -> None:

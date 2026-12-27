@@ -123,5 +123,94 @@ class TestDryRun(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PASS", output.getvalue())
 
 
+class TestLogin(unittest.IsolatedAsyncioTestCase):
+    """reelay.login：旧会话触发 AuthKeyDuplicatedError 等失效错误时自动清理并重试交互登录。"""
+
+    async def test_login_resets_invalidated_session_and_retries(self):
+        import types
+        from telethon.errors import AuthKeyDuplicatedError
+        from reelay import login as login_mod
+        from reelay.core import paths, secret_store
+
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root)
+            session_path = data / "userbot.session"
+            session_path.write_bytes(b"revoked")
+            Path(f"{session_path}-wal").write_bytes(b"wal")
+            clients = []
+
+            class FakeClient:
+                def __init__(self, path, *args, **kwargs):
+                    self.disconnects = 0
+                    self.session = types.SimpleNamespace(
+                        filename=path,
+                        delete=lambda: Path(path).unlink(missing_ok=True) or True,
+                    )
+                    clients.append(self)
+
+                async def start(self):
+                    if len(clients) == 1:
+                        raise AuthKeyDuplicatedError(request=None)
+                    Path(self.session.filename).write_bytes(b"fresh")
+
+                async def get_me(self):
+                    return types.SimpleNamespace(id=7, username="tester", bot=False)
+
+                async def disconnect(self):
+                    self.disconnects += 1
+
+            fake_telethon = types.ModuleType("telethon")
+            fake_telethon.TelegramClient = FakeClient
+            output = io.StringIO()
+            with patch.dict("sys.modules", {"telethon": fake_telethon}), \
+                    patch.object(paths, "USERBOT_SESSION", session_path), \
+                    patch.object(login_mod, "ensure_config"), \
+                    patch.object(login_mod, "load_config", return_value={}), \
+                    patch.object(login_mod.proxy, "telethon", return_value=None), \
+                    secret_store.override(telegram_api_id="1", telegram_api_hash="h"), \
+                    contextlib.redirect_stdout(output):
+                await login_mod.login()
+
+            self.assertEqual(len(clients), 2)
+            self.assertEqual([c.disconnects for c in clients], [1, 1])
+            self.assertEqual(session_path.read_bytes(), b"fresh")
+            self.assertFalse(Path(f"{session_path}-wal").exists())
+            self.assertIn("旧监听会话已失效", output.getvalue())
+            self.assertIn("@tester", output.getvalue())
+
+    async def test_login_exits_when_invalidated_session_cannot_be_deleted(self):
+        import types
+        from telethon.errors import AuthKeyDuplicatedError
+        from reelay import login as login_mod
+        from reelay.core import paths, secret_store
+
+        with tempfile.TemporaryDirectory() as root:
+            session_path = Path(root) / "userbot.session"
+
+            class LockedClient:
+                def __init__(self, *args, **kwargs):
+                    self.disconnects = 0
+                    self.session = types.SimpleNamespace(delete=lambda: False)
+
+                async def start(self):
+                    raise AuthKeyDuplicatedError(request=None)
+
+                async def disconnect(self):
+                    self.disconnects += 1
+
+            fake_telethon = types.ModuleType("telethon")
+            fake_telethon.TelegramClient = LockedClient
+            with patch.dict("sys.modules", {"telethon": fake_telethon}), \
+                    patch.object(paths, "USERBOT_SESSION", session_path), \
+                    patch.object(login_mod, "ensure_config"), \
+                    patch.object(login_mod, "load_config", return_value={}), \
+                    patch.object(login_mod.proxy, "telethon", return_value=None), \
+                    secret_store.override(telegram_api_id="1", telegram_api_hash="h"), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises(SystemExit) as cm:
+                await login_mod.login()
+            self.assertIn("无法删除", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

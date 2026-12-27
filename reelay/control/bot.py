@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import logging
 import re
 import time
@@ -139,7 +138,17 @@ class ControlBot:
                 client = TelegramClient(str(paths.CONTROL_BOT_SESSION), api_id, api_hash, proxy=via,
                                         **telegram.CLIENT_OPTIONS)
                 self._register_handlers(client, events)
-                if await asyncio.wait_for(self._signed_in_as(client, token), telegram.CONNECT_TIMEOUT) == bot_id:
+                try:
+                    signed_id = await asyncio.wait_for(self._signed_in_as(client, token), telegram.CONNECT_TIMEOUT)
+                except Exception as exc:
+                    if attempt == 0 and telegram.session_invalidated(exc):
+                        log.warning("控制 bot 的会话已失效（%s），删除旧会话文件后用 Token 重新登录", type(exc).__name__)
+                        deleted = await telegram.reset_session(client, paths.CONTROL_BOT_SESSION)
+                        client = None
+                        if deleted:
+                            continue
+                    raise
+                if signed_id == bot_id:
                     break
                 if attempt:  # 退出旧 Bot、删掉会话文件后登录的仍不是这个 Token 的 Bot
                     raise SessionMismatchError("用新 Token 重新登录后，会话里仍不是这个 Token 对应的 Bot")
@@ -148,10 +157,7 @@ class ControlBot:
                     client = None  # 已断开并删除会话文件
                     continue
                 log.warning("Telegram 拒绝了旧 Bot 的退出登录：断开后删除会话文件，再用新 Token 登录")
-                await telegram.disconnect(client)
-                deleted = client.session.delete()
-                if inspect.isawaitable(deleted):  # 自定义的异步会话
-                    await deleted
+                await telegram.reset_session(client, paths.CONTROL_BOT_SESSION)
                 client = None
             await self._set_commands(client)
         except BaseException:
@@ -762,8 +768,13 @@ class ControlBot:
                     error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
                 delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
                 log.info("控制 bot 与 Telegram 断开（%s），%.0f 秒后重新连接", reason, delay)
-                # 处理更新出错时客户端可能还连着：立即断开，等待期间通知改为排队重发，不再用这个客户端
-                await self._drop_client()
+                if error is not None and telegram.session_invalidated(error):
+                    log.warning("控制 bot 的会话已失效（%s），删除旧会话文件后用 Token 重新登录", type(error).__name__)
+                    client, self._client = self._client, None
+                    await telegram.reset_session(client, paths.CONTROL_BOT_SESSION)
+                else:
+                    # 处理更新出错时客户端可能还连着：立即断开，等待期间通知改为排队重发，不再用这个客户端
+                    await self._drop_client()
                 self._problem = ("disconnected", f"与 Telegram 断开（{reason}），正在重新连接")
                 await self._reconnect(delay)
         finally:
@@ -814,6 +825,10 @@ def _rejected(exc: Exception) -> str:
     from telethon.errors import AccessTokenExpiredError, AccessTokenInvalidError  # 延迟导入
     if (api := telegram.api_credentials_rejected(exc)) is not None:
         return api
+    if telegram.session_invalidated(exc):
+        return (f"控制 Bot 的会话已失效（{type(exc).__name__}：{telegram.describe(exc)}）："
+                "若使用代理请先固定 Telegram 出口节点并确认未重复运行实例；"
+                f"自动重建会话失败时请手动删除 {paths.CONTROL_BOT_SESSION.name} 后重启")
     if isinstance(exc, (AccessTokenInvalidError, AccessTokenExpiredError)):
         problem, fix = "控制 Bot Token 无效或已被撤销", "重新填写控制 Bot Token"
     elif isinstance(exc, SessionMismatchError):

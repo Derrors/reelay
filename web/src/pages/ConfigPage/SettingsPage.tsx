@@ -82,7 +82,8 @@ export default function SettingsPage() {
               pendingSecrets={draft.pendingSecrets} setPendingSecret={draft.setPendingSecret} />
           </TabsContent>
           <TabsContent value="telegram">
-            <TelegramTab config={config} setField={setField} {...secretProps} />
+            <TelegramTab config={config} setField={setField} {...secretProps}
+              onOwnerFilled={() => void draft.syncServerField('telegram.owner_id')} />
           </TabsContent>
           <TabsContent value="connections">
             <ConnectionsTab connections={data.connections} config={config} setField={setField} />

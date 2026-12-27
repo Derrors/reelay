@@ -4,6 +4,8 @@ import { Bot, CircleAlert, CircleCheck, Film, Gauge, Info, Loader2, PlugZap, Ref
 import { toast } from 'sonner';
 import { aiApi, type ILlmEfforts, type ILlmTest } from '@/api/ai';
 import { appUrl } from '@/api/request';
+import type { ITelegramAccount } from '@/api/telegram';
+import TelegramAuthCard from '@/components/TelegramAuthCard';
 import { Field } from '@/components/app/Field';
 import { Notice } from '@/components/app/Notice';
 import { Panel, PanelColumns } from '@/components/app/Panel';
@@ -273,16 +275,30 @@ export function ServicesTab({ config, saved, setField, secrets, onSecrets, pendi
   );
 }
 
-export function TelegramTab({ config, setField, secrets, onSecrets }: { config: Obj; setField: SetField } & SecretProps) {
+export function TelegramTab({ config, setField, secrets, onSecrets, onOwnerFilled }: {
+  config: Obj; setField: SetField; onOwnerFilled?: () => void;
+} & SecretProps) {
   const telegram = obj(config.telegram);
+  const [account, setAccount] = useState<ITelegramAccount | null>(null);
+  const secretKey = `${Number(Boolean(secrets.telegram_api_id?.set))}-${Number(Boolean(secrets.telegram_api_hash?.set))}-${Number(Boolean(secrets.control_bot_token?.set))}`;
+  const ownerId = text(telegram.owner_id).trim();
+  const canFillOwner = Boolean(account?.id && ownerId !== account.id);
+
   return (
     <div className="space-y-5">
+      <TelegramAuthCard
+        secretKey={secretKey}
+        onStatusLoaded={(s) => setAccount(s.account)}
+        onLoggedIn={(nextAccount, ownerFilled) => {
+          setAccount(nextAccount);
+          if (ownerFilled) onOwnerFilled?.();
+        }}
+      />
       <Notice tone="info" icon={Info}>
-        Telegram 账号、控制 Bot 与机主 ID {RESTART_HINT}首次使用个人账号监听时，还要在终端运行一次
-        <code className="mx-1 rounded bg-muted px-1 font-mono text-xs">python -m reelay.login</code>登录。国内网络连不上 Telegram 时，先在「网络代理」里设置代理。
+        Telegram API ID / Hash、控制 Bot Token 保存后立即生效并自动重连，无需重启主进程；国内网络连不上 Telegram 时，请先在「网络代理」中开启代理。
       </Notice>
       <div className="grid gap-5 xl:grid-cols-2 xl:items-start">
-        <Panel icon={Send} title="个人账号（监听来源）" description="在 my.telegram.org 申请 API ID 与 API Hash，用你自己的账号收听资源 Bot 与频道。" bodyClassName="p-4 sm:p-5">
+        <Panel icon={Send} title="个人账号凭证与补拉" description="在 my.telegram.org 申请 API ID 与 API Hash，保存后即可在上方扫码或验证码登录。" bodyClassName="p-4 sm:p-5">
           <div className="space-y-4">
             <SecretField name="telegram_api_id" secrets={secrets} onSaved={onSecrets} placeholder="123456" />
             <SecretField name="telegram_api_hash" secrets={secrets} onSaved={onSecrets} />
@@ -296,13 +312,21 @@ export function TelegramTab({ config, setField, secrets, onSecrets }: { config: 
             </div>
           </div>
         </Panel>
-        <Panel icon={Bot} title="控制 Bot" description="推送确认卡片与通知，并用一句话查询与操作；只服务机主本人。" bodyClassName="p-4 sm:p-5">
+        <Panel icon={Bot} title="控制 Bot 配置" description="推送确认卡片与通知，并用一句话查询与操作；只服务机主本人。" bodyClassName="p-4 sm:p-5">
           <div className="space-y-4">
             <SecretField name="control_bot_token" secrets={secrets} onSaved={onSecrets} placeholder="123456:ABC…"
               hint="向 @BotFather 创建 Bot 后获得。" />
-            <Field label="机主 Telegram ID" hint="你自己的数字 ID，给 @userinfobot 发消息可得；留空不启用控制 Bot。">
-              <Input className="bg-card tabular-nums" inputMode="numeric" value={text(telegram.owner_id)}
-                onChange={e => setField('telegram', 'owner_id', e.target.value.trim())} />
+            <Field label="机主 Telegram ID" hint="登录上方个人账号后留空时会自动回填；也可手动填写数字 ID，留空不启用控制 Bot。">
+              <div className="flex gap-2">
+                <Input className="min-w-0 flex-1 bg-card tabular-nums" inputMode="numeric" value={text(telegram.owner_id)}
+                  onChange={e => setField('telegram', 'owner_id', e.target.value.trim())} />
+                {canFillOwner ? (
+                  <Button type="button" variant="outline" size="sm" className="shrink-0"
+                    onClick={() => setField('telegram', 'owner_id', account!.id)}>
+                    填入当前账号 ID
+                  </Button>
+                ) : null}
+              </div>
             </Field>
           </div>
         </Panel>
