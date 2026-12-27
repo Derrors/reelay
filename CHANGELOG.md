@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-27
+
+### 新增
+
+- 「设置 → Telegram」支持直接在网页扫码或通过手机号验证码（含两步验证）登录个人监听账号，登录后自动热切换并回填机主 Telegram ID。
+
+### 修复
+
+- 控制 Bot 与终端登录遇到 Telegram 会话失效（如 `AuthKeyDuplicatedError`）时自动清理旧会话并重新登录。
+
 ## [1.7.3] - 2026-12-27
 
 ### 新增
@@ -645,7 +655,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.7.3...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.7.4...HEAD
+[1.7.4]: https://github.com/Derrors/reelay/releases/tag/v1.7.4
 [1.7.3]: https://github.com/Derrors/reelay/releases/tag/v1.7.3
 [1.7.2]: https://github.com/Derrors/reelay/releases/tag/v1.7.2
 [1.7.1]: https://github.com/Derrors/reelay/releases/tag/v1.7.1
