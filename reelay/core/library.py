@@ -517,12 +517,19 @@ def source_quality(snapshots: list[dict], decisions: dict[str, dict]) -> list[di
         item["received"] += 1
         meta, parsed, state = snap.get("meta") or {}, snap.get("parsed") or {}, snap["state"]
         trail = " ".join(snap.get("trail") or [])
+        skip_reason = (meta.get("task") or {}).get("skip_reason")
         if state == "rejected" or parsed.get("is_ad"):
             item["ads"] += 1
-        elif state == "skipped" and "去重命中" in trail:
-            item["duplicates"] += 1
-        elif state == "skipped" and ((meta.get("parse") or {}).get("prefilter") or "过滤：" in trail):
-            item["filtered"] += 1
+        elif state == "skipped":
+            if skip_reason is not None:
+                if skip_reason == "duplicate":
+                    item["duplicates"] += 1
+                elif skip_reason in ("filtered", "prefilter"):
+                    item["filtered"] += 1
+            elif "去重命中" in trail:
+                item["duplicates"] += 1
+            elif (meta.get("parse") or {}).get("prefilter") or "过滤：" in trail:
+                item["filtered"] += 1
         if parsed.get("is_media") and not parsed.get("is_ad"):
             item["media"] += 1
             if (meta.get("parse") or {}).get("fallback"):
@@ -537,11 +544,13 @@ def source_quality(snapshots: list[dict], decisions: dict[str, dict]) -> list[di
                 item["ranks"].append(resolution_rank(parsed.get("resolution")))
         if state == "done":
             item["done"] += 1
+    def rate(n, d):
+        return round(n / d, 3) if d else None
+
     out = []
     for key, item in by_source.items():
         human = decisions.get(key, {})
         received, ranks = item.pop("received"), [r for r in item.pop("ranks") if r]
-        rate = lambda n, d: round(n / d, 3) if d else None  # noqa: E731
         stats = {**item, "received": received,
                  "ad_rate": rate(item["ads"], received), "filter_rate": rate(item["filtered"], received),
                  "duplicate_rate": rate(item["duplicates"], received),

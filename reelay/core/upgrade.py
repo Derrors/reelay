@@ -20,6 +20,7 @@ Docker 部署不在这里升级（换镜像才是升级），管理台只提示�
 """
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import re
@@ -51,6 +52,16 @@ restart_hook: Callable[[], None] | None = None
 
 class UpgradeError(Exception):
     """升级不能开始或失败的原因（中文，直接展示给用户）。"""
+
+
+def _pip_command() -> list[str]:
+    """返回安装 Python 依赖的命令：有 pip 时用 pip，缺失时回退 uv（uv 虚拟环境默认不装 pip）。"""
+    if importlib.util.find_spec("pip") is not None:
+        return [sys.executable, "-m", "pip", "install", "-c", "constraints.txt", "-e", ".[all]"]
+    uv = shutil.which("uv")
+    if uv:
+        return [uv, "pip", "install", "--python", sys.executable, "-c", "constraints.txt", "-e", ".[all]"]
+    raise UpgradeError("新版本需要更新 Python 依赖，但当前环境既没有 pip 也没有 uv")
 
 
 def _git(root: Path, *args: str, timeout: float = 30) -> str:
@@ -147,6 +158,8 @@ def _run(store, record: dict, root: Path, log_path: Path, via: str | None) -> No
             if subprocess.run(["git", "merge-base", "--is-ancestor", old, commit], cwd=root).returncode:
                 raise UpgradeError(f"当前代码不在 {tag} 之前（有本地提交或在其他分支），请手动升级")
             changed = _git(root, "diff", "--name-only", old, commit).splitlines()
+            need_pip = bool({"pyproject.toml", "constraints.txt"} & set(changed))
+            pip_cmd = _pip_command() if need_pip else None
             web = root / "web"
             install_web = (bool({"web/package.json", "web/package-lock.json"} & set(changed))
                            or not (web / "node_modules").is_dir())
@@ -160,9 +173,9 @@ def _run(store, record: dict, root: Path, log_path: Path, via: str | None) -> No
             branch = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=root,
                                     capture_output=True).returncode == 0
             run(["git", "merge", "--ff-only", commit] if branch else ["git", "checkout", "--detach", commit], root)
-            if {"pyproject.toml", "constraints.txt"} & set(changed):
+            if pip_cmd:
                 save(step="pip")
-                run([sys.executable, "-m", "pip", "install", "-c", "constraints.txt", "-e", ".[all]"], root)
+                run(pip_cmd, root)
                 deps_updated = True
             if build_web:
                 save(step="npm")
@@ -175,7 +188,7 @@ def _run(store, record: dict, root: Path, log_path: Path, via: str | None) -> No
                 shutil.rmtree(web / "dist.next", ignore_errors=True)
                 run([npm, "run", "build", "--", "--outDir", "dist.next", "--emptyOutDir"], web, build_env)
                 swap_dist(web)
-        except Exception as exc:  # noqa: BLE001 - 原因交给用户；不重启，旧进程照常运行
+        except Exception as exc:  # 原因交给用户；不重启，旧进程照常运行
             error = _describe(exc, record["step"])
             if old and record["step"] != "fetch":
                 try:
@@ -185,7 +198,7 @@ def _run(store, record: dict, root: Path, log_path: Path, via: str | None) -> No
                         error += "，Python 依赖可能已部分更新"
                     elif deps_updated:
                         error += "，Python 依赖已是新版本"
-                except Exception:  # noqa: BLE001
+                except Exception:
                     error += "；代码没能自动退回，请在项目目录检查 git 状态"
             out.write(f"\n升级失败：{error}\n")
             log.error("升级到 %s 失败：%s", record["target"], error)

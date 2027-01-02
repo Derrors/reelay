@@ -184,6 +184,68 @@ class TestSecretStore(unittest.TestCase):
         with secret_store.override(llm_api_key="k"):
             self.assertEqual(secret_store.get("llm_api_key"), "k")
 
+    def test_reload_detects_same_second_rewrite_and_file_deletion(self):
+        store = secret_store.SecretStore(self.path)
+        store.update({"llm_api_key": "sk-1111"})
+        orig = self.path.stat()
+
+        # 外部原子替换写入同长度新值，并刻意还原相同 mtime_ns：依靠 (ino, mtime_ns, size) 签名仍能热加载
+        other = secret_store.SecretStore(self.path)
+        other.update({"llm_api_key": "sk-2222"})
+        os.utime(self.path, ns=(orig.st_atime_ns, orig.st_mtime_ns))
+        self.assertEqual(store.get("llm_api_key"), "sk-2222")
+
+        # 同一文件原地改写且文件长度变化、保持相同 mtime_ns：仍能通过 size 变化热加载
+        cur = self.path.stat()
+        self.path.write_text(json.dumps({"values": {"llm_api_key": "sk-333333"}}), encoding="utf-8")
+        os.utime(self.path, ns=(cur.st_atime_ns, cur.st_mtime_ns))
+        self.assertEqual(store.get("llm_api_key"), "sk-333333")
+
+        # 文件被删除后清空缓存并重置签名
+        self.path.unlink()
+        self.assertIsNone(store.get("llm_api_key"))
+        self.assertIsNone(store._sig)
+
+    def test_concurrent_updates_use_filelock_and_do_not_lose_keys(self):
+        import concurrent.futures
+        import time
+
+        # 内存态 SecretStore(None) 不碰文件锁
+        mem = secret_store.SecretStore(None)
+        with patch.object(secret_store.filelock, "exclusive") as mock_lock:
+            mem.update({"llm_api_key": "mem-key"})
+        mock_lock.assert_not_called()
+
+        # 多个独立 SecretStore 实例跨线程/跨句柄并发写不同键，配合延迟放大竞态窗口：不丢任何键
+        keys = [
+            ("llm_api_key", "sk-concurrent"),
+            ("tmdb_api_key", "tmdb-concurrent"),
+            ("telegram_api_id", "987654"),
+            ("telegram_api_hash", "hash-concurrent"),
+            ("control_bot_token", "123:ABC"),
+            ("proxy_password", "proxy-pass"),
+        ]
+        orig_save = secret_store.SecretStore._save
+
+        def slow_save(this):
+            time.sleep(0.01)
+            orig_save(this)
+
+        def worker(pair):
+            name, value = pair
+            inst = secret_store.SecretStore(self.path)
+            inst.update({name: value})
+
+        with patch.object(secret_store.SecretStore, "_save", slow_save), \
+                patch.object(secret_store.filelock, "exclusive", wraps=secret_store.filelock.exclusive) as spy_lock, \
+                concurrent.futures.ThreadPoolExecutor(max_workers=len(keys)) as pool:
+            list(pool.map(worker, keys))
+
+        self.assertEqual(spy_lock.call_count, len(keys))
+        reader = secret_store.SecretStore(self.path)
+        for name, value in keys:
+            self.assertEqual(reader.get(name), value)
+
 
 class TestSharedSourceCards(unittest.TestCase):
     """一张来源卡片可以写多个来源，共用这张卡片的设置。"""

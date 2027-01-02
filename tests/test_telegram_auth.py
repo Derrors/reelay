@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import stat
 import threading
 import time
 import types
@@ -16,7 +17,8 @@ from telethon.errors import (
     SessionPasswordNeededError,
 )
 
-from reelay.core import paths, secret_store
+from reelay.core import paths, secret_store, telegram
+from reelay.core import telegram_auth
 from reelay.core.telegram_auth import TelegramAuthManager
 from tests.fakes import MANUAL_REGEX, WebCase
 
@@ -48,16 +50,30 @@ class _FakeTelegramClient:
         self.behavior = behavior
         self.connected = False
         self.disconnects = 0
+        self.log_outs = 0
         self.qr = _FakeQR(self)
         behavior["clients"].append(self)
 
     async def connect(self):
+        if self.behavior.get("connect_error") is not None:
+            raise self.behavior["connect_error"]
         self.connected = True
-        self.session_path.write_bytes(b"temp-session-initial")
+        if not self.session_path.exists():
+            self.session_path.write_bytes(b"temp-session-initial")
 
     async def disconnect(self):
         self.connected = False
         self.disconnects += 1
+
+    async def is_user_authorized(self):
+        return self.behavior.get("authorized", True)
+
+    async def log_out(self):
+        self.log_outs += 1
+        err = self.behavior.get("logout_error")
+        if err is not None:
+            raise err
+        return self.behavior.get("logout_result", True)
 
     async def qr_login(self):
         return self.qr
@@ -160,10 +176,15 @@ class TestTelegramWebAuth(WebCase):
         self.assertEqual(polled["account"], {"id": "998877", "username": "alice", "name": "Alice"})
         self.assertTrue(polled["owner_id_filled"])
 
-        # 原子写入到 userbot.session，且不残留临时文件
-        session_file = self.root / paths.USERBOT_SESSION.name
+        # 写入独立代次会话并经 .active 指针原子切换，不残留临时文件且权限 0o600
+        base_session = self.root / paths.USERBOT_SESSION.name
+        active_session = telegram.active_session_path(base_session)
         self.assertTrue(self.behavior["clients"][0].raw_session_path.endswith(".session"))
-        self.assertEqual(session_file.read_bytes(), b"authorized-qr-session")
+        self.assertNotEqual(active_session, base_session)
+        self.assertTrue(active_session.name.startswith(f"{base_session.stem}.gen-"))
+        self.assertEqual(active_session.read_bytes(), b"authorized-qr-session")
+        self.assertEqual(stat.S_IMODE(active_session.stat().st_mode), 0o600)
+        self.assertTrue(telegram.session_pointer(base_session).is_file())
         self.assertEqual(list(self.root.glob("*.web-*")), [])
         self.assertEqual(self.behavior["clients"][0].disconnects, 1)
 
@@ -230,12 +251,25 @@ class TestTelegramWebAuth(WebCase):
         self.assertEqual(done.status_code, 200)
         self.assertEqual(done.json()["status"], "done")
         self.assertEqual(done.json()["account"]["name"], "Test User")
-        self.assertTrue((self.root / paths.USERBOT_SESSION.name).is_file())
+        base_session = self.root / paths.USERBOT_SESSION.name
+        active_session = telegram.active_session_path(base_session)
+        self.assertTrue(active_session.is_file())
+        self.assertTrue(telegram.session_pointer(base_session).is_file())
 
-        # 注销清除会话与账号记录
-        out = self.client.post("/api/telegram/auth/logout")
+        # Worker 未在线时，注销走 Web 兜底服务端 log_out 并彻底清理本地代次文件、指针与账号记录
+        with patch.object(telegram_auth, "LOGOUT_WAIT_TIMEOUT", 0.05), \
+                patch.object(telegram_auth, "LOGOUT_POLL_INTERVAL", 0.01):
+            out = self.client.post("/api/telegram/auth/logout")
         self.assertEqual(out.status_code, 200)
-        self.assertFalse((self.root / paths.USERBOT_SESSION.name).exists())
+        body = out.json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["server_logged_out"])
+        self.assertEqual(body["handled_by"], "web")
+        self.assertEqual(self.behavior["clients"][-1].log_outs, 1)
+        self.assertEqual(self.behavior["clients"][-1].disconnects, 1)
+        self.assertFalse(active_session.exists())
+        self.assertFalse(base_session.exists())
+        self.assertFalse(telegram.session_pointer(base_session).exists())
         st = self.client.get("/api/telegram/auth/status").json()
         self.assertFalse(st["session_exists"])
         self.assertIsNone(st["account"])
@@ -271,6 +305,99 @@ class TestTelegramWebAuth(WebCase):
         TelegramAuthManager(self.app.state.service, session_path=self.root / paths.USERBOT_SESSION.name)
         self.assertFalse(stale_new.exists())
         self.assertFalse(stale_old.exists())
+
+    def test_relogin_creates_new_generation_without_deleting_active_worker_session(self):
+        """重新登录生成独立代次文件并切换指针，绝不直接覆写或删除旧会话及其 -journal。"""
+        self._set_api()
+        base = self.root / paths.USERBOT_SESSION.name
+        old_gen = self.root / f"{base.stem}.gen-old00001.session"
+        old_journal = Path(f"{old_gen}-journal")
+        old_gen.write_bytes(b"old-worker-session")
+        old_journal.write_bytes(b"active-worker-journal")
+        telegram.activate_session(base, old_gen)
+
+        user = types.SimpleNamespace(id=334455, username="carol", first_name="Carol", last_name="", bot=False)
+        self.behavior["sign_in_steps"] = [user]
+        fid = self.client.post("/api/telegram/auth/phone", json={"phone": "+8613800138000"}).json()["flow_id"]
+        res = self.client.post("/api/telegram/auth/code", json={"flow_id": fid, "code": "65432"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["status"], "done")
+
+        new_active = telegram.active_session_path(base)
+        self.assertNotEqual(new_active, old_gen)
+        self.assertEqual(new_active.read_bytes(), b"authorized-phone-session")
+        # 旧代次与 journal 原封不动保留，交由 Worker 断开后清理
+        self.assertTrue(old_gen.exists())
+        self.assertEqual(old_journal.read_bytes(), b"active-worker-journal")
+
+    def test_logout_prefers_worker_handshake_and_does_not_open_web_client(self):
+        """在线 Worker 响应 logout_request 并回写 logout_ack 时，Web 不再二次打开会话文件。"""
+        self._set_api()
+        base = self.root / paths.USERBOT_SESSION.name
+        gen = telegram.new_generation_session_path(base)
+        gen.write_bytes(b"active-gen")
+        telegram.activate_session(base, gen)
+        store = self.app.state.store
+        store.state_set("telegram", "account", {"id": "77", "username": "w", "name": "W"})
+
+        stop = threading.Event()
+
+        def fake_worker():
+            while not stop.is_set():
+                req = store.state_get("telegram", "logout_request")
+                if isinstance(req, dict) and req.get("nonce"):
+                    gen.unlink(missing_ok=True)
+                    telegram.clear_session_pointer(base)
+                    store.state_delete("telegram", "account")
+                    store.state_delete("telegram", "logout_request")
+                    store.state_set("telegram", "logout_ack", {
+                        "nonce": req["nonce"], "server_logged_out": True, "at": time.time(),
+                    })
+                    return
+                time.sleep(0.01)
+
+        worker_thread = threading.Thread(target=fake_worker, daemon=True)
+        worker_thread.start()
+        try:
+            with patch.object(telegram_auth, "LOGOUT_WAIT_TIMEOUT", 1.0), \
+                    patch.object(telegram_auth, "LOGOUT_POLL_INTERVAL", 0.01):
+                res = self.client.post("/api/telegram/auth/logout")
+        finally:
+            stop.set()
+            worker_thread.join(timeout=2)
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"ok": True, "server_logged_out": True, "handled_by": "worker"})
+        self.assertEqual(self.behavior["clients"], [])  # Web 未额外打开会话客户端
+        self.assertFalse(gen.exists())
+        self.assertFalse(telegram.session_pointer(base).exists())
+        self.assertIsNone(store.state_get("telegram", "logout_ack"))
+
+    def test_logout_web_fallback_degrades_gracefully_on_error_and_cleans_all_local_files(self):
+        """Worker 离线且远端 log_out 失败时，优雅降级并彻底清理活跃会话、传统文件、旧代次与指针。"""
+        self._set_api()
+        base = self.root / paths.USERBOT_SESSION.name
+        base.write_bytes(b"legacy-session")
+        stale = self.root / f"{base.stem}.gen-stale001.session"
+        stale.write_bytes(b"stale-gen")
+        active = telegram.new_generation_session_path(base)
+        active.write_bytes(b"active-gen")
+        telegram.activate_session(base, active)
+        self.app.state.store.state_set("telegram", "account", {"id": "88", "username": "u", "name": "U"})
+        self.behavior["logout_error"] = ConnectionError("network down")
+
+        with patch.object(telegram_auth, "LOGOUT_WAIT_TIMEOUT", 0.05), \
+                patch.object(telegram_auth, "LOGOUT_POLL_INTERVAL", 0.01):
+            res = self.client.post("/api/telegram/auth/logout")
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"ok": True, "server_logged_out": False, "handled_by": "web"})
+        self.assertFalse(active.exists())
+        self.assertFalse(base.exists())
+        self.assertFalse(stale.exists())
+        self.assertFalse(telegram.session_pointer(base).exists())
+        self.assertIsNone(self.app.state.store.state_get("telegram", "account"))
+        self.assertIsNone(self.app.state.store.state_get("telegram", "logout_request"))
 
 
 if __name__ == "__main__":

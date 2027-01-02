@@ -43,7 +43,10 @@ class TelegramUserbotSource:
         self._problem: tuple[str, str] | None = None  # (状态, 说明)：还没配置、没登录或连不上
         self._targets: list[str] = []
         self._session = str(paths.USERBOT_SESSION)
+        self._connected_session: Path | None = None
+        self._connected_target: tuple[str, int | None] | None = None
         self._watermark: Callable[[str], int | None] | None = None
+        self._store: Any = None
         self.backfilled = 0
         self.backfill_done = False  # 本次监听的启动补拉已结束（含失败），日报据此决定何时发送
         self._down_at: float | None = None  # 与 Telegram 断开的时刻（单调时钟），重新连上后清空
@@ -55,6 +58,25 @@ class TelegramUserbotSource:
     def bind_watermark(self, lookup: Callable[[str], int | None]) -> None:
         """注入「来源 → 已接收最大消息 ID」查询；未注入则不补拉。"""
         self._watermark = lookup
+
+    def bind_store(self, store: Any) -> None:
+        """注入内核 Store，用于响应管理台发起的个人号登出握手与状态清理。"""
+        self._store = store
+
+    def _active_store(self) -> Any:
+        if self._store is not None:
+            return self._store
+        try:
+            return runtime.services().store
+        except RuntimeError:
+            return None
+
+    def _pending_logout(self) -> dict[str, Any] | None:
+        store = self._active_store()
+        if store is None:
+            return None
+        req = store.state_get("telegram", "logout_request")
+        return req if isinstance(req, dict) and req.get("nonce") else None
 
     def matches(self, event: Any) -> bool:
         identities = {_peer_name(event).lower(), str(getattr(event, "sender_id", "")),
@@ -78,6 +100,8 @@ class TelegramUserbotSource:
     async def close(self) -> None:
         """断开并丢弃当前客户端；重复调用不会重复断开。"""
         client, self._client, self._authorized, self._account = self._client, None, False, None
+        self._connected_session = None
+        self._connected_target = None
         await telegram.disconnect(client)
 
     async def listen(self, emit: EmitFn) -> None:
@@ -87,7 +111,7 @@ class TelegramUserbotSource:
         ready = asyncio.Event()
 
         # 过滤在回调中读取当前目标列表，热更新无需重建会话；空列表不监听任何来源。
-        async def _handler(event):  # noqa: ANN001
+        async def _handler(event):
             await ready.wait()
             if not self._authorized:
                 return
@@ -120,10 +144,11 @@ class TelegramUserbotSource:
                 if self._down_at is not None:
                     log.info("Telegram 监听已重新连上")
                     self._down_at = None
-                # 断开（连接被重置、心跳没有回应、处理更新出错、或管理台替换/清除了会话文件）后用新的客户端重新连接
+                # 断开（连接被重置、心跳没有回应、处理更新出错、管理台切换会话或请求登出）后用新的客户端重新连接
                 error = None
-                session_replaced = False
-                connected_ino = _session_inode(self._session)
+                event_kind, event_payload = "disconnected", None
+                # 优先使用 _connect 实际打开的会话目标，避免连接完成到开始监听之间发生指针切换时漏检
+                connected_target = self._connected_target or _session_target(self._session)
                 try:
                     # 放行实时消息之前记下各来源的水位：实时消息会推高水位，之后再读会漏掉停机或断开期间的消息
                     marks = await self._watermarks()
@@ -131,26 +156,32 @@ class TelegramUserbotSource:
                     ready.set()
                     try:
                         await self.backfill(emit, marks)
-                    except Exception as exc:  # noqa: BLE001 - 补拉失败不影响实时监听
+                    except Exception as exc:  # 补拉失败不影响实时监听
                         log.warning("历史消息补拉失败：%s", exc)
                     finally:
                         self.backfill_done = True
-                    session_replaced = await self._wait_disconnected_or_replaced(connected_ino)
-                    reason = "会话文件已更新" if session_replaced else "连接已断开"
-                except Exception as exc:  # noqa: BLE001
+                    event_kind, event_payload = await self._wait_disconnected_or_replaced(connected_target)
+                    reason = {"replaced": "会话文件已更新", "logout": "收到登出请求"}.get(event_kind, "连接已断开")
+                except Exception as exc:
                     error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
-                if session_replaced:
+                if event_kind == "logout":
+                    log.info("收到管理台 Telegram 登出请求，正在注销并清理当前监听会话")
+                    await self._handle_logout(event_payload)
+                    continue
+                if event_kind == "replaced":
                     log.info("Telegram 监听会话文件已更新，正在切换到新会话")
                     await self.close()
+                    telegram.cleanup_stale_sessions(Path(self._session))
                     continue
                 self._down_at = time.monotonic()
                 delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
                 log.info("Telegram 监听断开（%s），%.0f 秒后重新连接", reason, delay)
                 await self.close()
-                # 与 _connect 一样：等待期间在管理台改了 API ID / Hash 或代理、或替换了会话文件就不再等
-                stamp = _session_stamp(self._session)
+                # 与 _connect 一样：等待期间在管理台改了 API ID / Hash 或代理、或切换了会话文件就不再等
+                fingerprint = telegram.session_fingerprint(self._session)
                 await telegram.wait_unless_changed(
-                    delay, lambda: (_settings(), _session_stamp(self._session)), (self._connected_with, stamp)
+                    delay, lambda: (_settings(), telegram.session_fingerprint(self._session)),
+                    (self._connected_with, fingerprint),
                 )
         finally:
             ready.set()
@@ -175,9 +206,16 @@ class TelegramUserbotSource:
                 problem = ("not_configured", "未配置 Telegram API ID / API Hash：在管理台「设置 → Telegram」中填写")
             else:
                 client = None
+                base_session = Path(self._session)
+                active_path = telegram.active_session_path(base_session)
+                telegram.cleanup_stale_sessions(base_session, keep=active_path)
+                existed_before = active_path.exists()
+                created_ino: int | None = None
                 try:
-                    client = TelegramClient(self._session, int(api_id), api_hash, catch_up=True, proxy=via,
+                    client = TelegramClient(str(active_path), int(api_id), api_hash, catch_up=True, proxy=via,
                                             **telegram.CLIENT_OPTIONS)
+                    if not existed_before:
+                        created_ino = _path_inode(active_path)
                     setup(client)
                     problem = await asyncio.wait_for(self._login_problem(client), telegram.CONNECT_TIMEOUT)
                 except Exception as exc:
@@ -193,42 +231,87 @@ class TelegramUserbotSource:
                     await telegram.disconnect(client)
                     raise
                 if problem is None:
-                    self._problem, self._connected_with = None, settings
+                    self._problem, self._connected_with, self._connected_session = None, settings, active_path
+                    self._connected_target = (str(active_path), _path_inode(active_path))
                     return client
                 await telegram.disconnect(client)
+                # 未登录状态下 Telethon 会原地创建空的 SQLite 会话文件：清理它以免管理台误判为已存在会话
+                if (
+                    not existed_before
+                    and created_ino is not None
+                    and problem[0] == "not_logged_in"
+                    and telegram.active_session_path(base_session) == active_path
+                    and _path_inode(active_path) == created_ino
+                ):
+                    await telegram.reset_session(None, active_path)
             if problem[0] != "error":
                 rejections = 0
             self._problem = problem
             if problem != reported:
                 log.warning("Telegram 监听没有连上：%s", problem[1])
                 reported = problem
-            stamp = _session_stamp(self._session)
+            fingerprint = telegram.session_fingerprint(self._session)
             if await telegram.wait_unless_changed(
-                wait, lambda: (_settings(), _session_stamp(self._session)), (settings, stamp)
+                wait, lambda: (_settings(), telegram.session_fingerprint(self._session)), (settings, fingerprint)
             ):
                 rejections = 0
 
-    async def _wait_disconnected_or_replaced(self, connected_ino: int | None) -> bool:
-        """等客户端断开；期间若管理台原子替换或删除了会话文件（inode 变化），主动结束并立即切换。"""
-        if connected_ino is None:
-            await self._client.run_until_disconnected()
-            return False
+    async def _handle_logout(self, request: dict[str, Any]) -> None:
+        """响应管理台登出：优先用当前在线连接执行服务端 log_out，释放句柄后再彻底清理本地会话并写回确认。"""
+        nonce = str(request.get("nonce") or "")
+        store = self._active_store()
+        if store is not None and nonce:
+            store.state_set("telegram", "logout_request", {**request, "claimed_at": time.time()})
+        server_logged_out = False
+        if self._client is not None:
+            try:
+                server_logged_out = bool(await asyncio.wait_for(self._client.log_out(), timeout=5))
+            except Exception as exc:
+                log.warning("Telegram 监听会话服务端登出失败（已降级清理本地会话）：%s", exc)
+        base_session = Path(self._session)
+        active_path = self._connected_session or telegram.active_session_path(base_session)
+        await self.close()
+        await telegram.reset_session(None, active_path)
+        if active_path != base_session:
+            await telegram.reset_session(None, base_session)
+        telegram.clear_session_pointer(base_session)
+        telegram.cleanup_stale_sessions(base_session)
+        if store is not None:
+            store.state_delete("telegram", "account")
+            store.state_delete("telegram", "logout_request")
+            store.state_set("telegram", "logout_ack", {
+                "nonce": nonce,
+                "server_logged_out": server_logged_out,
+                "at": time.time(),
+            })
+        self._down_at = None
+        self._problem = ("not_logged_in", LOGIN_HINT)
 
-        async def _watch_inode() -> None:
-            while _session_inode(self._session) == connected_ino:
-                await asyncio.sleep(telegram.SETTINGS_POLL_SEC)
+    async def _wait_disconnected_or_replaced(
+        self, connected_target: tuple[str, int | None]
+    ) -> tuple[str, Any]:
+        """等客户端断开；期间若活跃会话切换、文件被替换/删除，或收到登出请求，主动结束并立即处理。"""
+        poll_sec = min(telegram.SETTINGS_POLL_SEC, 0.25)
+
+        async def _watch() -> tuple[str, Any]:
+            while True:
+                if (req := self._pending_logout()) is not None:
+                    return "logout", req
+                if _session_target(self._session) != connected_target:
+                    return "replaced", None
+                await asyncio.sleep(poll_sec)
 
         run_task = asyncio.create_task(self._client.run_until_disconnected())
-        watch_task = asyncio.create_task(_watch_inode())
+        watch_task = asyncio.create_task(_watch())
         try:
             done, _ = await asyncio.wait({run_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
             if watch_task in done and run_task not in done:
                 run_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await run_task
-                return True
+                return watch_task.result()
             run_task.result()  # 重新抛出 run_until_disconnected 的异常
-            return False
+            return "disconnected", None
         finally:
             for task in (watch_task, run_task):
                 if not task.done():
@@ -256,7 +339,7 @@ class TelegramUserbotSource:
         for target in list(self._targets):
             try:
                 entity = await self._client.get_entity(telegram.peer(target))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 log.warning("补拉：找不到来源 %s（%s），跳过", target, exc)
                 continue
             source = _entity_name(entity)
@@ -290,7 +373,7 @@ class TelegramUserbotSource:
                         truncated = True
                         break
                     recent.append(msg)
-            except Exception as exc:  # noqa: BLE001 - 一个来源读不到不影响其余来源
+            except Exception as exc:  # 一个来源读不到不影响其余来源
                 log.warning("补拉 %s 失败：%s", source, exc)
                 continue
             for msg in reversed(recent):
@@ -327,21 +410,17 @@ def _settings() -> tuple[str, str, dict | None]:
             proxy.telethon())
 
 
-def _session_inode(path: str) -> int | None:
-    """会话文件的 inode：管理台原子替换或删除会话文件时一定会变化，SQLite 正常写缓存不变。"""
+def _path_inode(path: Path) -> int | None:
     try:
-        return Path(path).stat().st_ino
+        return path.stat().st_ino
     except OSError:
         return None
 
 
-def _session_stamp(path: str) -> tuple[int, int, int] | None:
-    """会话文件指纹（inode、修改时间、大小）：重新执行 reelay.login 或网页登录后监听可立即重连。"""
-    try:
-        st = Path(path).stat()
-    except OSError:
-        return None
-    return st.st_ino, st.st_mtime_ns, st.st_size
+def _session_target(path: str | Path) -> tuple[str, int | None]:
+    """当前活跃会话目标及文件 inode：活跃指针切换、原子替换或删除时变化，SQLite 正常写缓存不变。"""
+    active, stat = telegram.session_fingerprint(path)
+    return active, (stat[0] if stat is not None else None)
 
 
 def _rejected(exc: Exception) -> str:
