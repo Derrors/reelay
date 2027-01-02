@@ -6,11 +6,31 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from pathlib import Path
+from typing import Any
 
 from .core import paths, proxy, secret_store, telegram
 from .core.config import ensure_config, load_config
+from .core.store import Store
+
+
+def _sync_login_state(base_session: Path, account: Any) -> None:
+    """登录切换后同步更新同目录数据库中的账号信息并清理残留登出握手标记（数据库不存在时跳过）。"""
+    db_path = base_session.parent / paths.DATABASE_NAME
+    if not db_path.is_file():
+        return
+    with contextlib.suppress(Exception):
+        store = Store(db_path)
+        try:
+            store.state_delete("telegram", "logout_request")
+            store.state_delete("telegram", "logout_ack")
+            info = telegram.account_info(account)
+            if info:
+                store.state_set("telegram", "account", info)
+        finally:
+            store.close()
 
 
 async def login() -> None:
@@ -65,6 +85,7 @@ async def login() -> None:
         os.chmod(actual, 0o600)
         telegram.activate_session(base_session, actual)
         activated = True
+        _sync_login_state(base_session, account)
         name = f"@{account.username}" if getattr(account, "username", None) else str(account.id)
         print(f"个人 Telegram 会话已就绪（{name}），主进程会自动接上")
     finally:

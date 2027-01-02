@@ -37,6 +37,36 @@ def aired_gaps(have: list[int], aired: int | None) -> list[int]:
     return [ep for ep in range(1, upper + 1) if ep not in stored]
 
 
+def _has_report_identity(entry: Any) -> bool:
+    return isinstance(entry, dict) and "season" in entry and ("title" in entry or "tmdbid" in entry)
+
+
+def _match_episode_report(report: dict[str, Any], item: dict[str, Any], titles: set[str]) -> dict[str, Any]:
+    """为订阅匹配最近一次追更巡检条目：优先按 season + works.same 匹配结构化身份，旧报告再回退片名键。"""
+    season = item["season"]
+    sub_tid = item.get("tmdbid")
+    sub_identities = [works.identity(title, tmdbid=sub_tid, kind="tv") for title in titles]
+    structured_matches: list[dict[str, Any]] = []
+    for entry in report.values():
+        if not _has_report_identity(entry) or entry.get("season") != season:
+            continue
+        if sub_tid is not None and entry.get("tmdbid") is not None and int(entry["tmdbid"]) == int(sub_tid):
+            return entry
+        entry_work = works.identity(entry.get("title"), entry.get("year"), entry.get("tmdbid"), kind="tv")
+        if any(works.same(sub_work, entry_work) for sub_work in sub_identities):
+            structured_matches.append(entry)
+    if len(structured_matches) == 1:
+        return structured_matches[0]
+    if len(structured_matches) > 1:
+        return {}
+    # 仅对升级前持久化、尚无结构化身份字段的旧 last_report 条目回退按裸片名键查找，避免误绑已拒绝的同名翻拍
+    for title in titles:
+        legacy = report.get(f"{title}|S{season:02d}")
+        if isinstance(legacy, dict) and not _has_report_identity(legacy):
+            return legacy
+    return {}
+
+
 class FollowMixin(ServiceBase):
     """追剧订阅与不再接收。"""
 
@@ -60,8 +90,7 @@ class FollowMixin(ServiceBase):
             tmdb_info = meta["by_tmdbid"].get(int(item["tmdbid"])) if item["tmdbid"] else None
             titles = {item["title"], *(tmdb_info["titles"] if tmdb_info else ())}
             have = sorted(works.episodes(stored, works.identity(item["title"], tmdbid=item["tmdbid"]), item["season"]))
-            entry = next((report[f"{title}|S{item['season']:02d}"] for title in titles
-                          if f"{title}|S{item['season']:02d}" in report), {})
+            entry = _match_episode_report(report, item, titles)
             artwork = {"poster_path": tmdb_info["poster_path"] if tmdb_info else None,
                        "backdrop_path": tmdb_info["backdrop_path"] if tmdb_info else None}
             aired = entry.get("aired")

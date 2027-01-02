@@ -271,6 +271,60 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
                 await login_mod.login()
             self.assertIn("无法删除", str(cm.exception))
 
+    async def test_login_syncs_local_db_account_and_clears_stale_logout_state(self):
+        import types
+        from reelay import login as login_mod
+        from reelay.core import paths, secret_store, telegram
+        from reelay.core.store import Store
+
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root)
+            session_path = data / "userbot.session"
+            db_path = data / paths.DATABASE_NAME
+            store = Store(db_path)
+            try:
+                store.state_set("telegram", "account", {"id": "100", "username": "old_user", "name": "Old"})
+                store.state_set("telegram", "logout_request", {"nonce": "stale-nonce", "requested_at": 1.0})
+                store.state_set("telegram", "logout_ack", {"nonce": "stale-nonce", "server_logged_out": True})
+            finally:
+                store.close()
+
+            class FreshClient:
+                def __init__(self, path, *args, **kwargs):
+                    self.session = types.SimpleNamespace(filename=path)
+
+                async def start(self):
+                    Path(self.session.filename).write_bytes(b"new-account-session")
+
+                async def get_me(self):
+                    return types.SimpleNamespace(id=200, username="new_user", first_name="New", last_name="", bot=False)
+
+                async def disconnect(self):
+                    pass
+
+            fake_telethon = types.ModuleType("telethon")
+            fake_telethon.TelegramClient = FreshClient
+            with secret_store.override(telegram_api_id="1", telegram_api_hash="h") as sec, \
+                    patch.dict("sys.modules", {"telethon": fake_telethon}), \
+                    patch.object(paths, "USERBOT_SESSION", session_path), \
+                    patch.object(paths, "SECRETS", data / "secrets.json"), \
+                    patch.object(login_mod.secret_store, "use", return_value=sec), \
+                    patch.object(login_mod, "ensure_config"), \
+                    patch.object(login_mod, "load_config", return_value={}), \
+                    patch.object(login_mod.proxy, "telethon", return_value=None), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                await login_mod.login()
+
+            self.assertNotEqual(telegram.active_session_path(session_path), session_path)
+            check = Store(db_path)
+            try:
+                self.assertIsNone(check.state_get("telegram", "logout_request"))
+                self.assertIsNone(check.state_get("telegram", "logout_ack"))
+                self.assertEqual(check.state_get("telegram", "account"),
+                                 {"id": "200", "username": "new_user", "name": "New"})
+            finally:
+                check.close()
+
 
 if __name__ == "__main__":
     unittest.main()

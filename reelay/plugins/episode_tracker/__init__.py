@@ -481,8 +481,17 @@ class EpisodeTracker(_Base):
             if not missing:
                 continue
             overdue = overdue_episodes(missing, air_dates, today)
-            report[display_key] = {"have": sorted(have), "missing": missing, "aired": aired,
-                                   "overdue": overdue, "media_type": media_types.get(title)}
+            report[display_key] = {
+                "title": title,
+                "season": season,
+                "year": info.get("year"),
+                "tmdbid": info.get("tmdbid"),
+                "have": sorted(have),
+                "missing": missing,
+                "aired": aired,
+                "overdue": overdue,
+                "media_type": media_types.get(title),
+            }
         state.set("last_report", {"date": today, "series": report})
 
         # 自动清理超期陈旧的 series: 记录（未关联任何未完结活跃订阅），防止 plugin_state 无限增长

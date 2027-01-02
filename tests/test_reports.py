@@ -353,6 +353,73 @@ class TestTracker(ServiceCase):
                                        (claimed[0]["id"],)).fetchone()
         self.assertGreaterEqual(row["lease_until"] - row["updated_at"], DAILY_LEASE_SEC - 1)
 
+    async def test_list_subscriptions_matches_remakes_by_identity_and_legacy_fallback(self):
+        from unittest.mock import patch
+        from reelay.core import tmdb
+
+        # 场景 1：两部同名翻拍剧同时存在且巡检键附带年份消歧，订阅列表按作品身份精准绑定各自 aired 与 missing
+        await self.service.add_subscription({"title": "幕府将军", "season": 1, "tmdbid": 1001})
+        await self.service.add_subscription({"title": "幕府将军", "season": 1, "tmdbid": 126308})
+        done_task(self.store, "r1", title="幕府将军", episodes=[1], season=1, tmdbid=1001)
+        done_task(self.store, "r2", title="幕府将军", episodes=[1, 2], season=1, tmdbid=126308)
+
+        recorder, tracker = EpisodeRecorder(), EpisodeTracker()
+        for msg_id, year, tid in (("r1", 1980, 1001), ("r2", 2024, 126308)):
+            ctx = message(f"幕府将军 ({year}) 第1集 {SHARE}", msg_id=msg_id)
+            ctx.parsed = ParsedResource(is_media=True, title="幕府将军", year=year, season=1, episodes=[1], share_code="s")
+            ctx.parsed.raw_fields["tmdbid"] = tid
+            with self.pl.scope(self.pl.cfg):
+                await recorder.handle(ctx)
+
+        def fake_season(tmdbid, season, *, language, timeout):
+            if tmdbid == 1001:
+                return [{"episode": ep, "air_date": "1980-09-15"} for ep in range(1, 7)]
+            return [{"episode": ep, "air_date": "2024-02-27"} for ep in range(1, 11)]
+
+        with patch.object(tmdb, "api_key", return_value="k"), \
+                patch.object(tmdb, "season_episodes", fake_season), \
+                patch.object(tmdb, "tv_details", return_value={"status": "Returning Series", "seasons": []}), \
+                self.pl.scope(self.pl.cfg):
+            await tracker.handle(message())
+
+        last_report = self.store.state_get("episode_tracker", "last_report") or {}
+        self.assertIn("幕府将军 (1980)|S01", last_report["series"])
+        self.assertIn("幕府将军 (2024)|S01", last_report["series"])
+        self.assertEqual(last_report["series"]["幕府将军 (2024)|S01"]["tmdbid"], 126308)
+
+        subs_by_tid = {item["tmdbid"]: item for item in self.service.list_subscriptions()["items"]}
+        self.assertEqual(subs_by_tid[1001]["aired"], 6)
+        self.assertEqual(subs_by_tid[1001]["missing"], [2, 3, 4, 5, 6])
+        self.assertEqual(subs_by_tid[126308]["aired"], 10)
+        self.assertEqual(subs_by_tid[126308]["missing"], [3, 4, 5, 6, 7, 8, 9, 10])
+
+        # 场景 2：report 中仅有 1980 版（无冲突时键为裸片名 幕府将军|S01），绝不能错绑到 2024 版订阅
+        self.store.state_set("episode_tracker", "last_report", {
+            "date": "2026-10-19",
+            "series": {
+                "幕府将军|S01": {
+                    "title": "幕府将军", "season": 1, "year": 1980, "tmdbid": 1001,
+                    "have": [1], "missing": [2, 3, 4, 5, 6], "aired": 6, "overdue": [], "media_type": "tv",
+                },
+            },
+        })
+        subs_by_tid = {item["tmdbid"]: item for item in self.service.list_subscriptions()["items"]}
+        self.assertEqual(subs_by_tid[1001]["aired"], 6)
+        self.assertIsNone(subs_by_tid[126308]["aired"])
+        self.assertEqual(subs_by_tid[126308]["missing"], [])
+
+        # 场景 3：旧版本持久化的无结构化身份字段 last_report 仍可按裸片名键回退匹配
+        await self.service.add_subscription({"title": "老番", "season": 1})
+        self.store.state_set("episode_tracker", "last_report", {
+            "date": "2026-10-19",
+            "series": {
+                "老番|S01": {"have": [1], "missing": [2, 3, 4], "aired": 4, "overdue": [], "media_type": "tv"},
+            },
+        })
+        legacy_sub = next(item for item in self.service.list_subscriptions()["items"] if item["title"] == "老番")
+        self.assertEqual(legacy_sub["aired"], 4)
+        self.assertEqual(legacy_sub["missing"], [1, 2, 3, 4])
+
 
 if __name__ == "__main__":
     unittest.main()
