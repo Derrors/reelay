@@ -131,7 +131,8 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
         import types
         from telethon.errors import AuthKeyDuplicatedError
         from reelay import login as login_mod
-        from reelay.core import paths, secret_store, telegram
+        from reelay.core import paths, secret_store
+        from reelay.providers.telegram import client as telegram
 
         with tempfile.TemporaryDirectory() as root:
             data = Path(root)
@@ -195,7 +196,8 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
     async def test_login_rejects_bot_without_switching_active_pointer(self):
         import types
         from reelay import login as login_mod
-        from reelay.core import paths, secret_store, telegram
+        from reelay.core import paths, secret_store
+        from reelay.providers.telegram import client as telegram
 
         with tempfile.TemporaryDirectory() as root:
             data = Path(root)
@@ -274,7 +276,8 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
     async def test_login_syncs_local_db_account_and_clears_stale_logout_state(self):
         import types
         from reelay import login as login_mod
-        from reelay.core import paths, secret_store, telegram
+        from reelay.core import paths, secret_store
+        from reelay.providers.telegram import client as telegram
         from reelay.core.store import Store
 
         with tempfile.TemporaryDirectory() as root:

@@ -31,6 +31,7 @@ import logging
 import os
 import random
 import time
+from typing import Callable
 
 from . import cooldown, runtime
 from .contracts import AUTH_CHECK_SEC, AUTH_PAUSED_CHECK_SEC, MAX_AUTO_RETRIES, StorageBusy, TaskState
@@ -83,10 +84,18 @@ class StageTimeout(RuntimeError):
 
 
 class Worker:
-    def __init__(self, pipeline: Pipeline, store: Store, concurrency: int = 3):
+    def __init__(
+        self,
+        pipeline: Pipeline,
+        store: Store,
+        concurrency: int = 3,
+        *,
+        on_activity: Callable[[], None] | None = None,
+    ):
         self.pipeline = pipeline
         self.store = store
         self.concurrency = max(1, concurrency)
+        self._on_activity = on_activity
         # 识别一条队列，转存与整理一条队列（见模块说明）
         self._queues: dict[str, asyncio.Queue[tuple[str, TaskState]]] = {
             "parse": asyncio.Queue(), "storage": asyncio.Queue()}
@@ -148,6 +157,14 @@ class Worker:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def _notify_activity(self) -> None:
+        if self._on_activity is None:
+            return
+        try:
+            self._on_activity()
+        except Exception:
+            log.debug("活动唤醒回调失败（已忽略）", exc_info=True)
 
     # ------------------------------------------------------------------ #
     # 领取与执行
@@ -234,7 +251,9 @@ class Worker:
             self.store.save_task(ctx, error=str(exc))
         finally:
             self._running.pop(task_id, None)
+            self._notify_activity()
         self._schedule_retry(task_id, expected_state)
+        self._notify_activity()
 
     async def _run_stage(self, ctx, state: TaskState) -> None:
         """执行一个阶段，超过 STAGE_TIMEOUT_SEC 时取消并抛 StageTimeout（检查点保证取消后可以安全地重试）。"""
@@ -356,6 +375,7 @@ class Worker:
             if not task.cancelled() and task.exception() is not None:
                 # 投递结果没能落库（如库被锁）：租约到期后会重新投递
                 log.warning("投递结果记录失败，租约到期后重新投递：%s", task.exception())
+            self._notify_activity()
 
         try:
             while not self._stop.is_set():

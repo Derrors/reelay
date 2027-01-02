@@ -40,6 +40,17 @@ class TestLayering(unittest.TestCase):
                 offenders[str(path.relative_to(ROOT))] = bad
         self.assertEqual(offenders, {}, "核心层不能 import 具体的 Provider 或插件，改用注册表与 provides 能力")
 
+    def test_core_does_not_import_telethon(self):
+        offenders = {}
+        for path in sorted((ROOT / "core").rglob("*.py")):
+            bad = sorted(
+                name for name in imported_modules(path)
+                if name == "telethon" or name.startswith("telethon.")
+            )
+            if bad:
+                offenders[str(path.relative_to(ROOT))] = bad
+        self.assertEqual(offenders, {}, "核心层不能 import telethon，Telegram 平台实现必须收敛在 providers/telegram")
+
     def test_the_checker_resolves_relative_imports(self):
         # 防止检查器自己失效：一个已知的相对导入必须被还原成绝对名
         names = imported_modules(ROOT / "providers" / "storage" / "p115.py")

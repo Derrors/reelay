@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reelay.core import ai, cooldown, proxy, telegram, worker as worker_module
+from reelay.core import ai, cooldown, proxy, worker as worker_module
+from reelay.providers.telegram import client as telegram
 from reelay.core.contracts import ParsedResource, PipelineContext, TaskState, trail_message
 from reelay.core.parse_rules import keyword_filter_reason
 from reelay.core.registry import Registry

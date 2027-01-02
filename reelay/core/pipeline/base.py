@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from .. import runtime
     from ..registry import Registry
     from ..store import Store
+    from .inventory import InventoryGate
 
 
 class _PipelineState:
@@ -26,5 +27,6 @@ class _PipelineState:
     config_error: str | None
     _config_stamp: tuple[int, int, int] | None
     _organize_locks: dict[str, asyncio.Lock]
+    _inventory_gate: InventoryGate | None
     sources_ready: bool
     _daily_hold_until: float | None

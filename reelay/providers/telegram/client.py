@@ -319,6 +319,34 @@ async def disconnect(client: Any) -> None:
         disconnected.exception()
 
 
+async def probe_telegram(proxy_url: str, *, api_id: str | None = None, api_hash: str | None = None) -> None:
+    """经代理测试 Telegram 数据中心连通性（不登录），注册到 ``core.proxy`` 供管理台「测试代理」调用。"""
+    from telethon import TelegramClient  # 延迟导入
+    from telethon.errors import RPCError
+    from telethon.sessions import StringSession
+
+    from ...core import proxy
+
+    # 还没填 API ID 时用占位值：Telegram 回了「API ID 无效」也说明经代理连上了
+    client = TelegramClient(
+        StringSession(),
+        int(api_id or 1),
+        api_hash or "0" * 32,
+        proxy=proxy._telethon_proxy(proxy_url),
+        timeout=proxy.PROBE_TIMEOUT,
+        connection_retries=0,
+        receive_updates=False,
+    )
+    try:
+        await asyncio.wait_for(client.connect(), proxy.PROBE_TIMEOUT * 2)
+    except RPCError:
+        pass
+    except ConnectionError:  # Telethon 只说连接失败，具体原因记在它的日志里
+        raise ConnectionError("经代理没能连上 Telegram，检查代理的认证、规则或节点") from None
+    finally:
+        await disconnect(client)
+
+
 class _OwnReconnect(logging.Filter):
     """关掉自动重连后，Telethon 每次断线都以 ERROR 记一条「自动重连失败 0 次」；重连由 Reelay 负责，不记这条。"""
 

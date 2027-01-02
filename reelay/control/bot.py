@@ -33,10 +33,11 @@ import logging
 import re
 import time
 
-from ..core import ignored, messages, paths, proxy, secret_store, subscriptions, telegram
+from ..core import ignored, messages, paths, proxy, secret_store, subscriptions
 from ..core.contracts import TaskState
 from ..core.messages import parse_callback, short_key
 from ..core.service import ConflictError, ManagementService, NotFoundError
+from ..providers.telegram import client as telegram
 from . import manage
 from .assistant import Assistant
 

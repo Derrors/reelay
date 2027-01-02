@@ -6,7 +6,7 @@ import io
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
-from ..core.telegram_auth import TelegramAuthManager, TelegramUpstreamError
+from .auth import TelegramAuthManager, TelegramUpstreamError
 
 
 class PhonePayload(BaseModel):

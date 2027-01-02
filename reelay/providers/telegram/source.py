@@ -3,7 +3,7 @@
 - ``TelegramUserbotSource``（name="telegram"）：用你自己的账号（Telethon）监听多个 bot。
   未配 API ID / Hash、会话还没登录或被 Telegram 拒绝时都不退出：health 报告原因并定时重试（见 _connect），
   ``listen`` 只会被取消，不会自己结束。
-  与 Telegram 断开后在进程里重新连接，并补拉断开期间的消息（见 listen 与 ``core/telegram.py``）。
+  与 Telegram 断开后在进程里重新连接，并补拉断开期间的消息（见 listen 与 ``providers/telegram/client.py``）。
 
 模拟源 ``dryrun`` 在 ``providers/dryrun.py``。
 """
@@ -17,9 +17,10 @@ import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from ..core import paths, proxy, runtime, secret_store, telegram
-from ..core.contracts import RawMessage
-from ..core.registry import register
+from ...core import paths, proxy, runtime, secret_store
+from ...core.contracts import RawMessage
+from ...core.registry import register
+from . import client as telegram
 
 
 EmitFn = Callable[[RawMessage], Awaitable[None]]
@@ -402,6 +403,28 @@ class TelegramUserbotSource:
             if len(out) >= limit:
                 break
         return out
+
+    def web_router(self, service: Any):
+        """管理台个人 Telegram 账号登录与状态接口（/api/telegram/auth/*），同时登记关闭钩子与 app.state。"""
+        from .auth import TelegramAuthManager
+        from .telegram_routes import router
+
+        config_path = getattr(getattr(service, "pipeline", None), "config_path", None)
+        store_path = getattr(getattr(service, "store", None), "path", None)
+        if config_path is not None:
+            base_dir = Path(config_path).parent
+        elif (configured := paths.configured_data_dir()) is not None:
+            base_dir = configured
+        elif store_path and str(store_path) != ":memory:":
+            base_dir = Path(store_path).parent
+        else:
+            base_dir = paths.DATA
+        manager = TelegramAuthManager(service, session_path=base_dir / paths.USERBOT_SESSION.name)
+
+        async def _close() -> None:
+            await manager.close_all()
+
+        return router(manager), _close, {"telegram_auth": manager}
 
 
 def _settings() -> tuple[str, str, dict | None]:

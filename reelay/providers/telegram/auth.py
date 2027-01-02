@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import proxy, secret_store, telegram
-from .service.base import ConflictError, NotFoundError
+from ...core import proxy, secret_store
+from ...core.service.base import ConflictError, NotFoundError
+from . import client as telegram
 
 log = logging.getLogger("reelay.telegram_auth")
 

@@ -23,6 +23,15 @@ from .hooks import (
     LATE_ALERT_SEC,
 )
 from .ingest import _IngestMixin
+from .inventory import (
+    ExternalLibraryState,
+    FileSignature,
+    InventoryDecision,
+    InventoryGate,
+    OrganizeCheckpoint,
+    StorageCheckpoint,
+    TargetBinding,
+)
 from .schedule import _ScheduleMixin
 from .transfer import _TransferMixin
 
@@ -42,6 +51,7 @@ class Pipeline(_IngestMixin, _TransferMixin, _ScheduleMixin):
         self._config_stamp: tuple[int, int, int] | None = None  # 上次读取时配置文件的 (inode, mtime, 大小)
         self.save_dirs: dict[str, str] = self.cfg["save_dirs"]
         self._organize_locks: dict[str, asyncio.Lock] = {}
+        self._inventory_gate: InventoryGate | None = InventoryGate(self)
         self.services = runtime.Services(store, self.notify_targets, registry)
         # 启动补拉期间推迟日报（见 hold_daily）；消息源完成补拉后由主进程置为 True
         self.sources_ready = True
@@ -52,5 +62,12 @@ __all__ = [
     "DAILY_DELIVERY_TIMEOUT_SEC",
     "DELIVERY_TIMEOUT_SEC",
     "LATE_ALERT_SEC",
+    "ExternalLibraryState",
+    "FileSignature",
+    "InventoryDecision",
+    "InventoryGate",
+    "OrganizeCheckpoint",
     "Pipeline",
+    "StorageCheckpoint",
+    "TargetBinding",
 ]

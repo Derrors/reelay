@@ -11,9 +11,10 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .core import paths, proxy, secret_store, telegram
+from .core import paths, proxy, secret_store
 from .core.config import ensure_config, load_config
 from .core.store import Store
+from .providers.telegram import client as telegram
 
 
 def _sync_login_state(base_session: Path, account: Any) -> None:

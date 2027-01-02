@@ -42,6 +42,8 @@ class EventBus:
         self._task: asyncio.Task | None = None
         self._last_signature: tuple | None = None
         self._last_keepalive = 0.0
+        self._wakeup = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
         _BUSES.add(self)
 
     # ------------------------------------------------------------------ #
@@ -50,10 +52,29 @@ class EventBus:
     def subscribe(self) -> asyncio.Queue[str | None]:
         queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=64)
         self._subscribers.add(queue)
+        self.poke()
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue[str | None]) -> None:
         self._subscribers.discard(queue)
+
+    def poke(self) -> None:
+        """进程内即时唤醒观察者做一次 diff，无需干等完整轮询周期（线程安全）。"""
+        if not self._subscribers:
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            self._wakeup.set()
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._wakeup.set()
+        else:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._wakeup.set)
 
     def _broadcast(self, payload: dict[str, Any]) -> None:
         event = payload.get("type", "message")
@@ -74,6 +95,7 @@ class EventBus:
     # ------------------------------------------------------------------ #
     def start(self) -> None:
         if self._task is None:
+            self._loop = asyncio.get_running_loop()
             self._task = asyncio.create_task(self._watch(), name="reelay-sse-watch")
 
     async def stop(self) -> None:
@@ -82,7 +104,19 @@ class EventBus:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+        self._loop = None
+        self._wakeup.clear()
         self.close_streams()
+
+    async def _wait(self, seconds: float) -> None:
+        if self._wakeup.is_set():
+            self._wakeup.clear()
+            return
+        try:
+            await asyncio.wait_for(self._wakeup.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            return
+        self._wakeup.clear()
 
     def close_streams(self) -> None:
         """结束现有的 SSE 响应（浏览器 EventSource 会自动重连）；观察者不受影响。"""
@@ -95,13 +129,14 @@ class EventBus:
         self._subscribers.clear()
 
     async def _watch(self) -> None:
-        """定时 diff；首个状态总是广播一次，让重连客户端立刻对齐。没有客户端连着时不查库。"""
+        """定时 diff + 进程内 poke 即时唤醒；首个状态总是广播一次，让重连客户端立刻对齐。没有客户端连着时不查库。"""
         first, failing = True, False
         while True:
             if not self._subscribers:
                 self._last_signature, first = None, True  # 下一个客户端连上时重新对齐
-                await asyncio.sleep(WATCH_INTERVAL)
+                await self._wait(WATCH_INTERVAL)
                 continue
+            self._wakeup.clear()
             try:
                 # 在事件循环线程上直接读库：几条带索引的小查询；放进线程池会在关闭时与
                 # store.close() 竞争同一连接（取消协程不会停止线程），可导致进程崩溃。
@@ -121,7 +156,7 @@ class EventBus:
                 if not failing:
                     log.warning("实时推送读取状态失败（之后自动重试）：%s", exc)
                 failing = True
-            await asyncio.sleep(WATCH_INTERVAL)
+            await self._wait(WATCH_INTERVAL)
 
     # ------------------------------------------------------------------ #
     # SQLite 轻量快照（与其他接口一样在事件循环线程读取共享连接）
