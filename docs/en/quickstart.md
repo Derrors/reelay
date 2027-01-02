@@ -16,8 +16,8 @@ This guide takes you from a fresh setup through **starting the console → confi
 | A personal Telegram account | Reads channels and groups you have joined and Bots you have contacted | Your own account |
 | Telegram API ID / API Hash | Lets the application log in as your personal account | <https://my.telegram.org> → API development tools |
 | A 115 account | Stores transferred files and cloud downloads | Authorize later in the console by scanning a QR code with the 115 app |
-| Control Bot Token (recommended) | Receives approval cards and notifications, and handles commands | Create a Bot through @BotFather in Telegram |
-| Your numeric Telegram ID (required for the control Bot) | Restricts control Bot access to you | For example, ask @userinfobot; enter the numeric ID, not an `@username` |
+| Control Bot Token (recommended) | Receives approval cards and notifications, and handles commands | Create a Bot through `@BotFather` in Telegram |
+| Your numeric Telegram ID (required for the control Bot) | Restricts control Bot access to you | Ask `@userinfobot`, or let web Telegram login fill it in automatically; enter the numeric ID, not an `@username` |
 | An OpenAI-compatible AI endpoint (recommended) | AI identification, rule generation, conversation, and more | A provider of your choice or a compatible local model |
 | TMDB credentials (recommended) | Confirms title identity, standardizes names, provides posters, and matches subscriptions | <https://www.themoviedb.org/settings/api> |
 
@@ -38,14 +38,14 @@ The management console and Bot UI are currently in Chinese. The instructions bel
 mkdir reelay && cd reelay
 curl -fsSLO https://raw.githubusercontent.com/Derrors/reelay/main/compose.yaml
 docker compose pull
-docker compose up -d web
+docker compose up -d
 ```
 
-These commands start only the **web management console**; Telegram monitoring has not started yet. Run all subsequent `docker compose` commands from this directory.
+These commands start both the **web management console** (`web`) and the **background worker** (`worker`). Before Telegram is configured or logged in, `worker` waits in place and connects automatically once you complete web login in the console—no container restart needed. Run all subsequent `docker compose` commands from this directory.
 
 The latest stable image is used by default. To pin a version, set `REELAY_VERSION=<version>` in a `.env` file in the same directory, replacing `<version>` with a version from [Releases](https://github.com/Derrors/reelay/releases). Keep only deployment parameters in `.env`; enter accounts and secrets in the console later.
 
-**Success check**: `docker compose ps` shows `web` running, and its health status becomes `healthy` shortly afterward.
+**Success check**: `docker compose ps` shows both `web` and `worker` running, and their health status becomes `healthy` shortly afterward.
 
 ### NAS Compose panels
 
@@ -54,7 +54,7 @@ On graphical Docker Compose panels such as **fnOS, Synology Container Manager, U
 ```yaml
 services:
   worker:
-    # To pin a version, replace both "latest" tags with the same version (e.g. 1.6.1, see GitHub Releases)
+    # To pin a version, replace both "latest" tags with the same version (e.g. 1.7.4, see GitHub Releases)
     image: ghcr.io/derrors/reelay:latest
     init: true
     restart: unless-stopped
@@ -87,8 +87,8 @@ Until a login password is set, the console only allows the first-time password s
 
 Both containers are healthy even before Telegram is configured or logged in: the main process keeps running and waits, and picks things up automatically once you finish, so there is no need to recreate containers; check setup progress in the top bar's “Runtime status and connections” (「运行状态与连接」). To upgrade, pull the image again and redeploy the stack in your panel; if you pinned a version, change the version in `image` first.
 
-1. Start the stack, then immediately open `http://<your-NAS-LAN-IP>:28080` in a browser, set the console password, and configure your proxy (if needed), Telegram, AI / TMDB, and 115 QR login under Settings.
-2. You do not need SSH to log in with your personal Telegram account: open the built-in **web terminal** of the running `worker` container in your NAS panel and run `python -m reelay.login`. Follow the prompts for your phone number and verification code. Once logged in, the running `worker` picks up the session automatically without a restart.
+1. Start the stack, then immediately open `http://<your-NAS-LAN-IP>:28080` in a browser, set the console password, and configure your proxy (if needed), AI / TMDB, and 115 QR login under Settings.
+2. You do not need SSH or a container terminal to sign in with your personal Telegram account: under **Settings → Telegram** (「设置 → Telegram」), enter and save your API ID / API Hash, then sign in directly via **QR code** or **phone verification code** (including two-step verification). The running `worker` hot-switches to the new session automatically without a restart, and fills in `owner_id` automatically if it is empty. Only if you need a command-line fallback should you open the `worker` container terminal and run `python -m reelay.login`.
 
 If you prefer storing data in a host folder such as `./data` for direct backups, see [Deployment and operations: Storing data in a host directory](deployment.md#storing-data-in-a-host-directory). If pulling from GHCR is slow or unreachable, see [Deployment and operations: How it runs](deployment.md#how-it-runs) for alternative image addresses.
 
@@ -106,7 +106,7 @@ npm run build --prefix web
 python -m reelay.web
 ```
 
-Keep this terminal running. Later, to log in to Telegram and run the background service, open another terminal, enter the same repository directory, and run `source .venv/bin/activate`.
+Keep this terminal running. Later, open another terminal, enter the same repository directory, run `source .venv/bin/activate`, and start the background worker with `python -m reelay.main` (you can sign in to Telegram directly from the web console, or use `python -m reelay.login` as a command-line fallback).
 
 > [!TIP]
 > To try the workflow without configuring real accounts, run `python -m reelay.main --dry-run`. It uses built-in examples and an in-memory cloud drive, does not read local configuration or secrets, and makes no network requests. A successful dry run does not mean your real accounts are connected.
@@ -129,7 +129,7 @@ To:
 - "28080:28080"
 ```
 
-Then run `docker compose up -d web` and open `http://NAS的局域网IP:28080`, replacing `NAS的局域网IP` with the NAS's LAN IP address. Use a firewall to restrict access to trusted networks. For a local installation, run `REELAY_WEB_HOST=0.0.0.0 python -m reelay.web` to listen on the LAN, and likewise restrict who can connect.
+Then run `docker compose up -d` and open `http://NAS的局域网IP:28080`, replacing `NAS的局域网IP` with the NAS's LAN IP address. Use a firewall to restrict access to trusted networks. For a local installation, run `REELAY_WEB_HOST=0.0.0.0 python -m reelay.web` to listen on the LAN, and likewise restrict who can connect.
 
 **If Reelay runs on a remote public server**: prefer an SSH tunnel or controlled private-network access. Do not expose the management port and leave initial setup open to arbitrary internet visitors. For HTTPS, reverse proxies, and trusted addresses, see [Deployment and operations](deployment.md#access-and-security).
 
@@ -154,13 +154,13 @@ Inside a Docker container, `127.0.0.1` refers to that container. If the proxy ru
 
 ### Telegram
 
-Enter:
+Under “Settings → Telegram” (「设置 → Telegram」), enter and save:
 
-- API ID and API Hash: required to log in to your personal account.
+- API ID and API Hash: required to sign in to your personal account.
 - Control Bot Token: optional, but recommended.
-- Your numeric ID: the sole authorized operator of the control Bot.
+- Your numeric ID (`owner_id`): the sole authorized operator of the control Bot. If you leave it empty, signing in to your personal account on the web in the next step fills it in automatically (or click “Fill current account ID” / 「填入当前账号 ID」).
 
-This saves the connection details; **you must still log in to your personal account in a terminal in the next step**.
+Once API ID and API Hash are saved, you can complete personal-account login right on this page in the next step.
 
 ### AI and TMDB
 
@@ -177,24 +177,28 @@ Open “Settings → 115 cloud drive” (「设置 → 115 网盘」), scan the 
 
 ## 4. Log in to your personal account and start monitoring
 
-### Docker
+### Web console login (recommended)
+
+Under “Settings → Telegram” (「设置 → Telegram」), choose either option to sign in to your personal monitoring account without opening a terminal:
+
+- **QR code login** (「扫码登录」): click to display a QR code and scan it from your phone's Telegram app under **Settings → Devices → Link Desktop Device** (the QR code refreshes automatically every ~25 seconds). If two-step verification (2FA) is enabled, enter your cloud password when prompted.
+- **Phone verification code** (「手机号验证码登录」): enter your phone number with country code (such as `+8613800138000`), then submit the verification code (and 2FA password if enabled).
+
+Once authentication finishes, the backend atomically replaces the personal session and **hot-switches** the listener automatically with no `worker` restart needed. If `telegram.owner_id` is empty, it is filled in automatically with the signed-in account's numeric ID.
+
+### Command-line login (alternative) and local worker
+
+If you prefer logging in from a terminal, use the command-line fallback:
 
 ```bash
+# Docker deployment
 docker compose run --rm --no-deps -it worker python -m reelay.login
 ```
 
-Follow the prompts to enter your personal account's phone number and verification code. If Telegram two-step verification is enabled, also enter your password. Once login is complete, start both services:
+For a local (non-Docker) installation, open another terminal with the virtual environment activated and start the background worker (skip `reelay.login` if you already signed in from the web console):
 
 ```bash
-docker compose up -d
-```
-
-### Run locally
-
-In another terminal with the virtual environment activated, run:
-
-```bash
-python -m reelay.login
+python -m reelay.login   # Optional: if not already signed in via the web console
 python -m reelay.main
 ```
 

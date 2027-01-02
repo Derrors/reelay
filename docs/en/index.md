@@ -23,30 +23,30 @@ features:
     link: /en/user-guide#configure-sources
     linkText: Configure your sources
   - title: You decide what to save
-    details: Review items individually or in batches, or let rules approve them automatically. Uncertain items wait for you, and identification errors can be corrected and reassessed.
-    link: /en/user-guide#choose-your-processing-mode
-    linkText: Choose a processing mode
+    details: Review items individually or in batches, batch re-identify pending items after updating rules, or let rules approve trusted sources automatically. Uncertain items wait for you, and identification errors can be corrected anytime.
+    link: /en/user-guide#approval-corrections-and-re-identification
+    linkText: Review and re-identify
   - title: Follow seasons and track missing episodes
-    details: Subscribe to a season for automatic approval or enable subscriptions-only filtering. The episode-tracking plugin tracks library episodes and sends missing-episode reminders.
+    details: Subscribe to a season for automatic approval, enable subscriptions-only filtering, or block whole titles you no longer want. The episode-tracking plugin tracks library episodes and sends missing-episode reminders.
     link: /en/user-guide#subscriptions-and-blocking-titles
     linkText: Learn about subscriptions
   - title: Verify every transfer
     details: Supports 115 shares and ed2k cloud downloads. Saves a checkpoint before transferring; when the outcome is uncertain, verifies it instead of blindly submitting again.
     link: /en/user-guide#recover-from-transfer-or-organization-issues
     linkText: Understand task states
-  - title: Organize folders and filenames
-    details: File media by type or two-level category, with customizable naming templates. For conflicting versions, review manually, keep the existing file, keep both, or replace according to your preferences.
-    link: /en/user-guide#save-directories-and-organization
-    linkText: Set up organization
-  - title: Configure on the web, manage in Telegram
-    details: Use the management console for setup, troubleshooting, and one-click source upgrades, the control Bot for approvals and subscriptions, and MCP for external agents.
+  - title: Local library index & automatic organization
+    details: File media by type or two-level category with customizable naming templates. Enable the built-in local library index plugin (local_library) to read-only scan existing local disks or STRM + NFO folders for deduplication, collection trimming, and completion tracking.
+    link: /en/deployment#mount-a-local-media-library-optional
+    linkText: Mount a local library
+  - title: Web setup, Telegram daily control
+    details: Sign in to your personal Telegram account directly in the web console via QR code or verification code with automatic hot-switch and owner ID fill-in; manage daily approvals via the control Bot or external agents over MCP.
     link: /en/agents
     linkText: Explore the interfaces
 ---
 
 <div class="home-showcase">
   <h2>Console preview: the Screening Desk</h2>
-  <p class="intro">Built with a darkroom dark theme and a warm light theme (toggle appearance in the top bar to switch the Screening Desk theme). Review items with <code>J / K</code> navigation and <code>Enter</code> to approve, refine metadata in the detail drawer, track season progress on a continuous 35mm episode rail, and browse your library wall.</p>
+  <p class="intro">Built with a darkroom dark theme and a warm light theme (toggle appearance in the top bar to switch the Screening Desk theme). Review items with <code>J / K</code> navigation and <code>Enter</code> to approve, batch approve or batch re-identify pending items, refine metadata in the detail drawer, track season progress on a continuous 35mm episode rail, and browse your merged 115 and local library wall.</p>
   <div class="home-showcase-grid">
     <figure class="home-shot">
       <img class="reelay-shot-dark" src="../assets/desk-dark.webp" alt="Reelay Screening Desk (dark theme)" loading="lazy" />
@@ -63,18 +63,18 @@ features:
     </figure>
     <figure class="home-shot">
       <img src="../assets/library-dark.webp" alt="Reelay Media Library poster wall" loading="lazy" />
-      <figcaption>Media library: poster wall grouped by title, with category filters, view toggle, and hover metadata preview</figcaption>
+      <figcaption>Media library: poster wall grouped by title (merging 115 and optional local library inventory), with category filters, view toggle, and hover metadata preview</figcaption>
     </figure>
   </div>
 </div>
 
 <div class="home-guide">
   <h2>Start with what you need to do</h2>
-  <p class="intro">You do not need to fill in every setting or read the entire manual on day one. Get one item into your library first, then gradually enable automation.</p>
+  <p class="intro">You do not need to fill in every setting or read the entire manual on day one. Start the containers, sign in to Telegram and 115 from the web console, get one item into your library, then gradually enable automation.</p>
   <div class="reading-paths">
-    <a href="./quickstart.html"><strong>Deploying for the first time</strong><span>Prepare your accounts, start the console, add a source, and verify the first item in your library. Every step includes a success check.</span><em>Get started in seven steps →</em></a>
-    <a href="./user-guide.html"><strong>Already using Reelay</strong><span>Learn how approval, subscription, and organization settings work in practice, and distinguish approved, queued, and added to library.</span><em>Read the everyday guide →</em></a>
+    <a href="./quickstart.html"><strong>Deploying for the first time</strong><span>Prepare your accounts, start the stack, sign in to Telegram via web QR or verification code, add a source, and verify the first item in your library.</span><em>Get started in seven steps →</em></a>
+    <a href="./user-guide.html"><strong>Already using Reelay</strong><span>Learn how approval, batch re-identification, subscriptions, and organization settings work in practice, and distinguish approved, queued, and added to library.</span><em>Read the everyday guide →</em></a>
     <a href="./faq.html"><strong>Something is not working</strong><span>Find help by stage, from opening the console and receiving messages to AI identification, 115 rate limits, and organization failures.</span><em>Browse 24 common questions →</em></a>
   </div>
-  <div class="home-note"><strong>Know the limits first:</strong> Reelay does not provide a resource catalog, player, cloud-drive mount, or STRM generation. You must separately configure how your media server reads 115 files. These docs track the source code; check Releases and the changelog for what is included in a release image. <a href="./introduction.html#what-reelay-is-not">See the capability boundaries</a> · <a href="https://github.com/Derrors/reelay/releases">See released versions</a></div>
+  <div class="home-note"><strong>Know the limits first:</strong> Reelay does not provide a resource catalog, player, cloud-drive mount, or STRM generation. You must separately configure how your media server reads 115 files (though the built-in <code>local_library</code> plugin can read-only index existing local disks or STRM + NFO folders). These docs track the source code; check Releases and the changelog for what is included in a release image. <a href="./introduction.html#what-reelay-is-not">See the capability boundaries</a> · <a href="https://github.com/Derrors/reelay/releases">See released versions</a></div>
 </div>

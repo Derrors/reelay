@@ -142,9 +142,11 @@ Saved keys are sent only to saved endpoints. If the endpoint in the form differs
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `telegram.owner_id` | Empty | Your numeric Telegram ID. The control Bot serves only this ID; leave empty to disable it. If the control Bot is not connected yet, it connects automatically once this is filled in; changing it after it connects requires a main-process restart |
+| `telegram.owner_id` | Empty | Your numeric Telegram ID. The control Bot serves only this ID; leave empty to disable it. When you sign in to your personal account in the web console under “Settings → Telegram” (「设置 → Telegram」), this field is filled in automatically if empty (the page also offers a “Fill current account ID” / 「填入当前账号 ID」 shortcut). If the control Bot is not connected yet, it connects automatically once this is filled in; changing it after it connects requires a main-process restart |
 | `telegram.backfill_limit` / `backfill_max_days` | `200` / `7` | Maximum messages per source to backfill after startup or reconnection, and maximum message age in days; `0` disables backfilling. A newly monitored source does not import its history (messages 0–5000, days 0–365) |
 | `telegram.alert_after_sec` | `120` | How long the message source must be disconnected before an alert, including when Telegram is not yet configured or logged in; measured from the moment of disconnection (10–86400) |
+
+**Session login and automatic recovery**: Sign in to your personal monitoring account directly in the web console under “Settings → Telegram” (「设置 → Telegram」) via QR code or phone verification code (including two-step verification), or use `python -m reelay.login` as a command-line fallback. Web login authenticates in a temporary file and atomically replaces `data/userbot.session`, and the listener detects the change and **hot-switches** automatically without restarting `worker`. If the control Bot hits a session-invalidation error such as `AuthKeyDuplicatedError`, it automatically cleans up the old `data/controlbot.session` and logs in again using the Bot Token.
 
 ### 115 Request Limits (`p115`)
 
@@ -163,7 +165,7 @@ If your network cannot reach Telegram, TMDB, the AI service, or GitHub, connect 
 | Field | Default | Description |
 | --- | --- | --- |
 | `proxy.url` | Empty | Proxy URL, such as `http://192.168.1.2:7890` or `socks5://127.0.0.1:1080`; empty disables the proxy. For authentication, use `http://用户名@地址:端口`, replacing the placeholders with username, address, and port. Store the password in the `proxy_password` secret, not in the URL. In Docker, `127.0.0.1` is the container itself; if the proxy runs on the host or another LAN device, use that device's LAN address |
-| `proxy.telegram` | `true` | Proxy the listener, control Bot, terminal login (`python -m reelay.login`), and telegra.ph page reads |
+| `proxy.telegram` | `true` | Proxy the listener, control Bot, web/terminal login (`python -m reelay.login`), and telegra.ph page reads |
 | `proxy.tmdb` | `true` | Proxy TMDB |
 | `proxy.ai` | `true` | Proxy the AI service; can be disabled for a locally reachable provider or local model |
 | `proxy.github` | `true` | Proxy GitHub requests made when checking for new versions (plugin `update_check`) |
@@ -242,7 +244,7 @@ These locations are fixed and have no configuration options. For backups or migr
 | `data/config.yaml` | System and plugin configuration |
 | `data/secrets.json` | Secrets |
 | `data/reelay.db` | SQLite database; do not place it on a network filesystem |
-| `data/userbot.session` / `data/controlbot.session` | Telegram sessions for the personal account and control Bot |
+| `data/userbot.session` / `data/controlbot.session` | Telegram sessions for the personal account and control Bot (web re-login atomically replaces `userbot.session` and hot-switches; the control Bot automatically rebuilds `controlbot.session` on invalidation errors such as `AuthKeyDuplicatedError`) |
 | `data/115_credentials.json` | 115 cookies and open-platform tokens |
 | `data/reelay.log` | Main-process log, read by “运行日志” (Runtime logs) in the console; rotates above 10 MB into `reelay.log.1` through `.5` |
 | `data/plugins/` | External extensions directory |

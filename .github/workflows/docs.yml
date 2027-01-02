@@ -6,6 +6,7 @@ on:
     paths:
       - 'docs/**'
       - 'landing/**'
+      - 'web/public/icon-512.png'
       - 'README.md'
       - 'README.en.md'
       - '.github/workflows/docs.yml'
@@ -13,6 +14,7 @@ on:
     paths:
       - 'docs/**'
       - 'landing/**'
+      - 'web/public/icon-512.png'
       - 'README.md'
       - 'README.en.md'
       - '.github/workflows/docs.yml'

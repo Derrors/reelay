@@ -1,4 +1,5 @@
-// 检查构建出的 HTML 与中英文 README 的在线文档链接；VitePress 本身只检查页面死链。
+// 检查构建出的 HTML（含装配后的中文首页 dist/index.html）与中英文 README 的在线文档链接；
+// VitePress 本身只检查 Markdown 页面死链，本脚本额外校验首页与全部静态资源。
 import assert from 'node:assert/strict';
 import { access, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -11,15 +12,25 @@ const pages = new Map();
 for (const file of await readdir(dist, { recursive: true })) {
   if (!file.endsWith('.html')) continue;
   const html = await readFile(path.join(dist, file), 'utf8');
+  const ogImages = [...html.matchAll(/<meta\b[^>]*property="og:image"[^>]*content="([^"]+)"/g)].map(match => match[1]);
   pages.set(file, {
     lang: html.match(/<html\b[^>]*\blang="([^"]+)"/)?.[1],
     ids: new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1])),
     headings: [...html.matchAll(/<h[1-6] id="([^"]+)"/g)].map(match => match[1]),
-    links: [...html.matchAll(/\b(?:href|src)="([^"]+)"/g)].map(match => match[1]),
+    links: [...html.matchAll(/\b(?:href|src)="([^"]+)"/g)].map(match => match[1]).concat(ogImages),
   });
 }
-const documents = (await readdir(new URL('../', import.meta.url))).filter(file => file.endsWith('.md'));
-assert.ok(documents.length >= 12, '文档源文件不完整');
+
+// 首页：中文首页是装配后的 landing/index.html，英文首页是 VitePress 构建的 en/index.html。
+// 豁免首页的中英文正文标题 ID 一一配对，但严格校验语言属性与页面内全部链接/资源。
+const zhHome = pages.get('index.html');
+const enHome = pages.get('en/index.html');
+assert.ok(zhHome && enHome, 'index.html: 缺少中英文首页构建页面');
+assert.equal(zhHome.lang, 'zh-CN', 'index.html: 中文首页语言属性错误');
+assert.equal(enHome.lang, 'en', 'en/index.html: 英文首页语言属性错误');
+
+const documents = (await readdir(new URL('../', import.meta.url))).filter(file => file.endsWith('.md') && file !== 'index.md');
+assert.ok(documents.length >= 11, '文档源文件不完整');
 for (const file of documents) {
   const target = file.replace(/\.md$/, '.html');
   const zh = pages.get(target);
@@ -31,6 +42,7 @@ for (const file of documents) {
     assert.ok(zh.ids.has(id) && en.ids.has(id), `${file}: 语言切换缺少对应章节 ${id}`);
   }
 }
+
 const sources = new Map(pages);
 for (const file of ['README.md', 'README.en.md']) {
   const readme = await readFile(new URL(`../../${file}`, import.meta.url), 'utf8');
@@ -63,4 +75,4 @@ for (const target of ['user-guide.html', 'en/user-guide.html']) {
     assert.ok(pages.get(target)?.ids.has(id), `${target}: 构建后的使用指南缺少订阅锚点 ${id}`);
   }
 }
-console.log(`检查 ${pages.size} 个构建页面及中英文 README、${checked} 个站内链接/锚点/资源：全部通过`);
+console.log(`检查 ${pages.size} 个构建页面（含装配首页）及中英文 README、${checked} 个站内链接/锚点/资源：全部通过`);

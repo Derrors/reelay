@@ -77,7 +77,7 @@ The console uses a **Film Screening Desk** design in its default darkroom theme,
 | Capability | What it does |
 | --- | --- |
 | 🎯 **Recognize & filter** | Dual AI / rules parsing of title, year, season, episode and version; TMDB posters and metadata; per-source filters stop noise before the queue. |
-| ✅ **You decide** | Approve one by one or in bulk, auto-approve trusted sources by rule, and correct fields or re-run recognition. |
+| ✅ **You decide** | Approve one by one or in bulk, auto-approve trusted sources by rule, and correct fields or batch re-identify pending items. |
 | 📺 **Season tracking** | New episodes relay automatically; a progress rail tracks missing episodes with reminders; block whole titles and restore anytime. **Subscriptions-only mode is supported from v1.5.0.** |
 | 🛡️ **Verified transfers** | Checkpoint before acting, re-read the real 115 state on uncertainty, and stay idempotent so retries never double-submit. eD2k lands in 115 cloud, not your host. |
 | 🗂️ **Automatic organizing** | Categories, naming templates, previews and duplicate handling; `S01E08` and `[tmdbid=…]` names scrape cleanly in Jellyfin / Emby. |
@@ -99,22 +99,25 @@ If you already run an Emby / Jellyfin library or maintain **STRM + NFO** folders
 
 Prepare an always-on machine, Docker Compose **v2.24+**, a personal Telegram account with API ID / API Hash, and a 115 account. See [prerequisites](https://derrors.github.io/reelay/en/quickstart.html#before-you-start) for AI, TMDB and control-bot setup.
 
-**1. Start the web console**
+**1. Start the services**
 
 ```bash
 mkdir reelay && cd reelay
 curl -fsSLO https://raw.githubusercontent.com/Derrors/reelay/main/compose.yaml
 docker compose pull
-docker compose up -d web
+docker compose up -d
 ```
 
-**2.** Open [http://127.0.0.1:28080](http://127.0.0.1:28080), set a password, then configure networking, Telegram, AI / TMDB and 115 under Settings. It listens on localhost by default; for NAS / LAN follow the [access instructions](https://derrors.github.io/reelay/en/quickstart.html#2-open-the-console) and **do not expose it directly to the internet**.
+**2.** Open [http://127.0.0.1:28080](http://127.0.0.1:28080), set a password, then configure your proxy (if needed), AI / TMDB and 115 QR login under Settings. It listens on localhost by default; for NAS / LAN follow the [access instructions](https://derrors.github.io/reelay/en/quickstart.html#2-open-the-console) and **do not expose it directly to the internet**.
 
-**3. Log in to Telegram and start the worker**
+**3. Sign in to Telegram in the web console**
+
+Under **Settings → Telegram** (「设置 → Telegram」), enter and save your API ID / API Hash, then sign in directly via **QR code** or **phone verification code** (including two-step verification). The listener hot-switches automatically without restarting the container, and fills in `owner_id` automatically if it is empty.
+
+For a command-line alternative, you can still run:
 
 ```bash
 docker compose run --rm --no-deps -it worker python -m reelay.login
-docker compose up -d
 ```
 
 **4.** Set save folders and sources. Start with manual approval + rules and test a message you are authorized to save, then approve and verify it lands.

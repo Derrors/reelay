@@ -74,11 +74,13 @@ test('英文相对链接留在英文目录，仓库文件与 README 正确转换
   assert.equal(siteLink('../../config.example.yaml', 'en/configuration.md'), `${repository}/blob/main/config.example.yaml`);
 });
 
-test('每个中文文档都有完整英文对应文件', async () => {
+test('每个中文文档都有完整英文对应文件（英文保留独立首页）', async () => {
   const files = (await readdir(docs)).filter(file => file.endsWith('.md')).sort();
   const english = (await readdir(path.join(docs, 'en'))).filter(file => file.endsWith('.md')).sort();
-  assert.ok(files.length >= 12);
-  assert.deepEqual(english, files);
+  assert.ok(!files.includes('index.md'), '中文首页由 landing/index.html 装配，不应保留冗余 docs/index.md');
+  assert.ok(english.includes('index.md'), '英文文档站必须保留 docs/en/index.md');
+  assert.ok(files.length >= 11);
+  assert.deepEqual(english.filter(file => file !== 'index.md'), files);
   for (const file of english) {
     const source = await readFile(path.join(docs, 'en', file), 'utf8');
     assert.ok(source.trim().length > 500, `${file}: 英文正文不完整`);

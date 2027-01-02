@@ -16,8 +16,8 @@
 | Telegram 个人账号 | 读取你已加入的频道、群组或已对话的 Bot | 你自己的账号 |
 | Telegram API ID / API Hash | 让程序以个人账号登录 | <https://my.telegram.org> → API development tools |
 | 115 账号 | 存放转存或云下载的文件 | 之后在管理台用 115 App 扫码 |
-| 控制 Bot Token（推荐） | 接收审批卡片、通知和处理命令 | 在 Telegram 找 @BotFather 创建 Bot |
-| 你的 Telegram 数字 ID（使用控制 Bot 时需要） | 限制只有你能操作控制 Bot | 例如向 @userinfobot 查询；填数字，不是 `@用户名` |
+| 控制 Bot Token（推荐） | 接收审批卡片、通知和处理命令 | 在 Telegram 找 `@BotFather` 创建 Bot |
+| 你的 Telegram 数字 ID（使用控制 Bot 时需要） | 限制只有你能操作控制 Bot | 例如向 `@userinfobot` 查询，或在管理台网页登录个人账号后自动回填；填数字，不是 `@用户名` |
 | OpenAI 兼容 AI 接口（推荐） | AI 识别、生成规则、对话等 | 你选择的服务商或兼容的本地模型 |
 | TMDB 密钥（推荐） | 确认作品身份、规范片名、海报和订阅匹配 | <https://www.themoviedb.org/settings/api> |
 
@@ -36,14 +36,14 @@
 mkdir reelay && cd reelay
 curl -fsSLO https://raw.githubusercontent.com/Derrors/reelay/main/compose.yaml
 docker compose pull
-docker compose up -d web
+docker compose up -d
 ```
 
-这些命令先启动 **Web 管理台**，还没有开始监听 Telegram。后续的 `docker compose` 命令都在这个目录执行。
+这些命令会同时启动 **Web 管理台**（`web`）与**后台主进程**（`worker`）。尚未配置或登录 Telegram 时，`worker` 会原地等待并在管理台完成网页登录后自动接上监听，无需重启容器。后续的 `docker compose` 命令都在这个目录执行。
 
 默认使用最新正式版镜像。固定版本时，在同目录的 `.env` 中设置 `REELAY_VERSION=<版本号>`，版本号从 [Releases](https://github.com/Derrors/reelay/releases) 选择。`.env` 只放部署参数；账号与密钥之后在管理台填写。
 
-**成功标志**：`docker compose ps` 中 `web` 正在运行，稍后健康状态为 healthy。
+**成功标志**：`docker compose ps` 中 `web` 与 `worker` 均在运行，稍后健康状态为 healthy。
 
 ### NAS 面板部署
 
@@ -52,7 +52,7 @@ docker compose up -d web
 ```yaml
 services:
   worker:
-    # 固定版本时把两处 latest 改成同一个版本号（如 1.6.1，见 GitHub Releases）
+    # 固定版本时把两处 latest 改成同一个版本号（如 1.7.4，见 GitHub Releases）
     image: ghcr.io/derrors/reelay:latest
     init: true
     restart: unless-stopped
@@ -85,8 +85,8 @@ volumes:
 
 还没配置或登录 Telegram 时两个容器也都是 healthy：主进程照常运行、原地等待，补上后自动接上，不必重建容器；配置进度看管理台顶栏的「运行状态与连接」。升级时在面板里重新拉取镜像并重建项目；固定了版本的，先把 `image` 里的版本号改成新版本。
 
-1. 启动项目后，立即在浏览器打开 `http://你的NAS局域网IP:28080`，设置管理台密码并在「设置」里填好网络代理（按需）、Telegram、AI / TMDB 与 115 扫码。
-2. 个人 Telegram 账号登录无需开 SSH：直接在 NAS 面板中打开 `worker` 容器的**终端（Terminal / 控制台）**，执行 `python -m reelay.login`，按提示输入手机号与验证码即可。登录成功后，已经在运行的 `worker` 会自动接上监听，不用重启容器。
+1. 启动项目后，立即在浏览器打开 `http://你的NAS局域网IP:28080`，设置管理台密码并在「设置」里填好网络代理（按需）、AI / TMDB 与 115 扫码。
+2. 个人 Telegram 账号登录无需开 SSH，也不必进容器终端：在管理台「设置 → Telegram」填好并保存 API ID / API Hash 后，直接点击**扫码登录**或**手机号验证码登录**（支持两步验证）即可。登录成功后监听自动热切换生效，若机主 ID（`owner_id`）为空还会自动回填，不用重启容器。仅当需要命令行备选时，才需在 `worker` 容器终端执行 `python -m reelay.login`。
 
 如果想把数据直接存放在 NAS 宿主机目录（例如 `./data`）便于本地备份，见 [部署与运维：用宿主机目录存放数据](deployment.md#用宿主机目录存放数据)；遇到 GHCR 拉取慢需要换镜像地址，见 [部署与运维：运行方式](deployment.md#运行方式)。
 
@@ -104,7 +104,7 @@ npm run build --prefix web
 python -m reelay.web
 ```
 
-这个终端需要保持运行。之后登录 Telegram、运行后台时，另开终端，进入同一仓库目录并执行 `source .venv/bin/activate`。
+这个终端需要保持运行。之后另开终端，进入同一仓库目录并执行 `source .venv/bin/activate`，启动后台主进程 `python -m reelay.main`（个人 Telegram 账号同样可直接通过管理台网页登录，也可按需在命令行执行 `python -m reelay.login`）。
 
 > [!TIP]
 > 只想体验流程、暂时不配置真实账号时，运行 `python -m reelay.main --dry-run`。它使用内置样例与内存网盘，不读本机配置和密钥，也不访问网络。模拟通过不代表真实账号已经连通。
@@ -127,7 +127,7 @@ python -m reelay.web
 - "28080:28080"
 ```
 
-然后执行 `docker compose up -d web`，用 `http://NAS的局域网IP:28080` 打开，并通过防火墙确保仅可信网络可达。本机运行则用 `REELAY_WEB_HOST=0.0.0.0 python -m reelay.web` 监听局域网，同样需要限制访问来源。
+然后执行 `docker compose up -d`，用 `http://NAS的局域网IP:28080` 打开，并通过防火墙确保仅可信网络可达。本机运行则用 `REELAY_WEB_HOST=0.0.0.0 python -m reelay.web` 监听局域网，同样需要限制访问来源。
 
 **部署在远程公网服务器上**：优先用 SSH 隧道或受控的内网访问。不要直接开放管理端口后，等待任意公网访问者完成首次设置。HTTPS、反向代理和可信地址配置见 [部署与运维](deployment.md#访问与安全)。
 
@@ -152,13 +152,13 @@ Docker 容器里的 `127.0.0.1` 指容器自己。如果代理运行在宿主机
 
 ### Telegram
 
-填写：
+在「设置 → Telegram」填写并保存：
 
 - API ID、API Hash：个人账号登录所需。
 - 控制 Bot Token：可选，但推荐填写。
-- 你的数字 ID：控制 Bot 的唯一操作者。
+- 你的数字 ID（`owner_id`）：控制 Bot 的唯一操作者；若留空，下一步在网页登录个人账号后会自动回填为当前登录账号的数字 ID（也可点击页内「填入当前账号 ID」快捷填入）。
 
-这里保存的是接入信息；**个人账号还需在下一步的终端里登录**。
+保存 API ID 与 API Hash 后，即可直接在当前页面完成下一步的个人账号登录。
 
 ### AI 与 TMDB
 
@@ -175,24 +175,28 @@ Docker 容器里的 `127.0.0.1` 指容器自己。如果代理运行在宿主机
 
 ## 4. 登录个人账号并启动监听
 
-### Docker
+### 管理台网页登录（推荐）
+
+在管理台「设置 → Telegram」直接选择以下任一方式登录个人监听账号（无需进入终端）：
+
+- **扫码登录**：点击「扫码登录」，在手机 Telegram 打开「设置 → 设备 → 关联桌面设备」扫描二维码（二维码约每 25 秒自动刷新）。若开启了两步验证（2FA），扫码后按页面提示输入云端密码即可。
+- **手机号验证码登录**：点击「手机号验证码登录」，输入带国家区号的手机号（如 `+8613800138000`），按提示填入收到的验证码（及两步验证密码）。
+
+登录成功后，后台会原子替换个人账号会话并自动**热切换**监听，无需重启 `worker` 容器；如果机主 ID（`telegram.owner_id`）尚未填写，也会自动回填当前登录账号的数字 ID。
+
+### 命令行登录（备选）与本机后台启动
+
+如果不方便在网页操作，也可使用命令行备选登录：
 
 ```bash
+# Docker 部署
 docker compose run --rm --no-deps -it worker python -m reelay.login
 ```
 
-按提示输入个人账号手机号、验证码；开启 Telegram 两步验证时输入密码。完成后启动两个服务：
+本机非 Docker 运行时，在已激活虚拟环境的另一个终端执行（如果已在管理台网页登录过 Telegram，可跳过 `reelay.login`，直接运行 `python -m reelay.main`）：
 
 ```bash
-docker compose up -d
-```
-
-### 本机运行
-
-在已激活虚拟环境的另一个终端执行：
-
-```bash
-python -m reelay.login
+python -m reelay.login   # 可选：未在网页登录时使用
 python -m reelay.main
 ```
 

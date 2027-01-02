@@ -145,7 +145,7 @@ Then approve or ignore the item. Approval only allows the background service to 
 
 The Tasks page supports batch actions too: after selecting tasks you can re-identify, retry, or ignore them together from the bar that floats up at the bottom.
 
-Check the selection before batch approval or ignoring. “Apply suggestions” (「按建议处理」) only acts on selected items with a clear approve or ignore recommendation; items requiring manual review remain. Suggestions do not guarantee correctness.
+The sticky action bar on the Batch approval page also supports batch actions: in addition to batch approve, “Apply suggestions” (「按建议处理」), and ignore, starting in **v1.7.3** it includes **batch re-identification** (“Re-identify” / 「重新识别」), which sends selected pending items back to the identification queue to be re-parsed under your current source rules (only selected items that currently allow re-identification are affected). Check the selection before batch approval, ignoring, or re-identifying; “Apply suggestions” only acts on selected items with a clear approve or ignore recommendation, leaving items requiring manual review untouched, and suggestions do not guarantee correctness.
 
 ### Corrections versus re-identification
 

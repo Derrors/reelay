@@ -21,7 +21,8 @@ export async function withHeadingAliases(markdown) {
   disposeMdItInstance();
   const renderer = await createMarkdownRenderer(docs, markdown);
   const aliases = new Map();
-  const files = (await readdir(docs)).filter(file => file.endsWith('.md'));
+  // 中文首页由 landing/index.html 装配，仅 docs/*.md 对应的双语文档页参与标题锚点配对。
+  const files = (await readdir(docs)).filter(file => file.endsWith('.md') && file !== 'index.md');
   for (const file of files) {
     const paths = [file, `en/${file}`];
     const html = await Promise.all(paths.map(async relativePath => renderer.render(

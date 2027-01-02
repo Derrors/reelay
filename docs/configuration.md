@@ -142,9 +142,11 @@ AI 接口密钥与 TMDB key 是密钥，见 [密钥](#密钥)。改了立即生�
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `telegram.owner_id` | 空 | 你的 Telegram 数字 ID；控制 Bot 只服务这个 ID，留空不启用控制 Bot。控制 Bot 还没连上时填好即自动连接，连上后再改需重启主进程 |
+| `telegram.owner_id` | 空 | 你的 Telegram 数字 ID；控制 Bot 只服务这个 ID，留空不启用控制 Bot。在管理台「设置 → Telegram」网页登录个人账号时，若此项为空会自动回填为当前登录账号的数字 ID（页内也提供「填入当前账号 ID」快捷按钮）。控制 Bot 还没连上时填好即自动连接，连上后再改需重启主进程 |
 | `telegram.backfill_limit` / `backfill_max_days` | `200` / `7` | 监听启动或断线后重新连上时，每个来源最多补拉的停机或断开期间消息条数（`0` 关闭）与最大消息年龄（天）；首次监听的来源不导入历史（条数 0–5000，天数 0–365） |
 | `telegram.alert_after_sec` | `120` | 消息源断开（含还没配置或登录 Telegram）多久后告警，从断开的那一刻算起（10–86400） |
+
+**会话登录与自动恢复**：个人监听账号可直接在管理台「设置 → Telegram」通过网页扫码或手机号验证码（含两步验证）登录，也支持命令行 `python -m reelay.login` 作为备选。网页登录会在独立临时文件中完成认证并原子替换 `data/userbot.session`，监听源监测到会话文件变更后会自动**热切换**，无需重启 `worker`。控制 Bot 遇 `AuthKeyDuplicatedError` 等会话失效错误时，会自动清理旧 `data/controlbot.session` 并使用 Bot Token 重新登录。
 
 ### 115 请求限速（`p115`）
 
@@ -163,7 +165,7 @@ AI 接口密钥与 TMDB key 是密钥，见 [密钥](#密钥)。改了立即生�
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `proxy.url` | 空 | 代理地址，如 `http://192.168.1.2:7890`、`socks5://127.0.0.1:1080`；留空不使用代理。需要认证时写成 `http://用户名@地址:端口`，密码是密钥 `proxy_password`，不写在地址里。Docker 部署时 `127.0.0.1` 指容器自己，代理在宿主机或局域网里的其他设备上时填它的局域网地址 |
-| `proxy.telegram` | `true` | 监听、控制 Bot、终端登录（`python -m reelay.login`）与读取 telegra.ph 页面走代理 |
+| `proxy.telegram` | `true` | 监听、控制 Bot、网页/终端登录（`python -m reelay.login`）与读取 telegra.ph 页面走代理 |
 | `proxy.tmdb` | `true` | TMDB 走代理 |
 | `proxy.ai` | `true` | AI 服务走代理；用国内的 AI 服务或本地模型时可以关掉 |
 | `proxy.github` | `true` | 检查新版本（插件 `update_check`）时访问 GitHub 走代理 |
@@ -242,7 +244,7 @@ TMDB、AI 服务与 GitHub 保存后立即生效；Telegram 还没连上时改�
 | `data/config.yaml` | 系统配置与插件配置 |
 | `data/secrets.json` | 密钥 |
 | `data/reelay.db` | SQLite 数据库（勿放在网络文件系统） |
-| `data/userbot.session` / `data/controlbot.session` | 个人账号与控制 Bot 的 Telegram 会话 |
+| `data/userbot.session` / `data/controlbot.session` | 个人账号与控制 Bot 的 Telegram 会话（网页重新登录会原子替换 `userbot.session` 并热切换；控制 Bot 遇 `AuthKeyDuplicatedError` 等失效错误会自动重建 `controlbot.session`） |
 | `data/115_credentials.json` | 115 cookie 与开放平台令牌 |
 | `data/reelay.log` | 主进程日志，管理台「运行日志」读取；超过 10 MB 轮转为 `reelay.log.1` … `.5` |
 | `data/plugins/` | 外部扩展目录 |
