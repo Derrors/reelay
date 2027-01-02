@@ -80,7 +80,7 @@ def blocker(root: Path | None = None) -> str | None:
     if os.name != "posix":
         return "只支持在 Linux / macOS 上一键升级"
     if restart_hook is None:
-        return "管理服务不是用 python -m reelay.web 启动的，升级后无法自动重启"
+        return "管理服务不是用 python -m reelay.web 或 python -m reelay.main --with-web 启动的，升级后无法自动重启"
     if not (root / ".git").exists():
         return "项目目录不是 git 克隆的源码，无法自动升级"
     if not shutil.which("git"):

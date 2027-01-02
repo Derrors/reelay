@@ -4,6 +4,7 @@
 
     python -m reelay.main --dry-run     # 模拟运行：样例消息 → 识别 → 审批 → 转存 → 整理，全在内存里
     python -m reelay.main               # 正常运行：Telegram 监听 + Worker + 控制 Bot 长驻
+    python -m reelay.main --with-web    # 单进程合设：同进程并发运行主进程与 Web 管理服务
 
 --dry-run 用内置默认配置、模拟消息源与内存网盘（见 ``providers/dryrun.py``），不读本机的配置与密钥，
 不访问网络，走的是与正常运行相同的识别、选集、核验与整理逻辑。
@@ -15,14 +16,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import importlib.util
 import logging
 import os
 import sys
 import time
+from typing import Callable
 
-from .core import logsetup, messages, upgrade
+from .core import health, logsetup, messages, paths, upgrade
 from .core.bootstrap import open_service
-from .core.config import normalize_config, source_bots
+from .core.config import load_env, normalize_config, source_bots
 from .core.contracts import PipelineContext, RawMessage, TaskState
 from .core.pipeline import Pipeline
 from .core.registry import discover
@@ -33,6 +37,8 @@ from .core.worker import Worker
 
 # 审批超时扫描间隔（秒）
 SWEEP_INTERVAL_SEC = 3600
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+WEB_SHUTDOWN_TIMEOUT_SEC = 8.0
 
 
 async def _run_dry() -> int:
@@ -111,12 +117,23 @@ async def _serve_fetch(store: Store, source, request: dict) -> None:
     store.finish_source_fetch(request["id"], messages=messages)
 
 
-async def _source_loop(pipeline: Pipeline, emit, *, poll_interval: float = 1) -> None:
+async def _source_loop(
+    pipeline: Pipeline,
+    emit,
+    *,
+    poll_interval: float = 1,
+    on_activity: Callable[[], None] | None = None,
+) -> None:
     """监听来源、目标清单都跟随有效配置；切换来源先关闭旧会话。
 
     断开（含还没配置或登录 Telegram）超过 telegram.alert_after_sec（默认 120 秒）告警一次，恢复后发送恢复通知；
     监听意外停止时先落告警再退出，由容器重启拉起，告警经 Outbox 在新进程中送达。
     """
+    def _poke() -> None:
+        if on_activity is not None:
+            with contextlib.suppress(Exception):
+                on_activity()
+
     while True:
         alert_after = int(pipeline.cfg["telegram"]["alert_after_sec"])
         name = pipeline.cfg["providers"]["source"]
@@ -132,6 +149,7 @@ async def _source_loop(pipeline: Pipeline, emit, *, poll_interval: float = 1) ->
         status, error = "stopped", None
         down_since = time.monotonic()
         backfilled = getattr(source, "backfilled", 0)
+        last_health: dict | None = None
         try:
             while pipeline.cfg["providers"]["source"] == name:
                 if listener.done():
@@ -145,10 +163,14 @@ async def _source_loop(pipeline: Pipeline, emit, *, poll_interval: float = 1) ->
                     pipeline.store.stage_notice(
                         "backfill", f"📥 已补拉停机或断开期间的 {count} 条消息。补拉的消息不逐条推送确认卡片，"
                         "点下方按钮查看需要确认的资源。", pipeline.notify_targets(), buttons=messages.PENDING_BUTTONS)
-                health = source.health() if hasattr(source, "health") else {"status": "unobserved"}
-                down_for = float(health.pop("down_for", 0) or 0)  # 每秒都在变，不写进心跳
-                pipeline.store.heartbeat("source", provider=name, config_revision=pipeline.revision, **health)
-                if health.get("status") in ("connected", "unobserved"):
+                    _poke()
+                obs = source.health() if hasattr(source, "health") else {"status": "unobserved"}
+                down_for = float(obs.pop("down_for", 0) or 0)  # 每秒都在变，不写进心跳
+                pipeline.store.heartbeat("source", provider=name, config_revision=pipeline.revision, **obs)
+                if obs != last_health:
+                    last_health = dict(obs)
+                    _poke()
+                if obs.get("status") in ("connected", "unobserved"):
                     lasted = time.monotonic() - down_since if down_since is not None else 0
                     down_since = None
                     pipeline.store.clear_alert("source", f"消息源 {name} 已恢复连接"
@@ -161,9 +183,10 @@ async def _source_loop(pipeline: Pipeline, emit, *, poll_interval: float = 1) ->
                 elif down_since is None:
                     down_since = time.monotonic() - down_for  # 从断开的那一刻算，而不是发现的时候
                 elif time.monotonic() - down_since >= alert_after:
-                    problem = health.get("error") or (f"消息源 {name} 已断开超过 {alert_after // 60 or 1} 分钟，"
-                                                      "期间消息将在重连后补拉")
+                    problem = obs.get("error") or (f"消息源 {name} 已断开超过 {alert_after // 60 or 1} 分钟，"
+                                                   "期间消息将在重连后补拉")
                     pipeline.store.raise_alert("source", problem, pipeline.notify_targets())
+                    _poke()
                 await asyncio.sleep(poll_interval)
         except Exception as exc:
             status, error = "failed", type(exc).__name__
@@ -189,13 +212,59 @@ RESTART = 75  # _run_live 的返回值：源码部署一键升级后，原地重
 RESTART_POLL_SEC = 3
 
 
-async def _restart_watch(store: Store, since: float) -> None:
+def _env_with_web() -> bool:
+    return (os.getenv("REELAY_WITH_WEB") or "").strip().lower() in _TRUTHY
+
+
+def _check_web_dependencies() -> None:
+    missing = [pkg for pkg in ("fastapi", "uvicorn") if importlib.util.find_spec(pkg) is None]
+    if missing:
+        print(
+            f"Web 管理服务依赖未安装（缺少 {', '.join(missing)}），"
+            '请先执行 pip install -e ".[web]" 后再启用 --with-web',
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+
+
+def _resolve_web_address(host_arg: str | None = None, port_arg: int | None = None) -> tuple[str, int]:
+    """解析合设 Web 的监听地址与端口：CLI 参数优先，否则与 ``reelay.web`` 读取同一组环境变量及默认值。"""
+    env_host = (
+        (os.getenv("REELAY_WEB_HOST") or "").strip()
+        or (os.getenv("REELAY_HOST") or "").strip()
+        or "127.0.0.1"
+    )
+    host = (host_arg or "").strip() or env_host
+    if port_arg is not None:
+        port = int(port_arg)
+        if not 0 < port < 65536:
+            raise ValueError(f"端口超出范围：{port}")
+        return host, port
+    _, env_port = health.listen_address()
+    return host, env_port
+
+
+async def _restart_watch(store: Store, since: float, wakeup: asyncio.Event | None = None) -> None:
     """管理台一键升级后请求重启时返回（见 core/upgrade.py）。"""
     while not upgrade.restart_requested(store, since):
-        await asyncio.sleep(RESTART_POLL_SEC)
+        if wakeup is None:
+            await asyncio.sleep(RESTART_POLL_SEC)
+            continue
+        if wakeup.is_set():
+            return
+        try:
+            await asyncio.wait_for(wakeup.wait(), timeout=RESTART_POLL_SEC)
+        except asyncio.TimeoutError:
+            continue
+        return
 
 
-async def _run_live() -> int:
+async def _run_live(
+    *,
+    with_web: bool = False,
+    web_host: str | None = None,
+    web_port: int | None = None,
+) -> int:
     started = time.time()
     service = open_service()
     store, pipeline = service.store, service.pipeline
@@ -206,8 +275,53 @@ async def _run_live() -> int:
         log.warning("配置 %s 没有对应的插件，已忽略", name)
     from .control.bot import ControlBot
     bot = ControlBot(service)
-    tasks = []
+    tasks: list[asyncio.Task] = []
+    web_task: asyncio.Task | None = None
+    web_server = None
+    close_streams: Callable[[], None] | None = None
+    installed_restart_hook = False
     try:
+        bus = None
+        restart_event: asyncio.Event | None = None
+        if with_web:
+            import uvicorn
+
+            from .web import app as web_app
+            from .web import realtime as web_realtime
+
+            host, port = _resolve_web_address(web_host, web_port)
+            bus = web_realtime.EventBus(store=store)
+            data_dir = pipeline.config_path.parent if pipeline.config_path is not None else None
+            app = web_app.create_app(data_dir=data_dir, service=service, bus=bus)
+            web_server = uvicorn.Server(uvicorn.Config(
+                app,
+                host=host,
+                port=port,
+                proxy_headers=True,
+                forwarded_allow_ips=os.getenv("REELAY_FORWARDED_ALLOW_IPS") or "127.0.0.1",
+                reload=False,
+                log_config=web_app._uvicorn_log_config(uvicorn.config.LOGGING_CONFIG),
+                timeout_graceful_shutdown=5,
+            ))
+            # 信号处理统一由主进程 run_with_signals 接管，避免 uvicorn 覆盖 SIGTERM / SIGINT 处理器
+            web_server.install_signal_handlers = lambda: None
+            close_streams = web_realtime.close_all_streams
+            restart_event = asyncio.Event()
+            loop = asyncio.get_running_loop()
+
+            def _trigger_restart() -> None:
+                restart_event.set()
+                web_realtime.close_all_streams()
+                web_server.should_exit = True
+
+            def _restart_hook() -> None:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(_trigger_restart)
+
+            upgrade.restart_hook = _restart_hook
+            installed_restart_hook = True
+            log.info("单进程合设模式已启用，Web 管理服务将监听 http://%s:%d", host, port)
+
         await bot.start()  # 连不上（含还没配置）也不抛出：由 run_forever 接着连，在管理台填好后自动上线
         console = reg.providers.get("notify", {}).get("console")
         if console and hasattr(console, "configure"):
@@ -215,8 +329,13 @@ async def _run_live() -> int:
 
         async def emit(raw: RawMessage) -> None:
             await pipeline.accept(PipelineContext(raw=raw))
+            if bus is not None:
+                bus.poke()
 
-        worker = Worker(pipeline, store, concurrency=cfg["runtime"]["concurrency"])
+        worker_kwargs = {"concurrency": cfg["runtime"]["concurrency"]}
+        if bus is not None:
+            worker_kwargs["on_activity"] = bus.poke
+        worker = Worker(pipeline, store, **worker_kwargs)
         pipeline.hold_daily(900)  # 日报等启动补拉的消息解析完再发，最多等 15 分钟
 
         async def sweep_loop() -> None:
@@ -229,6 +348,8 @@ async def _run_live() -> int:
                     sweep.failed(exc)
                 else:
                     sweep.ok()
+                    if bus is not None:
+                        bus.poke()
                 # 每秒记录连接观察，审批扫描仍按配置间隔进行。
                 for _ in range(interval + 1):
                     try:
@@ -239,39 +360,81 @@ async def _run_live() -> int:
                         beat.ok()
                     await asyncio.sleep(1)
 
-        watch = asyncio.create_task(_restart_watch(store, started))
+        watch = asyncio.create_task(_restart_watch(store, started, restart_event))
+        source_coro = (
+            _source_loop(pipeline, emit, on_activity=bus.poke)
+            if bus is not None
+            else _source_loop(pipeline, emit)
+        )
         tasks = [watch, *(asyncio.create_task(coro) for coro in (
-            _source_loop(pipeline, emit), worker.run(), sweep_loop(), bot.run_forever(),
+            source_coro, worker.run(), sweep_loop(), bot.run_forever(),
         ))]
+        if web_server is not None:
+            web_task = asyncio.create_task(web_server.serve(), name="reelay-web-server")
+            tasks.append(web_task)
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        if watch in done:
+        if watch in done or (restart_event is not None and restart_event.is_set()):
             log.info("已升级到新版本，主进程重启")
-            return RESTART  # 与收到 SIGTERM 一样取消其余任务、关闭连接后再重启
+            return RESTART  # 与收到 SIGTERM 一样有序停止 Web 与后台任务、关闭连接后再重启
         for task in done:
             await task
+            if task is web_task and web_server is not None and not web_server.started:
+                raise RuntimeError("Web 管理服务启动失败")
         raise RuntimeError("常驻服务意外停止")
     finally:
+        if installed_restart_hook:
+            upgrade.restart_hook = None
+        if close_streams is not None:
+            close_streams()
+        if web_server is not None:
+            web_server.should_exit = True
         for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+            if task is not web_task:
+                task.cancel()
+        if web_task is not None and not web_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(web_task), timeout=WEB_SHUTDOWN_TIMEOUT_SEC)
+            except BaseException:
+                if not web_task.done():
+                    web_task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         try:
             await bot.close()
         finally:
             store.close()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="reelay")
     ap.add_argument("--dry-run", action="store_true", help="无依赖端到端冒烟")
-    args = ap.parse_args()
+    ap.add_argument("--with-web", action="store_true", help="同进程一并启动 Web 管理服务")
+    ap.add_argument("--host", default=None, help="Web 管理服务监听地址（配合 --with-web 使用）")
+    ap.add_argument("--port", type=int, default=None, help="Web 管理服务监听端口（配合 --with-web 使用）")
+    args = ap.parse_args(argv)
+    if not args.dry_run:
+        load_env(str(paths.ENV_FILE))  # 允许在 .env 中设置 REELAY_WITH_WEB / REELAY_WEB_HOST / REELAY_WEB_PORT
+    with_web = (not args.dry_run) and (args.with_web or _env_with_web())
+    web_host: str | None = None
+    web_port: int | None = None
+    if with_web:
+        _check_web_dependencies()
+        try:
+            web_host, web_port = _resolve_web_address(args.host, args.port)
+        except ValueError as exc:
+            print(f"Web 监听地址配置无效：{exc}", file=sys.stderr)
+            raise SystemExit(2) from None
     logsetup.setup(to_file=not args.dry_run)
+
     async def run_with_signals():
         import signal
         loop = asyncio.get_running_loop()
         task = asyncio.current_task()
         loop.add_signal_handler(signal.SIGTERM, task.cancel)
         try:
-            return await (_run_dry() if args.dry_run else _run_live())
+            if args.dry_run:
+                return await _run_dry()
+            return await _run_live(with_web=with_web, web_host=web_host, web_port=web_port)
         except asyncio.CancelledError:
             return 0
         finally:

@@ -14,13 +14,14 @@ from typing import Any, ClassVar
 
 from telethon.errors import InvalidBufferError
 
-from reelay.core import runtime, secret_store, telegram
+from reelay.core import runtime, secret_store
 from reelay.core.contracts import TaskState
 from reelay.core.registry import Registry
 from reelay.plugins.episode_tracker import EpisodeTracker
 from reelay.providers.decision import DefaultDecision
 from reelay.providers.parser import RegexParser
-from reelay.providers.source import TelegramUserbotSource
+from reelay.providers.telegram import client as telegram
+from reelay.providers.telegram.source import TelegramUserbotSource
 
 from tests.fakes import FakeTelegram, PipelineCase, message, tg_message, ingest
 
@@ -107,7 +108,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             clients.append(self.FakeClient(authorized=len(clients) > 0))
             return clients[-1]
 
-        with self.fake_telethon(factory), patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+        with self.fake_telethon(factory), patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.02), \
                 secret_store.override(telegram_api_id=None, telegram_api_hash=None) as store:
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
@@ -125,7 +126,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
 
     async def test_bot_session_is_reported_and_never_listened(self):
         client = self.FakeClient(bot=True)
-        with self.fake_telethon(lambda *args, **kwargs: client), patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+        with self.fake_telethon(lambda *args, **kwargs: client), patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.02), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
@@ -145,7 +146,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 raise ConnectionError("network down")
 
         client = self.FakeClient(on_connect=flaky)
-        with self.fake_telethon(lambda *args, **kwargs: client), patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+        with self.fake_telethon(lambda *args, **kwargs: client), patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.02), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
@@ -202,7 +203,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
 
         async def emit(raw):
             emitted.append(raw)
-        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 0.03), \
+        with self.fake_telethon(factory), patch("reelay.providers.telegram.client.RECONNECT_SEC", 0.03), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             source.configure(["@bot"])
@@ -232,8 +233,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             clients.append(self.FakeClient())
             return clients[-1]
 
-        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 30), \
-                patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.005), \
+        with self.fake_telethon(factory), patch("reelay.providers.telegram.client.RECONNECT_SEC", 30), \
+                patch("reelay.providers.telegram.client.SETTINGS_POLL_SEC", 0.005), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy") as store:
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
@@ -276,8 +277,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
         def factory(*args, **kwargs):
             return self.FakeClient(on_connect=connect)
 
-        with self.fake_telethon(factory), patch("reelay.core.telegram.CONNECT_TIMEOUT", 0.05), \
-                patch("reelay.providers.source.RETRY_SECONDS", 0.05), \
+        with self.fake_telethon(factory), patch("reelay.providers.telegram.client.CONNECT_TIMEOUT", 0.05), \
+                patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.05), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
@@ -302,8 +303,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 raise ApiIdInvalidError(request=None)
 
         with self.fake_telethon(lambda *args, **kwargs: self.FakeClient(on_connect=connect)), \
-                patch("reelay.providers.source.RETRY_SECONDS", 0.1), \
-                patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.005), \
+                patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.1), \
+                patch("reelay.providers.telegram.client.SETTINGS_POLL_SEC", 0.005), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="wrong") as store:
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
@@ -327,8 +328,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             clients.append(self.FakeClient(authorized=not clients))
             return clients[-1]
 
-        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 0.01), \
-                patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+        with self.fake_telethon(factory), patch("reelay.providers.telegram.client.RECONNECT_SEC", 0.01), \
+                patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.02), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
@@ -357,8 +358,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                     raise AuthKeyDuplicatedError(request=None)
 
             with self.fake_telethon(lambda *a, **kw: self.FakeClient(on_connect=connect)), \
-                    patch("reelay.providers.source.RETRY_SECONDS", 60), \
-                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
+                    patch("reelay.providers.telegram.source.RETRY_SECONDS", 60), \
+                    patch("reelay.providers.telegram.client.SETTINGS_POLL_SEC", 0.01), \
                     secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
                 source = TelegramUserbotSource()
                 source._session = str(session_file)
@@ -395,8 +396,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 return c
 
             with self.fake_telethon(factory), \
-                    patch("reelay.core.telegram.RECONNECT_SEC", 30), \
-                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
+                    patch("reelay.providers.telegram.client.RECONNECT_SEC", 30), \
+                    patch("reelay.providers.telegram.client.SETTINGS_POLL_SEC", 0.01), \
                     secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
                 source = TelegramUserbotSource()
                 source._session = str(session_file)
@@ -440,8 +441,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 return c
 
             with self.fake_telethon(factory), \
-                    patch("reelay.core.telegram.RECONNECT_SEC", 30), \
-                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
+                    patch("reelay.providers.telegram.client.RECONNECT_SEC", 30), \
+                    patch("reelay.providers.telegram.client.SETTINGS_POLL_SEC", 0.01), \
                     secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
                 source = TelegramUserbotSource()
                 source._session = str(base_file)
@@ -483,9 +484,9 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
         """管理台发起登出时，在线 Worker 用当前连接执行服务端 log_out、清理本地文件并回写 ack 后进入未登录态。"""
         import tempfile
         from pathlib import Path
-        from reelay.core import telegram_auth
+        from reelay.providers.telegram import auth as telegram_auth
         from reelay.core.store import Store
-        from reelay.core.telegram_auth import TelegramAuthManager
+        from reelay.providers.telegram.auth import TelegramAuthManager
 
         with tempfile.TemporaryDirectory() as root:
             base_file = Path(root) / "userbot.session"
@@ -507,8 +508,8 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 return c
 
             with self.fake_telethon(factory), \
-                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
-                    patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+                    patch("reelay.providers.telegram.client.SETTINGS_POLL_SEC", 0.01), \
+                    patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.02), \
                     patch.object(telegram_auth, "LOGOUT_WAIT_TIMEOUT", 2.0), \
                     patch.object(telegram_auth, "LOGOUT_POLL_INTERVAL", 0.01), \
                     secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
@@ -551,7 +552,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("database is locked")
             return None
 
-        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 0.01), \
+        with self.fake_telethon(factory), patch("reelay.providers.telegram.client.RECONNECT_SEC", 0.01), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             source.configure(["@bot"])
@@ -617,7 +618,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 attempts += 1
                 return ShieldedFailClient(fail=attempts == 1)
 
-            with self.fake_telethon(factory), patch("reelay.providers.source.RETRY_SECONDS", 0.01), \
+            with self.fake_telethon(factory), patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.01), \
                     secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
                 source = TelegramUserbotSource()
                 listener = asyncio.create_task(source.listen(lambda raw: None))

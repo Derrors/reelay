@@ -17,9 +17,10 @@ from telethon.errors import (
     SessionPasswordNeededError,
 )
 
-from reelay.core import paths, secret_store, telegram
-from reelay.core import telegram_auth
-from reelay.core.telegram_auth import TelegramAuthManager
+from reelay.core import paths, secret_store
+from reelay.providers.telegram import auth as telegram_auth
+from reelay.providers.telegram import client as telegram
+from reelay.providers.telegram.auth import TelegramAuthManager
 from tests.fakes import MANUAL_REGEX, WebCase
 
 

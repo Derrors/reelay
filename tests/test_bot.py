@@ -299,8 +299,8 @@ class TestReconnect(ServiceCase):
         self.secrets = secret_store.override(control_bot_token=self.TOKEN, telegram_api_id="1", telegram_api_hash="h")
         self.store_secrets = self.secrets.__enter__()
         self.addCleanup(self.secrets.__exit__, None, None, None)
-        for patcher in (patch("reelay.core.telegram.RECONNECT_SEC", 0.01), patch("reelay.control.bot.RETRY_SECONDS", 0.01),
-                        patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.005)):
+        for patcher in (patch("reelay.providers.telegram.client.RECONNECT_SEC", 0.01), patch("reelay.control.bot.RETRY_SECONDS", 0.01),
+                        patch("reelay.providers.telegram.client.SETTINGS_POLL_SEC", 0.005)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.clients, self.failures = [], []
@@ -502,7 +502,7 @@ class TestReconnect(ServiceCase):
 
     async def test_client_is_handed_over_only_after_login_and_login_steps_time_out(self):
         self.hang = "get_me"  # 登录后读自己的账号没有回应
-        with patch("reelay.core.telegram.CONNECT_TIMEOUT", 0.05):
+        with patch("reelay.providers.telegram.client.CONNECT_TIMEOUT", 0.05):
             bot = ControlBot(self.service)
             start = asyncio.create_task(bot.start())
             await self.until(lambda: self.clients and self.clients[0].connected)
@@ -514,7 +514,7 @@ class TestReconnect(ServiceCase):
         self.assertEqual((self.clients[0].disconnects, bot._client), (1, None))
 
     async def test_drop_disconnects_at_once_and_shutdown_waits_for_card_sync(self):
-        with patch("reelay.core.telegram.RECONNECT_SEC", 30):  # 断开后要等很久才重连
+        with patch("reelay.providers.telegram.client.RECONNECT_SEC", 30):  # 断开后要等很久才重连
             bot = await self.started()
             await self.until(lambda: self.clients[-1].gone is not None)
             first = self.clients[-1]

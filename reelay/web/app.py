@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import logging
 import os
 import sys
 from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
+from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,8 +23,7 @@ from ..core.bootstrap import open_service
 from ..core.config import load_env
 from ..core.contracts import StorageBusy
 from ..core.service import ConflictError, NotFoundError
-from ..core.telegram_auth import TelegramAuthManager
-from . import ai, auth, config, follow, library, sources, storage, system, tasks, telegram as telegram_web
+from . import ai, auth, config, follow, library, sources, storage, system, tasks
 from .realtime import EventBus, close_all_streams
 
 log = logging.getLogger("reelay.web")
@@ -80,20 +81,70 @@ def _frontend(app: FastAPI, frontend: Path) -> None:
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
-def mount_provider_routes(app: FastAPI, registry, service) -> None:
-    """挂载存储 Provider 自带的管理台接口：Provider 声明 ``web_router(service) -> APIRouter | None`` 即可，
-    管理服务不必认识具体的网盘（115 的登录与扫码接口就是这样挂上的）。守卫中间件只拦截 /api/*，
-    因此所有自定义路由路径都必须以 /api/ 开头，防止意外绕过鉴权与同源校验。"""
-    for name, storage in registry.providers.get("storage", {}).items():
-        factory = getattr(storage, "web_router", None)
-        api = factory(service) if factory else None
-        if api is None:
-            continue
-        bad = [getattr(route, "path", "") for route in api.routes
-               if not getattr(route, "path", "").startswith("/api/")]
-        if bad:
-            raise ValueError(f"存储 {name} 的管理台路由必须以 /api/ 开头：{', '.join(bad)}")
-        app.include_router(api)
+class _PokeOnWrite:
+    """写请求完成后立刻唤醒进程内 EventBus，避免状态变更等待完整轮询周期。"""
+
+    def __init__(self, app, *, bus: EventBus) -> None:
+        self.app = app
+        self.bus = bus
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope.get("method", "GET") in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.bus.poke()
+
+
+def mount_provider_routes(
+    app: FastAPI,
+    registry,
+    service,
+    *,
+    close_hooks: list[Callable[[], Any]] | None = None,
+) -> list[Callable[[], Any]]:
+    """挂载各类 Provider（source / storage / notify 等）自带的管理台接口。
+
+    Provider 声明 ``web_router(service)`` 即可，管理服务不必认识具体平台或网盘（115 与 Telegram 的登录接口
+    都通过该机制挂载）。返回值可以是：
+    - ``None``：不挂载；
+    - ``APIRouter``：直接挂载；
+    - ``(APIRouter, close_hook)`` 或 ``(APIRouter, close_hook, state_attrs)``：同时登记关闭钩子与 ``app.state`` 属性。
+
+    守卫中间件只拦截 /api/*，因此所有自定义路由路径都必须以 /api/ 开头，防止意外绕过鉴权与同源校验。
+    """
+    hooks: list[Callable[[], Any]] = close_hooks if close_hooks is not None else []
+    for kind, group in registry.providers.items():
+        for name, provider in group.items():
+            factory = getattr(provider, "web_router", None)
+            result = factory(service) if factory else None
+            if result is None:
+                continue
+            on_close = None
+            state_attrs: dict[str, Any] = {}
+            if isinstance(result, tuple):
+                if len(result) == 2:
+                    api, on_close = result
+                elif len(result) == 3:
+                    api, on_close, state_attrs = result
+                else:
+                    raise ValueError(f"Provider {kind}/{name} 的 web_router 返回值格式无效")
+            else:
+                api = result
+            if api is None:
+                continue
+            bad = [getattr(route, "path", "") for route in api.routes
+                   if not getattr(route, "path", "").startswith("/api/")]
+            if bad:
+                raise ValueError(f"Provider {kind}/{name} 的管理台路由必须以 /api/ 开头：{', '.join(bad)}")
+            app.include_router(api)
+            if on_close is not None:
+                hooks.append(on_close)
+            for attr, value in (state_attrs or {}).items():
+                setattr(app.state, attr, value)
+    return hooks
 
 
 def _uvicorn_log_config(base: dict) -> dict:
@@ -104,14 +155,32 @@ def _uvicorn_log_config(base: dict) -> dict:
     return config
 
 
-def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path | None = None) -> FastAPI:
-    """data_dir 默认是项目的 data/（数据库、配置、密钥、日志都在里面）；测试传临时目录。"""
-    data = Path(data_dir or paths.DATA)
-    service = open_service(data)
+def create_app(
+    *,
+    data_dir: str | Path | None = None,
+    frontend_dir: str | Path | None = None,
+    service=None,
+    bus: EventBus | None = None,
+) -> FastAPI:
+    """构建管理台 FastAPI 应用。
+
+    - 独立运行（``service is None``）：按 ``data_dir``（默认 ``data/``）打开新的 ManagementService，
+      并在 lifespan 退出时关闭 Store；
+    - 单进程合设（传入外部 ``service`` / ``bus``）：复用主进程实例，lifespan 退出时不关闭外部 Store。
+    """
+    owns_service = service is None
+    if owns_service:
+        data = Path(data_dir or paths.DATA)
+        service = open_service(data)
+    else:
+        config_path = getattr(getattr(service, "pipeline", None), "config_path", None)
+        data = Path(data_dir) if data_dir is not None else (
+            Path(config_path).parent if config_path is not None else Path(paths.DATA)
+        )
     store, pipeline = service.store, service.pipeline
     registry = pipeline.reg
-    bus = EventBus(store=store)
-    tg_auth = TelegramAuthManager(service, session_path=data / paths.USERBOT_SESSION.name)
+    bus = bus if bus is not None else EventBus(store=store)
+    provider_close_hooks: list[Callable[[], Any]] = []
     artwork_executor = library.create_artwork_executor()
     from ..mcp_server import http_endpoint
     mcp = http_endpoint(service)
@@ -119,7 +188,6 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.store, app.state.pipeline, app.state.service, app.state.bus = store, pipeline, service, bus
-        app.state.telegram_auth = tg_auth
         app.state.artwork_executor = artwork_executor
         upgrade.settle(store)  # 一键升级后重启：核对版本，记下升级结果
         bus.start()
@@ -127,13 +195,22 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
             async with mcp.run() if mcp else nullcontext():
                 yield
         finally:
-            await tg_auth.close_all()
+            for hook in provider_close_hooks:
+                try:
+                    res = hook()
+                    if inspect.isawaitable(res):
+                        await res
+                except Exception:
+                    log.exception("关闭 Provider Web 资源失败")
             artwork_executor.shutdown(wait=False, cancel_futures=True)
             await bus.stop()
-            store.close()
+            if owns_service:
+                store.close()
 
     app = FastAPI(title="Reelay Management API", version=__version__, lifespan=lifespan,
                   docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
+    # 写请求完成后立刻唤醒进程内 EventBus（纯 ASGI 中间件，不缓冲 SSE 响应）
+    app.add_middleware(_PokeOnWrite, bus=bus)
     # 前端资源与接口响应压缩后才一二百 KB，远程访问更快；SSE（text/event-stream）默认不压缩，不会被缓冲
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     # 守卫在内层、CORS 在外层（后加的在外）：开发时 Vite 跨端口访问的预检请求由 CORS 直接应答
@@ -145,9 +222,9 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
                 tasks.router(service), config.router(service, registry),
                 storage.router(service), sources.router(service), follow.router(service),
                 library.router(service, artwork_executor=artwork_executor),
-                ai.router(service), telegram_web.router(tg_auth)):
+                ai.router(service)):
         app.include_router(api)
-    mount_provider_routes(app, registry, service)
+    mount_provider_routes(app, registry, service, close_hooks=provider_close_hooks)
     if mcp:
         # 不在 /api 下、不走管理台登录：端点自己按 MCP 访问令牌鉴权
         app.add_route("/mcp", mcp, methods=["GET", "POST", "DELETE"])

@@ -165,6 +165,20 @@ class TestRequestsUseTheProxy(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"连不上代理 127.0.0.1:{port}", item["error"])
             self.assertNotIn("hunter2", item["error"])
 
+    async def test_probe_dispatches_telegram_via_registered_provider_probe(self):
+        server = self.fake_proxy({}, status=200)
+        seen: list[tuple[str, str | None, str | None]] = []
+
+        async def fake_tg_probe(proxy_url: str, *, api_id: str | None = None, api_hash: str | None = None) -> None:
+            seen.append((proxy_url, api_id, api_hash))
+
+        with patch.dict(proxy._PROBES, {"telegram": fake_tg_probe}):
+            results = await proxy.probe(server.url, ["telegram"], tmdb_url="http://tmdb.test/3",
+                                        llm_url="http://llm.test/v1", api_id="123", api_hash="abc")
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["ok"])
+        self.assertEqual(seen, [(server.url, "123", "abc")])
+
 
 class TestTelegramClientsUseTheProxy(unittest.IsolatedAsyncioTestCase):
     @staticmethod
@@ -173,7 +187,7 @@ class TestTelegramClientsUseTheProxy(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.01)
 
     async def test_listener_reads_the_proxy_on_each_attempt(self):
-        from reelay.providers.source import TelegramUserbotSource
+        from reelay.providers.telegram.source import TelegramUserbotSource
         from tests.test_source import TestTelegramListen
 
         cfg = normalize_config({})
@@ -191,7 +205,7 @@ class TestTelegramClientsUseTheProxy(unittest.IsolatedAsyncioTestCase):
             return TestTelegramListen.FakeClient(on_connect=offline)
 
         source = TelegramUserbotSource()
-        with TestTelegramListen.fake_telethon(factory), patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+        with TestTelegramListen.fake_telethon(factory), patch("reelay.providers.telegram.source.RETRY_SECONDS", 0.02), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy", proxy_password=None):
             listener = asyncio.create_task(source.listen(lambda raw: None))
             while "error" not in source.health():

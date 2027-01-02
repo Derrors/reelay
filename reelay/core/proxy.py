@@ -18,17 +18,26 @@ import contextlib
 import threading
 import time
 import urllib.parse
-from typing import Any
+from typing import Any, Awaitable, Callable
 
-from . import runtime, secret_store, telegram
+from . import runtime, secret_store
 
 SERVICES = {"telegram": "Telegram", "tmdb": "TMDB", "ai": "AI 服务", "github": "GitHub（检查更新）"}
+_HTTP_SERVICES = frozenset({"tmdb", "ai", "github"})
 GITHUB_PROBE = "https://api.github.com"
 SCHEMES = ("http", "socks5", "socks5h")
 PROBE_TIMEOUT = 15
 _CLIENTS: dict[str, Any] = {}
 _LOCK = threading.Lock()  # TMDB 查询在工作线程里并发执行（asyncio.to_thread）
 RETIRE_GRACE_SEC = 120  # 换代理后旧客户端再留这么久才关闭，让进行中的请求（超时都在这之内）正常结束
+
+ProbeFn = Callable[..., Awaitable[None]]
+_PROBES: dict[str, ProbeFn] = {}
+
+
+def register_probe(service: str, fn: ProbeFn) -> None:
+    """为指定服务注册代理连通性探针（如 telegram 由 Telegram Provider 在加载时注册）。"""
+    _PROBES[service] = fn
 
 
 def validate(section: dict) -> None:
@@ -149,11 +158,18 @@ async def probe(url: str, services: list[str], *, tmdb_url: str, llm_url: str,
     async def one(service: str) -> dict[str, Any]:
         started = time.monotonic()
         try:
-            if service == "telegram":
-                await _probe_telegram(url, api_id, api_hash)
-            else:
+            custom = _PROBES.get(service)
+            if custom is None and service not in _HTTP_SERVICES:
+                from .registry import PROVIDER_PACKAGE, discover
+                discover(packages=(PROVIDER_PACKAGE,), plugin_dirs=[])
+                custom = _PROBES.get(service)
+            if custom is not None:
+                await custom(url, api_id=api_id, api_hash=api_hash)
+            elif service in _HTTP_SERVICES:
                 target = {"tmdb": f"{tmdb_url}/configuration", "ai": f"{llm_url}/models"}.get(service, GITHUB_PROBE)
                 await _probe_http(url, target)
+            else:
+                raise RuntimeError(f"未注册 {service} 服务的代理探针")
             error = None
         except Exception as exc:  # 原因交给用户判断（代理认证、规则或节点）
             error = _describe(exc, url)
@@ -167,27 +183,10 @@ async def _probe_http(proxy_url: str, target: str) -> None:
         await client.get(target)
 
 
-async def _probe_telegram(proxy_url: str, api_id: str | None, api_hash: str | None) -> None:
-    from telethon import TelegramClient  # 延迟导入
-    from telethon.errors import RPCError
-    from telethon.sessions import StringSession
-    # 还没填 API ID 时用占位值：Telegram 回了「API ID 无效」也说明经代理连上了
-    client = TelegramClient(StringSession(), int(api_id or 1), api_hash or "0" * 32, proxy=_telethon_proxy(proxy_url),
-                            timeout=PROBE_TIMEOUT, connection_retries=0, receive_updates=False)
-    try:
-        await asyncio.wait_for(client.connect(), PROBE_TIMEOUT * 2)
-    except RPCError:
-        pass
-    except ConnectionError:  # Telethon 只说连接失败，具体原因记在它的日志里
-        raise ConnectionError("经代理没能连上 Telegram，检查代理的认证、规则或节点") from None
-    finally:
-        await telegram.disconnect(client)
-
-
 def _describe(exc: Exception, url: str) -> str:
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or "Timeout" in type(exc).__name__:
         text = "连接超时"
-    elif type(exc) is ConnectionError:  # 上面 _probe_telegram 写好的说明
+    elif type(exc) is ConnectionError:  # 探针写好的可读说明
         text = str(exc)
     else:
         text = f"{type(exc).__name__}：{exc}" if str(exc) else type(exc).__name__

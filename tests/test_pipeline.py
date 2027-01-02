@@ -25,7 +25,7 @@ from reelay.core.worker import Worker
 from reelay.providers.decision import DefaultDecision, LLMDecision
 from reelay.providers.notify import ConsoleNotify
 from reelay.providers.parser import LLMParser, RegexParser
-from reelay.providers.source import TelegramUserbotSource
+from reelay.providers.telegram.source import TelegramUserbotSource
 
 from tests.fakes import APITimeoutError, FakeAI, PipelineCase, SHARE, deliver_all, deliver_once, ingest, media, message
 
