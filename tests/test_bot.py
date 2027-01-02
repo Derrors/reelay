@@ -9,6 +9,7 @@ import time
 import types
 import unittest
 from unittest.mock import AsyncMock, patch
+from typing import Any, ClassVar
 
 from telethon.errors import InvalidBufferError, MessageIdInvalidError
 
@@ -220,7 +221,7 @@ class TestCardSync(ServiceCase):
 
         class Client:
             fail = None
-            chats = []
+            chats: ClassVar[list[Any]] = []
 
             async def send_message(self, chat, text, **kwargs):
                 if isinstance(chat, str) and chat.lstrip("-").isdigit():  # 与 Telethon 一样：数字字符串当成电话号码
@@ -404,7 +405,10 @@ class TestReconnect(ServiceCase):
         self.runner = asyncio.create_task(bot.run_forever())
         await self.until(lambda: bot.health()["status"] == "connected")
         self.assertIs(self.clients[-1].options["auto_reconnect"], False)  # 断线由 Bot 自己重连
-        throttled = lambda: InvalidBufferError(struct.pack("<i", -429))  # noqa: E731
+
+        def throttled():
+            return InvalidBufferError(struct.pack("<i", -429))
+
         self.failures.append(throttled())  # 恢复时被 Telegram 限流：稍后再连
         self.clients[-1].drop(throttled())
         await self.until(lambda: bot.health()["status"] == "connected" and not self.failures)
@@ -614,9 +618,9 @@ class TestReconnect(ServiceCase):
 class TestFindShow(ServiceCase):
     """「/subs 片名」：在 TMDB 找剧，点选一季订阅；待审批里已有这部剧时可以一并转存。"""
 
-    SHOW = {"tmdbid": 300146, "title": "嫁金钗", "original_title": "Where the Mask Ends", "year": 2026,
+    SHOW: ClassVar[dict[str, Any]] = {"tmdbid": 300146, "title": "嫁金钗", "original_title": "Where the Mask Ends", "year": 2026,
             "poster_path": None, "overview": "古装剧", "seasons": [{"season": 1, "episodes": 24}, {"season": 2, "episodes": 30}]}
-    DETAILS = {"id": 300146, "name": "嫁金钗", "genre_ids": [18], "seasons": [{"season": 1, "episodes": 24},
+    DETAILS: ClassVar[dict[str, Any]] = {"id": 300146, "name": "嫁金钗", "genre_ids": [18], "seasons": [{"season": 1, "episodes": 24},
                                                                           {"season": 2, "episodes": 30}]}
 
     def setUp(self):

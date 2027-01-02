@@ -48,10 +48,6 @@ class _ConfigMixin(_PipelineState):
         with self.scope(ctx):
             return self.services.external_movies()
 
-    def external_libraries_unavailable(self, ctx=None, *, for_movie: bool = False, for_episode: bool = False) -> bool:
-        with self.scope(ctx):
-            return self.services.external_libraries_unavailable(for_movie=for_movie, for_episode=for_episode)
-
     def external_library_groups(self) -> list[dict[str, Any]]:
         with self.scope():
             return self.services.external_library_groups()
@@ -92,7 +88,7 @@ class _ConfigMixin(_PipelineState):
             if self.config_path is not None and self.config_path.exists():
                 try:
                     disk_rev = config_revision(load_config(self.config_path))
-                except Exception:  # noqa: BLE001
+                except Exception:
                     disk_rev = None
                 if disk_rev is not None and disk_rev != self.revision:
                     self._config_stamp = None
@@ -130,7 +126,7 @@ class _ConfigMixin(_PipelineState):
                         method(cfg, config_seq=config_seq)
                     else:
                         method(cfg)
-            except Exception as exc:  # noqa: BLE001 - 扩展配置变更回调隔离，不阻塞配置生效
+            except Exception as exc:  # 扩展配置变更回调隔离，不阻塞配置生效
                 log.warning("扩展配置变更回调失败 %s: %s", self.reg.extension_name(obj), exc)
 
     def reload_config(self) -> bool:
@@ -153,7 +149,7 @@ class _ConfigMixin(_PipelineState):
                 return False
             self.apply_config(cfg)
             return True
-        except Exception as exc:  # noqa: BLE001 - 原因交给管理台显示，用户据此修改文件
+        except Exception as exc:  # 原因交给管理台显示，用户据此修改文件
             self.config_error = f"配置文件 {self.config_path} 无效，继续使用上一有效版本：{str(exc)[:300]}"
             if not self.config_path.exists():
                 self._config_stamp = None  # 恢复原文件时要重新读取

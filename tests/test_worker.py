@@ -397,10 +397,11 @@ class TestTaskInterval(PipelineCase):
         received = message(msg_id="new")
         self.store.save_task(received)
         await worker._handle(first.task_id, TaskState.QUEUED)
-        poll = asyncio.create_task(worker._poll(drain=False))
-        await asyncio.sleep(0.05)
-        worker.stop()
-        await poll
+        with patch("reelay.core.worker.POLL_INTERVAL", 0.02):
+            poll = asyncio.create_task(worker._poll(drain=False))
+            await asyncio.sleep(0.05)
+            worker.stop()
+            await poll
         queued = {}
         for name, queue in worker._queues.items():
             queued[name] = []
@@ -410,13 +411,13 @@ class TestTaskInterval(PipelineCase):
         self.assertEqual(queued, {"parse": [(received.task_id, TaskState.RECEIVED)], "storage": []})
 
     async def test_interval_is_shared_across_consumers(self):
-        worker = self.worker(0.3, concurrency=3)
+        worker = self.worker(0.08, concurrency=3)
         self.queued(3)
         await asyncio.wait_for(worker.run(drain=True), timeout=5)
         self.assertEqual(len(self.started), 3)  # 排空模式等间隔走完，不提前退出
         times = [t for _, t in self.started]
         gaps = [b - a for a, b in zip(times, times[1:], strict=False)]
-        self.assertTrue(all(gap >= 0.29 for gap in gaps), gaps)
+        self.assertTrue(all(gap >= 0.07 for gap in gaps), gaps)
 
     def test_interval_validation(self):
         self.assertEqual(normalize_config({"p115": {"task_interval_sec": 8}})["p115"]["task_interval_sec"], 8)
@@ -452,12 +453,12 @@ class TestMonitorWatchdog(PipelineCase):
             name = "p115"
 
             def dir_path(self, cid):
-                time.sleep(0.5)  # 工作线程里短睡；wait_for 0.05s 先超时
+                time.sleep(0.12)  # 工作线程里短睡；wait_for 0.03s 先超时
 
         registry = Registry()
         registry.add_provider("storage", HangingDir())
         worker = Worker(self.pipeline(registry=registry), self.store)
-        with patch("reelay.core.worker.MONITOR_STEP_TIMEOUT_SEC", 0.05):
+        with patch("reelay.core.worker.MONITOR_STEP_TIMEOUT_SEC", 0.03):
             await worker.record_dir_paths()  # 不抛出
         self.assertGreater(worker._next_dir_paths, time.time())
         self.assertEqual(worker.pipeline.dir_paths(), {})

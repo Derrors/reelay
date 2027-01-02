@@ -162,9 +162,3 @@ def parse_nfo_checked(path: Path) -> tuple[dict[str, Any] | None, bool]:
         "stream_codec": codec,
         "stream_hdr": hdr,
     }, False
-
-
-def parse_nfo(path: Path) -> dict[str, Any] | None:
-    """解析单个 NFO 文件；文件过大、无法读取或 XML 损坏时返回 None。"""
-    data, _ = parse_nfo_checked(path)
-    return data

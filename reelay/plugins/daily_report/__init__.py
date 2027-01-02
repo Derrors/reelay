@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from typing import Any, ClassVar
 
 from ...core import ai, runtime
 from ...core.media import format_episodes, pairs_label
@@ -98,7 +99,7 @@ class DailyReport(ai.UsesAI):
     name = "daily_report"
     ui_label = "每日日报"
     ui_description = "每天定时（默认 9 点）推送新收、入库与积压概况；配置了 AI 时开头附一段 AI 按事实写的提醒。没有动静的日子不发送。"
-    ui_fields = [
+    ui_fields: ClassVar[list[dict[str, Any]]] = [
         {'path': 'narrative', 'label': '开头附 AI 写的一段提醒', 'type': 'boolean', 'default': True},
     ]
     event = "on_daily"

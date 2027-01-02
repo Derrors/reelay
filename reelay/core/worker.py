@@ -165,7 +165,7 @@ class Worker:
         while not self._stop.is_set():
             try:
                 held = await self._poll_once()
-            except Exception as exc:  # noqa: BLE001 - 如库被另一个进程短暂锁住；下一轮再领取
+            except Exception as exc:  # 如库被另一个进程短暂锁住；下一轮再领取
                 tolerance.failed(exc)
                 held = True
             else:
@@ -361,7 +361,7 @@ class Worker:
             while not self._stop.is_set():
                 try:
                     start()
-                except Exception as exc:  # noqa: BLE001 - 如库被另一个进程短暂锁住；下一轮再领取
+                except Exception as exc:  # 如库被另一个进程短暂锁住；下一轮再领取
                     tolerance.failed(exc)
                 else:
                     tolerance.ok()
@@ -383,7 +383,7 @@ class Worker:
         """启动时补跑一次元数据补全：刚配好 TMDB 时，已有任务也能补上规范元数据与海报。"""
         try:
             count = await self.pipeline.refresh_metadata()
-        except Exception as exc:  # noqa: BLE001 - 补全失败不影响主链路
+        except Exception as exc:  # 补全失败不影响主链路
             log.warning("补全已有任务的元数据失败：%s", exc)
             return
         if count:
@@ -403,7 +403,7 @@ class Worker:
                                      inflight=len(self._seen_inflight), concurrency=self.concurrency,
                                      paused=self.storage_paused, stalled=self.stalled(),
                                      monitor_stalled=self.monitor_stalled())
-            except Exception as exc:  # noqa: BLE001 - 偶发的库锁冲突等；连续失败才让进程退出
+            except Exception as exc:  # 偶发的库锁冲突等；连续失败才让进程退出
                 tolerance.failed(exc)
             else:
                 tolerance.ok()
@@ -416,7 +416,7 @@ class Worker:
         while not self._stop.is_set():
             try:
                 await self._monitor_once()
-            except Exception as exc:  # noqa: BLE001 - 这些检查都可以下一轮重试
+            except Exception as exc:  # 这些检查都可以下一轮重试
                 tolerance.failed(exc)
             else:
                 tolerance.ok()
@@ -443,11 +443,11 @@ class Worker:
             self._next_recheck = time.time() + RECHECK_SCAN_SEC
             try:
                 await self.recheck_transfers()
-            except Exception as exc:  # noqa: BLE001 - 复查失败不影响主链路
+            except Exception as exc:  # 复查失败不影响主链路
                 log.warning("自动复查待核验转存失败：%s", exc)
         try:
             await self.pipeline.emit_daily()
-        except Exception as exc:  # noqa: BLE001 - 日报失败不影响主链路
+        except Exception as exc:  # 日报失败不影响主链路
             log.warning("每日系统事件发送失败：%s", exc)
         self.start_periodic_extensions()
 
@@ -477,7 +477,7 @@ class Worker:
                             await result
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:  # noqa: BLE001 - 扩展周期任务失败隔离
+                except Exception as exc:  # 扩展周期任务失败隔离
                     log.warning("扩展周期任务执行失败（已隔离）：%s", exc)
                 finally:
                     cur = self._periodic_tasks.get(task_key)
@@ -500,7 +500,7 @@ class Worker:
                     asyncio.to_thread(storage.dir_path, str(cid)), timeout=MONITOR_STEP_TIMEOUT_SEC)
                 if path:
                     paths[alias] = {"cid": str(cid), "path": path}
-        except Exception as exc:  # noqa: BLE001 - 只影响展示
+        except Exception as exc:  # 只影响展示
             if self._next_dir_paths == 0.0:
                 # wait_for 超时抛的 TimeoutError 文本为空，退化成异常类型名，避免日志冒号后空白。
                 log.warning("读取保存目录的网盘路径失败，页面暂时显示目录别名：%s", exc or type(exc).__name__)

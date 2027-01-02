@@ -95,8 +95,13 @@ class TestManagementService(unittest.TestCase):
 
     def test_manual_retry_resets_exhausted_retry_budget(self):
         ctx = self._task(TaskState.FAILED, retry_from=TaskState.RECEIVED)
-        for _ in range(4):
-            self.store.bump_retry(ctx.task_id)
+        for _ in range(3):
+            self.store.schedule_retry(ctx.task_id, TaskState.RECEIVED, max_retries=3, delay_for=lambda _: 0)
+            self.store.set_state(ctx.task_id, TaskState.FAILED)
+        self.assertEqual(
+            self.store.schedule_retry(ctx.task_id, TaskState.RECEIVED, max_retries=3, delay_for=lambda _: 0),
+            (4, False),
+        )
         asyncio.run(self.service.retry(ctx.task_id))
         self.assertEqual(self.store.get_task_record(ctx.task_id)["retries"], 0)
 

@@ -186,13 +186,13 @@ class FollowMixin(ServiceBase):
             try:
                 hits = await asyncio.to_thread(tmdb.search, "tv", query["title"], query["year"],
                                                language=language, timeout=10)
-            except Exception as exc:  # noqa: BLE001 - TMDB 不可用时只返回解析结果
+            except Exception as exc:  # TMDB 不可用时只返回解析结果
                 raise ConflictError(f"TMDB 查询失败（{type(exc).__name__}），可直接按片名订阅") from None
             ranked = sorted(hits, key=lambda hit: -tmdb.score(query["title"], query["year"], hit)[0])[:5]
             for hit in ranked:
                 try:
                     details = await asyncio.to_thread(tmdb.tv_details, hit["id"], language=language, timeout=10)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     details = {"seasons": []}
                 candidates.append({"tmdbid": hit["id"], "title": hit.get("name") or hit.get("title"),
                                    "original_title": hit.get("original_name"), "year": tmdb.candidate_year(hit),
@@ -220,7 +220,7 @@ class FollowMixin(ServiceBase):
         language = self.pipeline.cfg["tmdb"]["language"]
         try:
             details = await asyncio.to_thread(tmdb.tv_details, int(tmdbid), language=language, timeout=10)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise ConflictError(f"TMDB 查询失败（{type(exc).__name__}），请稍后再试") from None
         found = next((s for s in details["seasons"] if s["season"] == season), None)
         title = details.get("name") or str(tmdbid)
@@ -251,7 +251,7 @@ class FollowMixin(ServiceBase):
                                                   language=self.pipeline.cfg["tmdb"]["language"])
                 item["total"] = next((s["episodes"] for s in details["seasons"]
                                       if s["season"] == season and s["episodes"]), None)
-            except Exception:  # noqa: BLE001 - 总集数只用于缺集提醒，拿不到不影响订阅
+            except Exception:  # 总集数只用于缺集提醒，拿不到不影响订阅
                 pass
         return await self.add_subscription(item)
 
@@ -272,7 +272,7 @@ class FollowMixin(ServiceBase):
         try:
             details = await asyncio.to_thread(tmdb.tv_details, int(item["tmdbid"]), timeout=5,
                                               language=self.pipeline.cfg["tmdb"]["language"])
-        except Exception:  # noqa: BLE001 - 类型只用于展示
+        except Exception:  # 类型只用于展示
             return
         genres = self.store.state_get(*GENRES, {}) or {}
         genres[str(item["tmdbid"])] = details.get("genre_ids") or []

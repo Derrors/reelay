@@ -148,11 +148,13 @@ class TestSecretStore(unittest.TestCase):
         self.temp.cleanup()
 
     def test_values_are_private_reloaded_and_password_is_hashed(self):
+        self.assertEqual(secret_store._PBKDF2_ROUNDS, 200_000)
         store = secret_store.SecretStore(self.path)
         store.update({"llm_api_key": "sk-1", "web_password": "pw"})
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         raw = json.loads(self.path.read_text())
         self.assertNotIn("pw", raw["values"]["web_password"])
+        self.assertTrue(raw["values"]["web_password"].startswith("pbkdf2_sha256$200000$"))
         self.assertTrue(store.check_password("pw"))
         self.assertFalse(store.check_password("other"))
         # 另一个进程写入后按修改时间重新读取

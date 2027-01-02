@@ -89,10 +89,18 @@ class TestDailyAndEpisodeTracker(PipelineCase):
             self.store.save_task(ctx)
             ctx.ns("storage")["provider"] = "p115"
             self.store.finish_transfer(ctx)
-        day = lambda ago: _time.strftime("%Y-%m-%d", _time.localtime(_time.time() - ago * 86400))  # noqa: E731
+
+        def day(ago):
+            return _time.strftime("%Y-%m-%d", _time.localtime(_time.time() - ago * 86400))
+
         seasons = {5: [day(40), day(33), day(30)], 6: [day(3), day(2)]}  # 一瓯春 30 天前播完；在播剧前天才播完
-        episodes = lambda tv_id, season, **_: [{"episode": i + 1, "air_date": d} for i, d in enumerate(seasons[tv_id])]  # noqa: E731
-        details = lambda tv_id, **_: {"status": "Returning Series", "seasons": [{"season": 1, "episodes": 3}]}  # noqa: E731
+
+        def episodes(tv_id, season, **_):
+            return [{"episode": i + 1, "air_date": d} for i, d in enumerate(seasons[tv_id])]
+
+        def details(tv_id, **_):
+            return {"status": "Returning Series", "seasons": [{"season": 1, "episodes": 3}]}
+
         with secret_store.override(tmdb_api_key="k"), patch.object(tmdb, "season_episodes", episodes), \
                 patch.object(tmdb, "tv_details", details), pipeline.scope(pipeline.cfg):
             await EpisodeTracker().handle(message())

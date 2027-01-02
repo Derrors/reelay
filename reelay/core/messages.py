@@ -132,8 +132,13 @@ def _facts(ctx: PipelineContext) -> list[str]:
     video = [*([resolution] if resolution else []), *(label(x, x) for x in info.get("hdr") or [])]
     source = [label(x, x) for x in (info.get("source"), info.get("codec")) if x]
     subtitles = [label(x, x) for x in (info.get("subtitles") or []) + (info.get("subtitle_formats") or [])]
-    join = lambda items, sep=" · ": sep.join(esc(x) for x in items) or None  # noqa: E731
-    strings = lambda key: [x for x in fields.get(key) or [] if isinstance(x, str)]  # noqa: E731
+
+    def join(items, sep=" · "):
+        return sep.join(esc(x) for x in items) or None
+
+    def strings(key):
+        return [x for x in fields.get(key) or [] if isinstance(x, str)]
+
     unknown = "未标注" if p and p.is_media else None
     work = [
         *_field("🌟", "评分", f"{float(rating):.1f}" if type(rating) in (int, float) else None),

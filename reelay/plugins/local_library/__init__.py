@@ -28,7 +28,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from ...core import filelock, health, runtime
 from ...core.contracts import PipelineContext
@@ -136,7 +136,7 @@ def _worker_alive(services) -> bool:
     """检查主进程 Worker 是否有新鲜心跳（使用与 Worker/Health 一致的状态常量）。"""
     try:
         worker = (services.health_status() or {}).get("worker") or {}
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
     updated_at = worker.get("updated_at") or 0.0
     status = worker.get("status")
@@ -155,7 +155,7 @@ class LocalLibraryPlugin:
     )
     ui_config_type = "local_library"
     ui_actions = ("status", "scan", "test_root")
-    provides = {
+    provides: ClassVar[dict[str, str]] = {
         "external_library": "snapshot",
         "external_library_refresh": "refresh_for_check",
         "external_artwork": "artwork_path",
@@ -222,7 +222,7 @@ class LocalLibraryPlugin:
         pinned = {current_fp}
         try:
             task_cfgs = services.active_task_configs()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("读取在途任务配置引用失败，本轮跳过旧代次回收以防误删：%s", exc)
             return pinned, False
         for task_cfg in task_cfgs:
@@ -839,7 +839,7 @@ class LocalLibraryPlugin:
                 return
             try:
                 res = done_fut.result()
-            except BaseException as exc:  # noqa: BLE001
+            except BaseException as exc:
                 loop.call_soon_threadsafe(lambda e=exc: not waiter.done() and waiter.set_exception(e))
             else:
                 loop.call_soon_threadsafe(lambda r=res: not waiter.done() and waiter.set_result(r))
@@ -916,7 +916,7 @@ class LocalLibraryPlugin:
             return True
         try:
             meta = await self._run_or_join_scan(services, cfg, force=False, token=token)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("追更巡检刷新本地影视库失败，本轮暂不凭本地库完结订阅：%s", exc)
             return False
         if not bool((meta.get("stats") or {}).get("complete", False)):
@@ -993,7 +993,7 @@ class LocalLibraryPlugin:
         try:
             await self._run_or_join_scan(services, cfg, force=force_req, request_seqs=req_seqs)
             self._next_tick_at = time.time() + 2.0
-        except Exception as exc:  # noqa: BLE001 - 不拖垮 Worker 监控循环
+        except Exception as exc:  # 不拖垮 Worker 监控循环
             log.warning("本地影视库后台扫描失败：%s", exc)
             err_msg = str(exc)[:300]
             with self._req_lock_cm(services):

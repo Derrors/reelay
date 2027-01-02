@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 import json
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay.control import manage
 from reelay.core import messages, secret_store, subscriptions
@@ -15,7 +16,7 @@ from tests.fakes import FakeAI, ServiceCase, bot_for, tv_ctx
 
 
 class TestSubscriptionDecision(ServiceCase):
-    SUBSCRIPTIONS = [{"title": "剧", "season": 1, "tmdbid": 100}, {"title": "别的剧", "season": 2, "auto": False}]
+    SUBSCRIPTIONS: ClassVar[list[dict[str, Any]]] = [{"title": "剧", "season": 1, "tmdbid": 100}, {"title": "别的剧", "season": 2, "auto": False}]
 
     async def decide(self, ctx, provider=None):
         with self.pl.scope(self.pl.cfg):

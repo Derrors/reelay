@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import unittest
 import json
+from typing import Any, ClassVar
 
 from reelay.core import rules
 from reelay.core.config import normalize_config
@@ -42,7 +43,7 @@ class TestStructuredFilters(ServiceCase):
 
 
 class TestCompileRules(ServiceCase):
-    DRAFT = {
+    DRAFT: ClassVar[dict[str, Any]] = {
         "filters": {"must_have": [], "block_keywords": ["广告"], "allow": [
             {"media_type": "tv", "genre_ids": None, "origin_country": "CN"},
             {"media_type": None, "genre_ids": "16", "origin_country": "JP"}],

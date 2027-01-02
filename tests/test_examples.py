@@ -45,7 +45,7 @@ class TestExamplePlugins(unittest.IsolatedAsyncioTestCase):
                 pass
 
         server = HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)  # 清理按后进先出：先停服务，再关监听 socket
         self.addCleanup(server.shutdown)
         webhook = self.registry.get_provider("notify", "webhook")

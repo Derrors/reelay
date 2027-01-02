@@ -151,14 +151,6 @@ class TaskRepository(Database):
             )
             return True
 
-    def bump_retry(self, task_id: str) -> int:
-        with self._lock, self._conn:
-            row = self._conn.execute(
-                "UPDATE tasks SET retries=retries+1, updated_at=? WHERE task_id=? RETURNING retries",
-                (time.time(), task_id),
-            ).fetchone()
-        return int(row["retries"]) if row else 0
-
     def schedule_retry(
         self,
         task_id: str,
@@ -170,8 +162,8 @@ class TaskRepository(Database):
     ) -> tuple[int, bool] | None:
         """把一个 FAILED 任务原子地计入自动重试并改回 retry_from、设置退避；或在超限时把计数钉到 max+1。
 
-        整个“判断状态→自增计数→迁移状态/退避”在一个 BEGIN IMMEDIATE 事务里完成，避免 Worker 的
-        bump_retry 与 set_state 两个事务之间被 Web/MCP 进程的人工重试（清零计数并改 QUEUED）插入，
+        整个“判断状态→自增计数→迁移状态/退避”在一个 BEGIN IMMEDIATE 事务里完成，避免拆成多个事务时
+        在中间被 Web/MCP 进程的人工重试（清零计数并改 QUEUED）插入，
         导致人工清零后又被盲增一次。任务在事务时已不是 FAILED（被人工处理/重试）则返回 None，不改任何计数。
 
         返回 ``(retries, scheduled)``：scheduled=True 表示已按退避重新排队；False 表示超过上限、

@@ -67,7 +67,7 @@ async def _call(function, *args, failure: str):
         return await asyncio.to_thread(function, *args)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - 115 侧的失败原样告诉用户
+    except Exception as exc:  # 115 侧的失败原样告诉用户
         raise HTTPException(status_code=502, detail=f"{failure}：{exc}") from exc
 
 

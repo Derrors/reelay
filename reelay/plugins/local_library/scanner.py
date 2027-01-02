@@ -141,11 +141,6 @@ def _classify_media_file(entry: os.DirEntry[str], *, include_strm: bool, include
     return None, False
 
 
-def _is_media_file(entry: os.DirEntry[str], *, include_strm: bool, include_video: bool) -> str | None:
-    """判定是否为待收录的媒体文件，返回 ``'strm'`` / ``'video'`` / ``None``。"""
-    return _classify_media_file(entry, include_strm=include_strm, include_video=include_video)[0]
-
-
 def _pick_artwork(dir_path: Path, filenames_lower: dict[str, str], stem: str | None = None) -> tuple[str | None, str | None, dict[str, str]]:
     """查找作品目录的本地海报与背景图（仅限白名单光栅图、拒绝软链），返回 (poster_url, backdrop_url, {token: abs_path})。"""
     art_map: dict[str, str] = {}
@@ -274,11 +269,6 @@ def _inspect_bdmv(bdmv_dir: Path) -> tuple[bool, int, bool]:
     except OSError:
         return False, 0, True
     return (stream_files > 0 and total > 0), total, had_error
-
-
-def _bdmv_bytes(bdmv_dir: Path) -> int:
-    _, total, _ = _inspect_bdmv(bdmv_dir)
-    return total
 
 
 def _bdmv_fingerprint(work_dir: Path, files: list[os.DirEntry[str]], bdmv_dir: Path) -> tuple[str, bool]:

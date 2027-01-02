@@ -6,6 +6,7 @@ import json
 import types
 import unittest
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay.core import parse_rules
 from reelay.core.config import normalize_config
@@ -291,6 +292,10 @@ class TestDraftPreviews(ServiceCase):
 
 
 class TestSourceMessages(ServiceCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("reelay.core.service.sources.SOURCE_FETCH_POLL_SEC", 0.01))
+
     async def test_main_process_reads_the_channel_when_it_is_connected(self):
         self.store.heartbeat("source", status="connected")
 
@@ -300,7 +305,7 @@ class TestSourceMessages(ServiceCase):
 
         async def main_process():
             while not (requests := self.store.claim_source_fetches()):
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
             await _serve_fetch(self.store, Source(), requests[0])
 
         result, _ = await asyncio.gather(self.service.source_messages("@bot", 5), main_process())
@@ -312,7 +317,7 @@ class TestSourceMessages(ServiceCase):
 
         async def main_process():
             while not (requests := self.store.claim_source_fetches()):
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
             await _serve_fetch(self.store, types.SimpleNamespace(), requests[0])  # 消息源不支持读取
 
         await self.pending("1")
@@ -331,7 +336,7 @@ class TestSourceMessages(ServiceCase):
 
 
 class TestSourceDraft(ServiceCase):
-    DRAFT = {"approval_mode": "manual", "parser": "llm", "save_to": "剧集", "episodes_from": "share",
+    DRAFT: ClassVar[dict[str, Any]] = {"approval_mode": "manual", "parser": "llm", "save_to": "剧集", "episodes_from": "share",
              "must_have": ["115.com"], "block_keywords": ["招商"], "summary": "剧集更新频道",
              "notes": ["偶尔有合集，先人工确认"]}
 

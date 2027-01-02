@@ -49,15 +49,15 @@ class TestStore(unittest.TestCase):
         self.assertFalse(s.saved_share("shareX", "1", "cloudx"))
         self.assertFalse(s.seen(DEDUP_MESSAGE, ""))  # 空键一律不算
 
-    def test_stored_episode_pairs_are_scoped_to_title_and_directory(self):
-        """追更：只返回同一目标目录、同一剧名已入库的 [季, 集]。"""
+    def test_stored_episode_owners_are_scoped_to_title_and_directory(self):
+        """追更：只返回同一目标目录、同一剧名已入库的 (季, 集)。"""
         s = self.store
         for ep in range(1, 9):
             add_dedup(s, DEDUP_EPISODE, "p115:1:" + Store.episode_key(works.identity("剧A"), 1, ep))
         add_dedup(s, DEDUP_EPISODE, "p115:2:" + Store.episode_key(works.identity("剧A"), 1, 9))
         add_dedup(s, DEDUP_EPISODE, "p115:1:" + Store.episode_key(works.identity("剧AB"), 1, 9))
         add_dedup(s, DEDUP_EPISODE, "cloudx:1:" + Store.episode_key(works.identity("剧A"), 1, 10))
-        self.assertEqual(s.stored_episode_pairs(works.identity("剧A"), "1", "p115"), [[1, ep] for ep in range(1, 9)])
+        self.assertEqual(sorted(s.stored_episode_owners(works.identity("剧A"), "1", "p115")), [(1, ep) for ep in range(1, 9)])
 
     def test_state_update_keeps_snapshot_consistent(self):
         s = self.store
@@ -171,6 +171,20 @@ class TestPersistenceBoundaries(unittest.TestCase):
             with self.subTest(method=method):
                 inspect.signature(getattr(P115FileSystem, method)).bind(object(), *args, **kwargs)
 
+    def test_production_default_store_uses_synchronous_full(self):
+        """生产默认 Store 必须保持 WAL、PRAGMA synchronous=FULL (2) 与 foreign_keys=ON。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'prod_default.db')
+            try:
+                sync = store._conn.execute('PRAGMA synchronous').fetchone()[0]
+                journal = str(store._conn.execute('PRAGMA journal_mode').fetchone()[0]).lower()
+                fkeys = store._conn.execute('PRAGMA foreign_keys').fetchone()[0]
+                self.assertEqual(sync, 2)
+                self.assertEqual(journal, 'wal')
+                self.assertEqual(fkeys, 1)
+            finally:
+                store.close()
+
     def test_message_and_task_insertion_roll_back_together(self):
         store = Store(':memory:')
         try:
@@ -254,7 +268,8 @@ class TestPersistenceBoundaries(unittest.TestCase):
 class TestStoreThreading(unittest.TestCase):
     def test_plugin_state_from_organize_thread_does_not_race_event_loop(self):
         # 整理在线程里读写扩展状态；事件循环同时执行同一条语句曾报 API misuse 或读到对方的结果
-        with tempfile.TemporaryDirectory() as tmp:
+        from tests.fakes import fast_store_pragmas
+        with fast_store_pragmas(), tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / 'reelay.db')
             try:
                 for i in range(50):
@@ -275,12 +290,14 @@ class TestStoreThreading(unittest.TestCase):
 
                 thread = threading.Thread(target=organize)
                 thread.start()
-                deadline = time.monotonic() + 1.5
+                deadline = time.monotonic() + 0.25
+                iters = 0
                 try:
-                    while time.monotonic() < deadline and not stop.is_set():
+                    while (time.monotonic() < deadline or iters < 100) and not stop.is_set():
                         store.state_get('inbox_advice', 'missing')
                         store.heartbeat('worker', status='running')
                         store.get_task('missing')
+                        iters += 1
                 finally:
                     stop.set()
                     thread.join()
@@ -494,6 +511,8 @@ class TestReadCache(unittest.TestCase):
     """媒体库与已入库汇总是全表扫描：库没有变化时复用上一次的结果，任何写入（含其他进程）都使缓存失效。"""
 
     def setUp(self):
+        from tests.fakes import fast_store_pragmas
+        self.enterContext(fast_store_pragmas())
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / "reelay.db"
         self.store = Store(self.path)
@@ -545,12 +564,12 @@ class TestReadCache(unittest.TestCase):
         mine.clear()
         self.assertEqual(self.store.stored_series()[0]["episodes"], {1, 2})
 
-    def test_replaced_file_ids_follow_new_conflicts(self):
-        self.assertEqual(self.store.replaced_file_ids(), frozenset())
+    def test_replaced_file_keys_follow_new_conflicts(self):
+        self.assertEqual(self.store.replaced_file_keys(), frozenset())
         ctx = self.done(self.store, "m1", "剧甲")
         ctx.ns("organize")["conflicts"] = [{"action": "replace", "existing_id": "7"}]
         self.store.save_task(ctx)
-        self.assertEqual(self.store.replaced_file_ids(), {"7"})
+        self.assertEqual(self.store.replaced_file_keys(), {("p115", "7")})
 
     def test_projected_snapshots_group_exactly_like_full_snapshots(self):
         """只读汇总用到的字段（省掉轨迹、原文等大字段）；结果必须与读完整快照时完全一致。"""
@@ -626,13 +645,13 @@ class TestWorkIdentity(unittest.TestCase):
         add_dedup(self.store, DEDUP_EPISODE, "p115:1:" + Store.episode_key(works.identity("幕府将军", 1980, 1001), 1, 1))
 
         def stored(*args, **kwargs):
-            return self.store.stored_episode_pairs(works.identity(*args, **kwargs), "1", "p115")
+            return sorted(self.store.stored_episode_owners(works.identity(*args, **kwargs), "1", "p115"))
 
         self.assertEqual(stored("幕府将军", 2024, 126308), [])  # 翻拍：TMDB ID 不同
-        self.assertEqual(stored("Shogun", 1980, 1001), [[1, 1]])  # 同一部，片名改过也算
+        self.assertEqual(stored("Shogun", 1980, 1001), [(1, 1)])  # 同一部，片名改过也算
         self.assertEqual(stored("幕府将军", 2024), [])  # TMDB 没匹配上：年份不同
-        self.assertEqual(stored("幕府 将军！", 1980), [[1, 1]])  # 规范片名与年份相同
-        self.assertEqual(stored("幕府将军"), [[1, 1]])  # 不知道年份：按同一部，宁可确认也不重复转存
+        self.assertEqual(stored("幕府 将军！", 1980), [(1, 1)])  # 规范片名与年份相同
+        self.assertEqual(stored("幕府将军"), [(1, 1)])  # 不知道年份：按同一部，宁可确认也不重复转存
         self.assertEqual(stored("幕府将军", 1980, 1001, kind="movie"), [])  # 同号的电影是另一部
         series = self.store.stored_series()
         self.assertEqual(works.episodes(series, works.identity("幕府将军", tmdbid=1001), 1), {1})
@@ -665,10 +684,10 @@ class TestWorkIdentity(unittest.TestCase):
                 from reelay.core.store import SCHEMA_VERSION
                 self.assertEqual(store._conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
                 self.assertTrue(store.saved_share("abc", "1", "p115"))
-                self.assertEqual(store.stored_episode_pairs(works.identity("幕府将军", 2024, 126308), "1", "p115"), [])
-                self.assertEqual(store.stored_episode_pairs(works.identity("幕府将军", 1980), "1", "p115"), [[1, 1]])
-                self.assertEqual(store.stored_episode_pairs(works.identity("没有任务的剧", 2001), "5", "dryrun"),
-                                 [[0, 2]])  # 找不到任务：身份未知，按同一部处理
+                self.assertEqual(sorted(store.stored_episode_owners(works.identity("幕府将军", 2024, 126308), "1", "p115")), [])
+                self.assertEqual(sorted(store.stored_episode_owners(works.identity("幕府将军", 1980), "1", "p115")), [(1, 1)])
+                self.assertEqual(sorted(store.stored_episode_owners(works.identity("没有任务的剧", 2001), "5", "dryrun")),
+                                 [(0, 2)])  # 找不到任务：身份未知，按同一部处理
             finally:
                 store.close()
 

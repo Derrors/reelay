@@ -10,6 +10,7 @@ import time
 import types
 import unittest
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from telethon.errors import InvalidBufferError
 
@@ -195,7 +196,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
 
         async def emit(raw):
             emitted.append(raw)
-        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 0.3), \
+        with self.fake_telethon(factory), patch("reelay.core.telegram.RECONNECT_SEC", 0.03), \
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             source.configure(["@bot"])
@@ -700,9 +701,9 @@ class TestSourceBackfillAndAlerts(PipelineCase):
         registry.add_provider("source", Disconnected())
         pipeline = self.pipeline({"save_dirs": {"默认": "1"}, "defaults": {"save_to": "默认"},
                                   "providers": {"source": "flaky", "notify": ["console"]}}, registry)
-        pipeline.cfg["telegram"]["alert_after_sec"] = 1  # 校验下限是 10 秒，测试直接改有效配置
-        loop = asyncio.create_task(_source_loop(pipeline, None, poll_interval=0.05))
-        await asyncio.sleep(1.3)
+        pipeline.cfg["telegram"]["alert_after_sec"] = 0.1  # 校验下限是 10 秒，测试直接改有效配置
+        loop = asyncio.create_task(_source_loop(pipeline, None, poll_interval=0.01))
+        await asyncio.sleep(0.18)
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)
         self.assertEqual([a["key"] for a in self.store.active_alerts()], ["source"])
@@ -746,7 +747,7 @@ class TestSourceBackfillAndAlerts(PipelineCase):
         self.assertEqual(recovered, ["✅ 消息源 flaky 已恢复连接，断开了约 1 小时"])
 
 class TestDailyWaitsForStartupBackfill(PipelineCase):
-    CFG = {"save_dirs": {"默认": "1"}, "defaults": {"save_to": "默认"}, "schedule": {"daily_hour": 0}}
+    CFG: ClassVar[dict[str, Any]] = {"save_dirs": {"默认": "1"}, "defaults": {"save_to": "默认"}, "schedule": {"daily_hour": 0}}
 
     def daily_summary(self):
         row = self.store._conn.execute("SELECT snapshot FROM outbox WHERE event='on_daily'").fetchone()

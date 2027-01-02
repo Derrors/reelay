@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import urllib.request
+from typing import Any, ClassVar
 
 from reelay.core import runtime
 from reelay.core.contracts import PipelineContext
@@ -29,7 +30,7 @@ class WebhookNotify:
     name = "webhook"
     ui_label = "Webhook 通知"
     ui_description = "把任务事件与系统通知以 JSON POST 到指定地址。"
-    ui_fields = [{"path": "url", "label": "Webhook 地址", "type": "string"}]  # 相对 plugins.webhook
+    ui_fields: ClassVar[list[dict[str, Any]]] = [{"path": "url", "label": "Webhook 地址", "type": "string"}]  # 相对 plugins.webhook
 
     async def notify(self, ctx: PipelineContext, event: str) -> None:
         p = ctx.parsed

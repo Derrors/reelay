@@ -19,6 +19,7 @@ log = logging.getLogger("reelay.service")
 # 起草识别规则时交给 AI 的样例条数与每条的字数（试跑仍用全部样例）
 RULE_DRAFT_SAMPLES = 6
 RULE_SAMPLE_CHARS = 400
+SOURCE_FETCH_POLL_SEC = 0.5
 
 
 class SourceMixin(ServiceBase):
@@ -162,7 +163,7 @@ class SourceMixin(ServiceBase):
             fetch_id = self.store.request_source_fetch(bot, limit)
             deadline, problem = time.monotonic() + 25, "主进程没有及时响应"
             while time.monotonic() < deadline:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(SOURCE_FETCH_POLL_SEC)
                 row = self.store.source_fetch(fetch_id) or {}
                 if row.get("status") == "done":
                     return {"messages": row["messages"], "origin": "telegram", "problem": None}

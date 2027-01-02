@@ -85,7 +85,10 @@ def telethon(cfg: dict | None = None) -> dict | None:
 
 def _telethon_proxy(url: str) -> dict:
     parts = urllib.parse.urlsplit(url)
-    unquote = lambda value: urllib.parse.unquote(value) if value else None  # noqa: E731
+
+    def unquote(value):
+        return urllib.parse.unquote(value) if value else None
+
     return {"proxy_type": "http" if parts.scheme.lower() == "http" else "socks5", "addr": parts.hostname,
             "port": parts.port, "username": unquote(parts.username), "password": unquote(parts.password),
             "rdns": True}
@@ -109,7 +112,7 @@ def retire(close) -> None:
     def run() -> None:
         try:
             close()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     timer = threading.Timer(RETIRE_GRACE_SEC, run)
     timer.daemon = True
@@ -124,9 +127,13 @@ async def probe(url: str, services: list[str], *, tmdb_url: str, llm_url: str,
     """先确认代理本身连得上，再经代理逐项连一次（并发）：Telegram 用 Telethon 连数据中心（不登录），
     TMDB、AI 与 GitHub 发一个 HTTP 请求，服务器有回应（哪怕是未授权）就算连得上。url 已带密码；错误说明里去掉密码再返回。"""
     services = [s for s in services if s in SERVICES]
-    result = lambda service, error, started: {  # noqa: E731
-        "service": service, "label": SERVICES[service], "ok": error is None, "error": error,
-        "seconds": round(time.monotonic() - started, 1)}
+
+    def result(service, error, started):
+        return {
+            "service": service, "label": SERVICES[service], "ok": error is None, "error": error,
+            "seconds": round(time.monotonic() - started, 1),
+        }
+
     parts = urllib.parse.urlsplit(url)
     started = time.monotonic()
     try:
@@ -148,7 +155,7 @@ async def probe(url: str, services: list[str], *, tmdb_url: str, llm_url: str,
                 target = {"tmdb": f"{tmdb_url}/configuration", "ai": f"{llm_url}/models"}.get(service, GITHUB_PROBE)
                 await _probe_http(url, target)
             error = None
-        except Exception as exc:  # noqa: BLE001 - 原因交给用户判断（代理认证、规则或节点）
+        except Exception as exc:  # 原因交给用户判断（代理认证、规则或节点）
             error = _describe(exc, url)
         return result(service, error, started)
     return list(await asyncio.gather(*(one(s) for s in services)))

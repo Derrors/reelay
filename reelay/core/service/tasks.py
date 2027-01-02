@@ -188,7 +188,10 @@ class TaskOpsMixin(ServiceBase):
                 stored = self.pipeline.known_series(ctx)
                 work = works.of(ctx.parsed, ctx.meta.get("tmdb"))
                 owned = [(s, ep) for s, ep in pairs if ep in works.episodes(stored, work, s)]
-                rank_fn = lambda s, ep: incoming_pair_rank(ctx, s, ep)  # noqa: E731
+
+                def rank_fn(s, ep):
+                    return incoming_pair_rank(ctx, s, ep)
+
                 upgrade_pairs, _ = works.episode_upgrade_pairs(stored, work, owned, rank_fn)
                 if upgrade_pairs:
                     baseline_ranks = {
@@ -216,7 +219,7 @@ class TaskOpsMixin(ServiceBase):
         )
         try:
             self._suggest_subscription(ctx)
-        except Exception as exc:  # noqa: BLE001 - 订阅建议不影响批准
+        except Exception as exc:  # 订阅建议不影响批准
             log.warning("订阅建议生成失败：%s", exc)
 
     def task_actions(self, ctx: PipelineContext, *, subs: list[dict[str, Any]] | None = None,
@@ -281,7 +284,7 @@ class TaskOpsMixin(ServiceBase):
             except (ConflictError, NotFoundError) as exc:
                 results.append({"task_id": task_id, "ok": False, "error": str(exc), "stale": True})
                 continue
-            except Exception as exc:  # noqa: BLE001 - 逐条报告，不中断其余任务
+            except Exception as exc:  # 逐条报告，不中断其余任务
                 if not isinstance(exc, ValueError):
                     log.exception("批量操作 %s %s 出错", action, task_id)
                 results.append({"task_id": task_id, "ok": False, "error": str(exc) or type(exc).__name__,

@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import functools
 import re
+import threading
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -92,6 +94,7 @@ DISALLOWED_NODES = (nodes.Extends, nodes.Include, nodes.Import, nodes.FromImport
                     nodes.Macro, nodes.CallBlock, nodes.AssignBlock, nodes.FilterBlock, nodes.Call)
 
 
+@functools.lru_cache(maxsize=1)
 def _environment() -> ImmutableSandboxedEnvironment:
     env = ImmutableSandboxedEnvironment(undefined=StrictUndefined, autoescape=False,
                                          trim_blocks=True, lstrip_blocks=True,
@@ -105,7 +108,20 @@ def _environment() -> ImmutableSandboxedEnvironment:
     return env
 
 
+@functools.lru_cache(maxsize=128)
+def _compile_template(source: str):
+    return _environment().from_string(source)
+
+
+_VALIDATED_LOCK = threading.Lock()
+_VALIDATED_SOURCES: set[str] = set()
+
+
 def validate_template(source: str, label: str = "模板") -> None:
+    if isinstance(source, str):
+        with _VALIDATED_LOCK:
+            if source in _VALIDATED_SOURCES:
+                return
     if isinstance(source, str) and re.search(r"(?<!\{)\{\s*[A-Za-z_]\w*(?::[^{}]*)?\s*\}(?!\})", source):
         raise ValueError(f"{label}使用了单花括号占位符，请改用 Jinja2 写法，如 {{{{ title }}}}")
     if not isinstance(source, str) or not source.strip() or len(source) > 4000:
@@ -126,13 +142,17 @@ def validate_template(source: str, label: str = "模板") -> None:
     # 编译并用完整示例渲染，可同时捕获 StrictUndefined 与过滤器参数错误。
     for kind in ("movie", "tv"):
         render_path(source, sample_values(kind), label=label)
+    with _VALIDATED_LOCK:
+        if len(_VALIDATED_SOURCES) >= 256:
+            _VALIDATED_SOURCES.clear()
+        _VALIDATED_SOURCES.add(source)
 
 
 def render_path(source: str, values: dict[str, Any], *, label: str = "模板") -> str:
     """渲染出相对路径。每一段去掉首尾空格与末尾的点：115 等网盘（与 Windows 一样）改名时会自动去掉它们，
     计划里的名称须与网盘实际存下的一致，整理后读回核验才对得上（如片名「Alien.」）。"""
     try:
-        rendered = _environment().from_string(source).render(**values).strip()
+        rendered = _compile_template(source).render(**values).strip()
     except Exception as exc:
         raise ValueError(f"{label}渲染失败：{exc}") from exc
     if not rendered or len(rendered) > 2000 or "\\" in rendered or rendered.startswith("/"):

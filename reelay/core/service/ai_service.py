@@ -69,7 +69,7 @@ class AIServiceMixin(ServiceBase):
         client, _, key = self._llm_client_for(base_url, api_key)
         try:
             page = await asyncio.wait_for(client.models.list(), timeout=20)
-        except Exception as exc:  # noqa: BLE001 - 原因交给用户判断（地址、密钥或网关不支持列模型）
+        except Exception as exc:  # 原因交给用户判断（地址、密钥或网关不支持列模型）
             raise ConflictError(f"获取模型列表失败：{self._llm_error(exc, key)}") from None
         finally:
             await self._close_client(client)
@@ -100,7 +100,7 @@ class AIServiceMixin(ServiceBase):
         started = time.monotonic()
         try:
             response = await client.chat.completions.create(**params, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {"ok": False, "model": model, "error": self._llm_error(exc, key),
                     "effort_rejected": ai.effort_rejected(exc), "seconds": round(time.monotonic() - started, 1)}
         usage = getattr(response, "usage", None)

@@ -57,27 +57,30 @@ class TestFileLock(unittest.TestCase):
         self.assertTrue(result.get("got"))
 
     def test_kernel_releases_when_holder_process_exits(self):
-        # 子进程持有锁 1.2s 后退出：期间父进程非阻塞拿不到；退出后自动释放可重获。
+        # 子进程持锁后通知父进程；期间父进程非阻塞拿不到；子进程退出后内核自动释放可重获。
         code = (
-            "import sys, time; from reelay.core import filelock;"
+            "import sys; from reelay.core import filelock;"
             "h = filelock.hold(sys.argv[1]); assert h is not None;"
-            "time.sleep(1.2)"
+            "print('LOCKED', flush=True); sys.stdin.read()"
         )
-        proc = subprocess.Popen([sys.executable, "-c", code, str(self.target)])
+        proc = subprocess.Popen(
+            [sys.executable, "-c", code, str(self.target)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
         try:
-            # 轮询等待子进程持锁：非阻塞 hold 返回 None 即竞争成功；拿到的探测句柄立即关闭。
-            contended = False
-            deadline = time.time() + 5
-            while time.time() < deadline:
-                probe = filelock.hold(self.target)
-                if probe is None:
-                    contended = True
-                    break
+            self.assertEqual(proc.stdout.readline().strip(), "LOCKED")
+            probe = filelock.hold(self.target)
+            if probe is not None:
                 probe.close()
-                time.sleep(0.1)
-            self.assertTrue(contended, "子进程持锁期间父进程应无法获得")
+            self.assertIsNone(probe, "子进程持锁期间父进程应无法获得")
         finally:
+            if proc.stdin is not None:
+                proc.stdin.close()
             proc.wait(timeout=10)
+            if proc.stdout is not None:
+                proc.stdout.close()
         self.assertEqual(proc.returncode, 0)
         # 进程退出后内核自动释放，无需显式解锁
         handle = filelock.hold(self.target)

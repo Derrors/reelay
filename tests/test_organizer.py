@@ -326,6 +326,8 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
         import tempfile
         from pathlib import Path
         from reelay.core.store import Store
+        from tests.fakes import fast_store_pragmas
+        self.enterContext(fast_store_pragmas())
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.store = Store(Path(temp.name) / "t.db")

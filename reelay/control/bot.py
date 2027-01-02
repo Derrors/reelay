@@ -181,7 +181,7 @@ class ControlBot:
                 scope=types.BotCommandScopeDefault(), lang_code="",
                 commands=[types.BotCommand(command=name, description=text) for name, text in manage.COMMAND_MENU])),
                 telegram.CONNECT_TIMEOUT)
-        except Exception as exc:  # noqa: BLE001 - 命令菜单只是方便输入
+        except Exception as exc:  # 命令菜单只是方便输入
             log.warning("设置控制 bot 命令菜单失败：%s", exc)
 
     def _register_handlers(self, c, events) -> None:
@@ -649,7 +649,7 @@ class ControlBot:
         """对话：返回 (回复文字, 按钮)；有待确认的写操作时附「执行 / 取消」按钮。"""
         try:
             reply = await self.assistant.handle(text, chat=chat)
-        except Exception as exc:  # noqa: BLE001 - 对话失败不影响命令与审批按钮
+        except Exception as exc:  # 对话失败不影响命令与审批按钮
             log.warning("对话助手出错：%s", exc)
             return f"出错了（{type(exc).__name__}），请稍后再试或使用 /help 里的命令。", None
         if not reply.plan_id:
@@ -670,8 +670,10 @@ class ControlBot:
         if not buttons or not self._Button:
             return None
         rows = buttons if isinstance(buttons[0], list) else [buttons]
-        make = lambda label, data: (self._Button.url(label, data) if data.startswith("https://")  # noqa: E731
-                                    else self._Button.inline(label, data.encode()))
+
+        def make(label, data):
+            return self._Button.url(label, data) if data.startswith("https://") else self._Button.inline(label, data.encode())
+
         return [[make(label, data) for label, data in row] for row in rows if row]
 
     async def send(self, text: str, buttons=None, chat=None, html: bool = False, photo: str | None = None,
@@ -696,7 +698,7 @@ class ControlBot:
             try:
                 return await self._client.send_file(target, photo, caption=text, buttons=self._buttons(buttons),
                                                     parse_mode=mode)
-            except Exception as exc:  # noqa: BLE001 - 海报只是锦上添花，媒体本身不支持时改发文字
+            except Exception as exc:  # 海报只是锦上添花，媒体本身不支持时改发文字
                 # 限流（FloodWait 带 seconds）或连接/超时类传输错误：请求结果不明，不能立刻再发一条文字
                 # （会放大限流且可能重复）；直接上抛交给 Outbox 按 retry_after/退避重试整条通知。
                 if getattr(exc, "seconds", None) is not None or isinstance(
@@ -741,7 +743,7 @@ class ControlBot:
             try:
                 await self.sync_cards()
                 reported = None
-            except Exception as exc:  # noqa: BLE001 - 连不上 Telegram 等：下次再改
+            except Exception as exc:  # 连不上 Telegram 等：下次再改
                 if str(exc) != reported:
                     log.warning("同步审批卡片失败：%s", exc)
                 reported = str(exc)
@@ -764,7 +766,7 @@ class ControlBot:
                 try:
                     await self._client.run_until_disconnected()
                     reason = "连接已断开"
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     error, reason = exc, f"{type(exc).__name__}：{telegram.describe(exc)}"
                 delay = telegram.retry_delay(error, backoff.next_delay())  # 连上又断开时逐次拉长；被限流时遵守它要求的时间
                 log.info("控制 bot 与 Telegram 断开（%s），%.0f 秒后重新连接", reason, delay)

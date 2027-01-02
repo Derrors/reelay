@@ -105,7 +105,9 @@ def facts(ctx: PipelineContext, *, stored: dict | list, versions: dict, subscrib
         out.update(seasons=seasons, episodes=[list(x) for x in pairs], stored_episodes=[list(x) for x in have],
                    new_episodes=[list(x) for x in pairs if x not in have_set])
         # 按逐集画质证据与最新外部库动态判断是否为更高画质洗版，避免修改清晰度或混集分享误报
-        rank_fn = lambda s, ep: incoming_pair_rank(ctx, s, ep)  # noqa: E731
+        def rank_fn(s, ep):
+            return incoming_pair_rank(ctx, s, ep)
+
         upgrade_pairs, low_rank = (
             works.episode_upgrade_pairs(stored, work, owned_pairs, rank_fn)
             if p.title and owned_pairs

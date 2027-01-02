@@ -6,6 +6,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
+from typing import ClassVar
 
 import yaml
 
@@ -156,7 +157,7 @@ class TestConfigBlocks(WebCase):
 
 
 class TestSettingsApi(WebCase):
-    SECRETS = {"tmdb_api_key": "tmdb-key"}
+    SECRETS: ClassVar[dict[str, str]] = {"tmdb_api_key": "tmdb-key"}
 
     def test_secrets_are_set_but_never_returned(self):
         body = self.client.get("/api/config").json()
@@ -218,7 +219,7 @@ class TestSettingsApi(WebCase):
 
 
 class TestLlmSettings(WebCase):
-    SECRETS = {"tmdb_api_key": "tmdb-key"}
+    SECRETS: ClassVar[dict[str, str]] = {"tmdb_api_key": "tmdb-key"}
 
     def test_model_list_and_connection_test_use_the_form_values(self):
         from reelay.core import ai

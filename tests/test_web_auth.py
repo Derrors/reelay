@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 import time
 from unittest.mock import patch
+from typing import ClassVar
 
 from reelay.core.contracts import ParsedResource, TaskState
 
@@ -11,7 +12,7 @@ from tests.fakes import LOCAL, SHARE, TestClient, WebCase, message
 
 
 class TestWebAuthGuard(WebCase):
-    SECRETS = {"web_password": "pw"}
+    SECRETS: ClassVar[dict[str, str]] = {"web_password": "pw"}
 
     def api_routes(self):
         def walk(routes):  # include_router 后的子路由挂在 original_router 下
@@ -85,7 +86,7 @@ class TestWebAuthGuard(WebCase):
             async with httpx2.AsyncClient(transport=transport, base_url=LOCAL) as client:
                 pending = [asyncio.create_task(client.post("/api/auth/login", json={"password": f"x{i}"}))
                            for i in range(20)]
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(0.05)
                 gate.set()
                 return [r.status_code for r in await asyncio.gather(*pending)]
 
@@ -107,7 +108,7 @@ class TestWebAuthGuard(WebCase):
             with lock:
                 running[0] += 1
                 peak[0] = max(peak[0], running[0])
-            time.sleep(0.1)
+            time.sleep(0.03)
             with lock:
                 running[0] -= 1
             return False
@@ -153,7 +154,7 @@ class TestWebAuthGuard(WebCase):
             return first, sorted(t.result().status_code for t in pending)
 
         with (patch.object(secret_store.current(), "check_password", side_effect=slow_check),
-              patch.object(auth, "LOGIN_QUEUE_TIMEOUT", 0.2)):
+              patch.object(auth, "LOGIN_QUEUE_TIMEOUT", 0.05)):
             first, codes = asyncio.run(burst())
         self.assertEqual(first, [503])  # 排在名额之外的那个先被拒绝
         self.assertEqual(codes, [401] * auth.LOGIN_CONCURRENCY + [503])
@@ -166,9 +167,15 @@ class TestWebAuthGuard(WebCase):
         from reelay.core import secret_store
         from reelay.web import auth
         gate, real = threading.Event(), secret_store.current().check_password
+        entered, full = [0], threading.Event()
+        lock = threading.Lock()
 
         def check(password):
             if password == "hog":
+                with lock:
+                    entered[0] += 1
+                    if entered[0] >= auth.LOGIN_CONCURRENCY:
+                        full.set()
                 gate.wait(5)
                 return False
             return real(password)
@@ -181,7 +188,8 @@ class TestWebAuthGuard(WebCase):
                                           base_url=LOCAL)
             hogs = [asyncio.create_task(client(f"10.0.0.{i}").post("/api/auth/login", json={"password": "hog"}))
                     for i in range(auth.LOGIN_CONCURRENCY)]
-            await asyncio.sleep(0.2)
+            while not full.is_set():
+                await asyncio.sleep(0.005)
             me = client("192.168.1.50")
             turned_away = [(await me.post("/api/auth/login", json={"password": "pw"})).status_code
                            for _ in range(auth.LOGIN_MAX_FAILURES + 1)]
@@ -190,7 +198,7 @@ class TestWebAuthGuard(WebCase):
             return turned_away, (await me.post("/api/auth/login", json={"password": "pw"})).status_code
 
         with (patch.object(secret_store.current(), "check_password", side_effect=check),
-              patch.object(auth, "LOGIN_QUEUE_TIMEOUT", 0.05)):
+              patch.object(auth, "LOGIN_QUEUE_TIMEOUT", 0.02)):
             turned_away, after = asyncio.run(scenario())
         self.assertEqual(turned_away, [503] * (auth.LOGIN_MAX_FAILURES + 1))
         self.assertEqual(after, 200)
@@ -240,9 +248,15 @@ class TestWebAuthGuard(WebCase):
         from reelay.core import secret_store
         from reelay.web import auth
         gate, real = threading.Event(), secret_store.current().check_password
+        entered, full = [0], threading.Event()
+        lock = threading.Lock()
 
         def check(password):
             if password == "hog":
+                with lock:
+                    entered[0] += 1
+                    if entered[0] >= auth.LOGIN_CONCURRENCY:
+                        full.set()
                 gate.wait(5)
                 return False
             return real(password)
@@ -255,11 +269,12 @@ class TestWebAuthGuard(WebCase):
                                           base_url=LOCAL)
             hogs = [asyncio.create_task(client(f"10.0.0.{i}").post("/api/auth/login", json={"password": "hog"}))
                     for i in range(auth.LOGIN_CONCURRENCY)]
-            await asyncio.sleep(0.2)
+            while not full.is_set():
+                await asyncio.sleep(0.005)
             me = client("192.168.1.60")
             for _ in range(auth.LOGIN_MAX_FAILURES + 1):
                 pending = asyncio.create_task(me.post("/api/auth/login", json={"password": "pw"}))
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.01)
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
             gate.set()
@@ -452,7 +467,7 @@ class TestLocalOnlyAndCrossSite(WebCase):
 
 
 class TestMountedUnderPrefix(WebCase):
-    SECRETS = {"web_password": "pw"}
+    SECRETS: ClassVar[dict[str, str]] = {"web_password": "pw"}
     ROOT_PATH = "/reelay"
 
     def test_prefix_does_not_bypass_the_guard(self):
@@ -532,7 +547,7 @@ class TestNoPasswordAccess(WebCase):
 
 
 class TestSessionCookie(WebCase):
-    SECRETS = {"web_password": "pw"}
+    SECRETS: ClassVar[dict[str, str]] = {"web_password": "pw"}
 
     def test_secure_only_over_https(self):
         cookie = self.client.post("/api/auth/login", json={"password": "pw"}).headers["set-cookie"]

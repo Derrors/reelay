@@ -100,7 +100,7 @@ class Assistant:
                     # 网关偶尔卡住不返回，超时也不能太长
                     response, started = await ai.request(client, purpose="assistant", model=model, messages=messages,
                                                          tools=TOOLS, temperature=0, timeout=60)
-                except Exception as exc:  # noqa: BLE001 - 只回报类别，不暴露 SDK 异常正文
+                except Exception as exc:  # 只回报类别，不暴露 SDK 异常正文
                     return Reply(f"AI 暂时不可用（{type(exc).__name__}），请稍后再试或使用命令。")
                 ai.record("assistant", model, started, outcome="ok", usage=getattr(response, "usage", None))
                 message = response.choices[0].message
@@ -123,7 +123,7 @@ class Assistant:
                                       "note": "已列入待确认操作，用户确认后才会执行"}
                         else:
                             result = await self.tools.call(name, args)
-                    except Exception as exc:  # noqa: BLE001 - 错误交回模型，由它向用户说明
+                    except Exception as exc:  # 错误交回模型，由它向用户说明
                         result = {"ok": False, "error": str(exc)[:300]}
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": _compact(result)})
         if answer is None:
@@ -160,7 +160,7 @@ class Assistant:
         for action, label in zip(plan["actions"], plan["labels"], strict=True):
             try:
                 lines.append(await self._run(action, label))
-            except Exception as exc:  # noqa: BLE001 - 一项失败不影响其余各项，也要给用户回复
+            except Exception as exc:  # 一项失败不影响其余各项，也要给用户回复
                 log.warning("对话助手执行失败（%s）：%s", label, exc, exc_info=True)
                 lines.append(f"❌ 没有完成：{label}（{agent_tools.scrub(str(exc))[:200] or type(exc).__name__}）")
         return "\n".join(lines)
