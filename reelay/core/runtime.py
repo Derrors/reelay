@@ -109,7 +109,7 @@ class Services:
         for method in self._registry.capabilities(capability, get_config()):
             try:
                 value = method(*args, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - 外部扩展失败隔离
+            except Exception as exc:  # 外部扩展失败隔离
                 log.warning("调用扩展能力 %s 失败（已隔离）：%s", capability, exc)
                 continue
             if value is not None:
@@ -168,22 +168,10 @@ class Services:
                     res = await res
                 if res is False:
                     all_fresh = False
-            except Exception as exc:  # noqa: BLE001 - 外部扩展失败隔离，但标记本轮外部库存不可信
+            except Exception as exc:  # 外部扩展失败隔离，但标记本轮外部库存不可信
                 log.warning("刷新外部影视库失败（已隔离）：%s", exc)
                 all_fresh = False
         return all_fresh
-
-    def external_libraries_unavailable(self, *, for_movie: bool = False, for_episode: bool = False) -> bool:
-        """是否存在已启用且参与当前去重策略的外部影视库尚未就绪/对应配置代次不可用。"""
-        for snap in self.external_libraries():
-            if not snap.get("unavailable"):
-                continue
-            policy = snap.get("policy") or {}
-            if for_movie and policy.get("movie_policy", "skip_same_or_lower") != "off":
-                return True
-            if for_episode and bool(policy.get("dedup_episodes", True)):
-                return True
-        return False
 
     def active_task_configs(self) -> list[dict[str, Any]]:
         """所有尚未终结的任务引用的配置快照，供外部库 GC 保留对应索引代次。"""

@@ -14,6 +14,7 @@ import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay.core import ai, proxy, runtime, secret_store, tmdb
 from reelay.core.config import normalize_config
@@ -32,7 +33,7 @@ class FakeProxy:
         seen = self.seen = []
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 seen.append((self.path, self.headers.get("Proxy-Authorization")))
                 data = json.dumps(body).encode()
                 self.send_response(status)
@@ -46,7 +47,7 @@ class FakeProxy:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def close(self):
         self.server.shutdown()
@@ -206,8 +207,8 @@ class TestTelegramClientsUseTheProxy(unittest.IsolatedAsyncioTestCase):
 
 
 class TestProxySettingsApi(WebCase):
-    SECRETS = {"proxy_password": "old-pw"}
-    CONFIG = {**WebCase.CONFIG, "proxy": {"url": "http://me@10.0.0.2:7890"}}
+    SECRETS: ClassVar[dict[str, str]] = {"proxy_password": "old-pw"}
+    CONFIG: ClassVar[dict[str, Any]] = {**WebCase.CONFIG, "proxy": {"url": "http://me@10.0.0.2:7890"}}
 
     def save_proxy(self, **changes):
         cfg = self.client.get("/api/config").json()

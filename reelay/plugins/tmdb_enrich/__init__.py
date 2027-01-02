@@ -132,7 +132,7 @@ class TmdbEnrich:
             p.raw_fields["rating"] = round(float(hit["vote_average"]), 1)
         try:
             extra = await asyncio.to_thread(tmdb.details, hit["_kind"], hit["id"], language=language, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - 语言与主演只用于展示，拿不到不影响识别
+        except Exception as exc:  # 语言与主演只用于展示，拿不到不影响识别
             log.warning("TMDB 条目详情查询失败：%s", exc)
             extra = {}
         for key in ("languages", "cast", "rating"):

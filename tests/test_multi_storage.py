@@ -203,8 +203,8 @@ class TestMultiStorageDecoupling(PipelineCase):
         self.store.finish_transfer(ctx)
         self.assertTrue(self.store.saved_share("cloudx:share_xyz", "folder_media_root", "cloudx"))
         self.assertEqual(
-            self.store.stored_episode_pairs({"title": "云盘剧", "year": 2026, "tmdb": None}, "folder_media_root", "cloudx"),
-            [[1, 1]],
+            sorted(self.store.stored_episode_owners({"title": "云盘剧", "year": 2026, "tmdb": None}, "folder_media_root", "cloudx")),
+            [(1, 1)],
         )
         series = self.store.stored_series()
         self.assertEqual(len(series), 1)
@@ -367,6 +367,28 @@ class TestProviderRoutes(unittest.TestCase):
         paths = {route.path for route in api.routes}
         self.assertIn("/api/auth115/status", paths)
         self.assertIn("/api/auth115/cookie/qr", paths)
+
+    def test_drive_entry_supports_integer_numeric_and_string_ids(self):
+        from reelay.providers.storage.selection import drive_entry
+
+        int_entry = drive_entry({"id": 1001, "name": "a.mkv", "is_dir": False, "size": 2048, "sha1": "abc", "parent_id": 10})
+        self.assertEqual(int_entry, {"id": 1001, "name": "a.mkv", "is_dir": False, "size": 2048, "sha1": "abc", "parent_id": 10})
+        self.assertIs(type(int_entry["id"]), int)
+        self.assertIs(type(int_entry["parent_id"]), int)
+
+        num_str_entry = drive_entry({"id": "2002", "name": "Season 01", "is_directory": True, "parent_id": "20"})
+        self.assertEqual(num_str_entry, {"id": 2002, "name": "Season 01", "is_dir": True, "size": None, "sha1": None, "parent_id": 20})
+        self.assertIs(type(num_str_entry["id"]), int)
+        self.assertIs(type(num_str_entry["parent_id"]), int)
+
+        str_entry = drive_entry({"id": "file_abc-01", "name": "ep1.mkv", "is_dir": False, "size": 512, "parent_id": "folder_root"})
+        self.assertEqual(str_entry, {"id": "file_abc-01", "name": "ep1.mkv", "is_dir": False, "size": 512, "sha1": None, "parent_id": "folder_root"})
+        self.assertIs(type(str_entry["id"]), str)
+        self.assertIs(type(str_entry["parent_id"]), str)
+
+        missing_parent = drive_entry({"id": "gdrive_xyz", "name": "root", "is_dir": True, "parent_id": None})
+        self.assertEqual(missing_parent["id"], "gdrive_xyz")
+        self.assertEqual(missing_parent["parent_id"], 0)
 
 
 if __name__ == "__main__":

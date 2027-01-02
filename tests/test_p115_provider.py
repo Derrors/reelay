@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from typing import Any, ClassVar
 
 from p115client import check_response
 from urllib3_future.exceptions import MaxRetryError, NewConnectionError
@@ -37,7 +38,7 @@ def sdk_error(resp):
     """真实 SDK 对这份失败回应抛出的异常。"""
     try:
         check_response(dict(resp))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return exc
     raise AssertionError(f"不是失败的回应：{resp}")
 
@@ -182,7 +183,7 @@ class TestAuthPauseMatchesProbe(unittest.TestCase):
             for operation in operations:
                 try:
                     operation()
-                except Exception as exc:  # noqa: BLE001 - 与 Worker 一样只看错误文字
+                except Exception as exc:  # 与 Worker 一样只看错误文字
                     errors.append(str(exc))
                     if not storage.is_auth_failure(str(exc)):
                         continue
@@ -383,7 +384,7 @@ class TestRiskIsBusyAtOnce(unittest.TestCase):
     """触发风控的那一次请求（911、HTTP 429 / 405）与冷却期间被挡下的请求一样抛 StorageBusy，只读接口也不例外：
     原样抛 115 的错误会让准备转存白白消耗重试次数，让整理、放弃、核验转人工。"""
 
-    RISKS = {
+    RISKS: ClassVar[dict[str, Any]] = {
         "请验证账号（911）": {"state": False, "errno": 911, "error": "请验证账号"},
         "HTTP 429": http_error(429),
         "HTTP 405": http_error(405),
@@ -516,6 +517,8 @@ class TestWebProbeHeartbeats(unittest.TestCase):
         from reelay.core.runtime import Services
         from reelay.core.store import Store
         from reelay.providers.storage import p115_routes
+        from tests.fakes import fast_store_pragmas
+        self.enterContext(fast_store_pragmas())
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.store = Store(Path(tmp.name) / "tasks.db")

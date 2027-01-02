@@ -5,7 +5,7 @@ import unittest
 import json
 from unittest.mock import patch
 
-from reelay.core.contracts import TaskState
+from reelay.core.contracts import MAX_AUTO_RETRIES, TaskState
 
 from tests.fakes import FakeAI, ServiceCase, deliver_all, tv_ctx
 
@@ -64,8 +64,18 @@ class TestFailureExplainer(ServiceCase):
         self.store.save_task(ctx, error="转存准备失败：ConnectionError")
         self.assertEqual((await self.run_on(ctx))["action"], "retry")
         self.assertEqual(self.notices(), [])
-        for _ in range(4):
-            self.store.bump_retry(ctx.task_id)
+        err = "转存准备失败：ConnectionError"
+        for _ in range(MAX_AUTO_RETRIES):
+            self.store.schedule_retry(
+                ctx.task_id, TaskState.QUEUED, max_retries=MAX_AUTO_RETRIES, delay_for=lambda _: 0, error=err,
+            )
+            self.store.set_state(ctx.task_id, TaskState.FAILED, error=err)
+        self.assertEqual(
+            self.store.schedule_retry(
+                ctx.task_id, TaskState.QUEUED, max_retries=MAX_AUTO_RETRIES, delay_for=lambda _: 0, error=err,
+            ),
+            (MAX_AUTO_RETRIES + 1, False),
+        )
         self.assertIn("自动重试 4 次后仍失败", (await self.run_on(ctx))["text"])
         self.assertEqual(len(self.notices()), 1)
 

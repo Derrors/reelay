@@ -7,6 +7,7 @@ import time
 import types
 import unittest
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay.core import runtime
 from reelay.core.contracts import Decision, ParsedResource, TaskState
@@ -137,7 +138,10 @@ class TestShareProbe(PipelineCase):
     async def probe(self, ctx, describe):
         from reelay.plugins import share_probe
         hook = share_probe.ShareProbe()
-        inspect = lambda parsed, read: describe(parsed) if read else {"status": "available"}  # noqa: E731
+
+        def inspect(parsed, read):
+            return describe(parsed) if read else {"status": "available"}
+
         with self.storage_scope(inspect):
             self.assertTrue(await hook.run(ctx))
             return hook.needs_refresh(ctx)
@@ -294,7 +298,10 @@ class TestShareProbe(PipelineCase):
         ctx.parsed, ctx.state = self.parsed, TaskState.PENDING_APPROVAL
         self.store.save_task(ctx)
         pipeline = self.pipeline(registry=discover())
-        gone = lambda self, parsed, *, describe: {"status": "unavailable", "note": "分享无法访问：访问码错误"}  # noqa: E731
+
+        def gone(self, parsed, *, describe):
+            return {"status": "unavailable", "note": "分享无法访问：访问码错误"}
+
         with patch("reelay.providers.storage.P115Storage.ready", lambda self: True), \
                 patch("reelay.providers.storage.P115Storage.inspect_share", gone):
             self.assertEqual(await pipeline.refresh_metadata(), 1)
@@ -368,7 +375,7 @@ class TestShareCheck(unittest.TestCase):
 
 class TestMultiSeasonAndShareProbe(ServiceCase):
     """与「跨多季的合集按季转存」「消息没写集数时读取分享」配合：订阅放行、建议、推荐版本与「追这部剧」。"""
-    SUBSCRIPTIONS = [{"title": "剧", "season": 2, "tmdbid": 100}]
+    SUBSCRIPTIONS: ClassVar[list[dict[str, Any]]] = [{"title": "剧", "season": 2, "tmdbid": 100}]
 
     def probed(self, pairs, msg_id="1", status="ok", **fields):
         """消息没写季集、由 share_probe 读出（季, 集）的剧集。"""

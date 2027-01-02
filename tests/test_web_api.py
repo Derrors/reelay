@@ -5,6 +5,7 @@ import asyncio
 import time
 import unittest
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay.core import secret_store
 from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage, TaskState
@@ -182,7 +183,7 @@ class TestManagementApi(WebCase):
 @unittest.skipIf(TestClient is None, "未安装 web 可选依赖")
 class TestConsoleApi(WebCase):
     """新管理台用到的聚合接口：收件箱、带媒体字段的任务列表、扩展目录去重。"""
-    CONFIG = {"save_dirs": {"默认": "1", "剧集": "2"}, "defaults": {"save_to": "默认"}}
+    CONFIG: ClassVar[dict[str, Any]] = {"save_dirs": {"默认": "1", "剧集": "2"}, "defaults": {"save_to": "默认"}}
 
     def setUp(self):
         super().setUp()
@@ -286,7 +287,7 @@ class TestConsoleApi(WebCase):
         done("r4", "合集剧", [("22", 4)], media_type="tv", size="4 GB", episodes=(2,),
              conflicts=[{"target": "合集剧/E02.mkv", "action": "upgrade", "existing_id": "21"},
                         {"target": "x", "action": "skip", "existing_id": "20"}])  # 保留旧文件的不算替换
-        self.assertEqual(store.replaced_file_ids(), {"10", "21"})
+        self.assertEqual(store.replaced_file_keys(), {("p115", "10"), ("p115", "21")})
         groups = {g["title"]: g for g in self.client.get("/api/library").json()["groups"]}
         self.assertEqual((groups["空枪"]["tasks"], groups["空枪"]["files"], round(groups["空枪"]["bytes"] / 1024 ** 3)),
                          (1, ["空枪/空枪 11.mkv"], 32))

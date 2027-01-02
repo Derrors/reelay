@@ -12,6 +12,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
+from typing import ClassVar
 
 from urllib.error import HTTPError
 
@@ -33,7 +34,7 @@ def sdk_error(resp):
     """真实 SDK（p115client.check_response）对这份失败回应抛出的异常。"""
     try:
         sdk_check_response(dict(resp))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return exc
     raise AssertionError(f"不是失败的回应：{resp}")
 
@@ -44,9 +45,9 @@ def connect_refused():
 
 
 class FakeOpenClient:
-    last_instances: list["FakeOpenClient"] = []
+    last_instances: ClassVar[list["FakeOpenClient"]] = []
     fail: Exception | None = None
-    calls: list[tuple] = []
+    calls: ClassVar[list[tuple]] = []
 
     def __init__(self, access_token="", refresh_token="", app_id=0, console_qrcode=True):
         self.access_token = access_token
@@ -83,7 +84,7 @@ class FakeOpenClient:
     def refresh_access_token(self, async_=False, **kw):
         return {"access_token": "new-a", "refresh_token": "new-r"}
 
-    refreshes: list[str] = []
+    refreshes: ClassVar[list[str]] = []
 
     @staticmethod
     def login_refresh_token_open(refresh_token, **kw):
@@ -144,6 +145,8 @@ def install_fake_p115(store: auth115.CredentialStore) -> tuple[FakeCookieClient,
 
 class TestCredentialStore(unittest.TestCase):
     def setUp(self):
+        from tests.fakes import fast_fsync
+        self.enterContext(fast_fsync())
         self.tmp = tempfile.TemporaryDirectory()
         self.cred = Path(self.tmp.name) / "creds.json"
         self.env = patch.dict(os.environ, {}, clear=True)
@@ -694,6 +697,8 @@ class TestCredentialStoreFailures(unittest.TestCase):
     """凭证中心在真实失败形状下的行为：state 为 0、HTTP 401、连接没建立、目标不存在、风控、冷却期间探活。"""
 
     def setUp(self):
+        from tests.fakes import fast_fsync
+        self.enterContext(fast_fsync())
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cred = Path(self.tmp.name) / "creds.json"

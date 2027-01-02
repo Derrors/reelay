@@ -12,7 +12,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 from reelay.control.bot import ControlBot
@@ -23,6 +23,7 @@ from reelay.core.pipeline import Pipeline
 from reelay.core.registry import Registry, discover
 from reelay.core.service import ManagementService
 from reelay.core.store import Store
+from reelay.core.store.base import Database
 
 try:
     from fastapi.testclient import TestClient
@@ -136,6 +137,30 @@ class FakeAI:
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=usage)
 
 
+def _fast_init_pragmas(self: Database) -> None:
+    """仅测试夹具使用的临时库 PRAGMA：在切换 WAL 前关闭 synchronous 以省去每次事务 fsync（不改变生产默认）。"""
+    cur = self._conn
+    cur.execute("PRAGMA busy_timeout=5000;")
+    cur.execute("PRAGMA synchronous=OFF;")
+    cur.execute("PRAGMA journal_mode=WAL;")
+    cur.execute("PRAGMA foreign_keys=ON;")
+
+
+def fast_store_pragmas():
+    """测试作用域内加速临时 SQLite Store，不改动生产代码的 PRAGMA synchronous=FULL 默认配置。"""
+    return patch.object(Database, "_init_pragmas", _fast_init_pragmas)
+
+
+def fast_pbkdf2(rounds: int = 1_000):
+    """测试作用域内降低 Web 密码 PBKDF2 迭代轮数，不改动生产默认 200_000 轮。"""
+    return patch.object(secret_store, "_PBKDF2_ROUNDS", rounds)
+
+
+def fast_fsync():
+    """测试作用域内跳过临时目录文件的 os.fsync，避免实盘 /tmp 反复刷盘拖慢单测。"""
+    return patch("os.fsync", lambda _fd: None)
+
+
 class _Isolated:
     """清空环境变量；AI 瞬时错误重试不真的等待；读取 telegra.ph 页面默认离线；TMDB 条目详情默认返回空、检查更新视为连不上 GitHub（不联网）。"""
 
@@ -143,9 +168,15 @@ class _Isolated:
         env = patch.dict(os.environ, {}, clear=True)
         env.start()
         self.addCleanup(env.stop)
-        for patcher in (patch("reelay.core.ai.RETRY_DELAY", 0), patch.object(tmdb, "details", return_value={}),
-                        patch("reelay.plugins.update_check.releases.fetch_latest", side_effect=OSError("offline")),
-                        patch("reelay.plugins.telegraph_links._get_json", side_effect=OSError("offline"))):
+        for patcher in (
+            fast_store_pragmas(),
+            fast_pbkdf2(),
+            fast_fsync(),
+            patch("reelay.core.ai.RETRY_DELAY", 0),
+            patch.object(tmdb, "details", return_value={}),
+            patch("reelay.plugins.update_check.releases.fetch_latest", side_effect=OSError("offline")),
+            patch("reelay.plugins.telegraph_links._get_json", side_effect=OSError("offline")),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
         temp = tempfile.TemporaryDirectory()
@@ -169,8 +200,8 @@ class PipelineCase(_Isolated, unittest.IsolatedAsyncioTestCase):
 class ServiceCase(_Isolated, unittest.IsolatedAsyncioTestCase):
     """完整的内置注册目录、管线与管理服务；LLM 解析器换成 FakeAI，配置同时写进文件（管理端会按文件重载）。"""
 
-    CFG = {"save_dirs": {"剧集": "2", "默认": "3", "动漫": "4", "电影": "5"}, "defaults": {"save_to": "默认"}}
-    SUBSCRIPTIONS: list[dict] = []  # 用例开始前已有的订阅（用户数据在数据库里，不在配置里）
+    CFG: ClassVar[dict[str, Any]] = {"save_dirs": {"剧集": "2", "默认": "3", "动漫": "4", "电影": "5"}, "defaults": {"save_to": "默认"}}
+    SUBSCRIPTIONS: ClassVar[list[dict[str, Any]]] = []  # 用例开始前已有的订阅（用户数据在数据库里，不在配置里）
 
     def setUp(self):
         self.root = self.isolate()
@@ -208,15 +239,22 @@ class WebCase(unittest.TestCase):
     （如在 root/frontend 放前端文件）。ROOT_PATH 模拟挂在反向代理的路径前缀下。
     """
 
-    CONFIG: dict = {"save_dirs": {"默认": "0"}, "defaults": {"save_to": "默认"}}
-    SECRETS: dict = {}
+    CONFIG: ClassVar[dict[str, Any]] = {"save_dirs": {"默认": "0"}, "defaults": {"save_to": "默认"}}
+    SECRETS: ClassVar[dict[str, str]] = {}
     ROOT_PATH = ""
+    ENABLE_MCP: ClassVar[bool] = False
 
     def setUp(self):
         from reelay.web import create_app
         env = patch.dict(os.environ, {}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        patchers = [fast_store_pragmas(), fast_pbkdf2(), fast_fsync()]
+        if not self.ENABLE_MCP:
+            patchers.append(patch("reelay.mcp_server.http_endpoint", return_value=None))
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         previous_dir, previous_secrets = paths.configured_data_dir(), secret_store.current()

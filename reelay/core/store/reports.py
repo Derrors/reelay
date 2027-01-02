@@ -116,11 +116,6 @@ class ReportRepository(TaskRepository):
             (done, done, done)) if r[1] is not None))
 
     @_locked
-    def replaced_file_ids(self) -> frozenset[str]:
-        """兼容接口：返回不含命名空间的已移除文件 ID 集合（媒体库汇总应优先使用 ``replaced_file_keys``）。"""
-        return frozenset(fid for _, fid in self.replaced_file_keys())
-
-    @_locked
     def title_media_types(self) -> dict[str, str]:
         """已入库片名 → 识别出的媒体类型（追更提醒显示类型图标用）。结果共享，调用方只读。"""
         return self._cached("title_media_types", lambda: {r["title"]: r["media_type"] for r in self._conn.execute(

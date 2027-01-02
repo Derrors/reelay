@@ -26,9 +26,8 @@ class TestEntrypoints(unittest.TestCase):
         self.assertEqual(calls, [("ensure_config", data / paths.CONFIG_NAME), ("use", data)])
 
     def test_web_main_reads_host_and_port_from_env_file(self):
-        try:
-            import uvicorn  # noqa: F401
-        except ImportError:  # pragma: no cover
+        import importlib.util
+        if importlib.util.find_spec("uvicorn") is None:  # pragma: no cover
             self.skipTest("未安装 web 可选依赖")
         from reelay import web
         from reelay.core import paths
@@ -117,8 +116,9 @@ class TestMainProcess(unittest.IsolatedAsyncioTestCase):
 class TestDryRun(unittest.IsolatedAsyncioTestCase):
     async def test_dry_run_passes_its_smoke_check(self):
         from reelay import main as entry
+        from tests.fakes import fast_fsync, fast_store_pragmas
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with fast_store_pragmas(), fast_fsync(), contextlib.redirect_stdout(output):
             self.assertEqual(await entry._run_dry(), 0)
         self.assertIn("PASS", output.getvalue())
 

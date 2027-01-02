@@ -247,26 +247,34 @@ class TestStoreMaintenance(PipelineCase):
         要用真的进程：同一进程里的线程复现不了（去掉初始化锁后这里几乎每轮都失败）。"""
         import subprocess
         import sys
-        script = ("import sys, time\n"
+        script = ("import sys\n"
                   "from reelay.core.store import Store\n"
-                  "start = float(sys.argv[2])\n"
-                  "while time.time() < start: pass\n"
+                  "print('READY', flush=True)\n"
+                  "sys.stdin.read()\n"
                   "Store(sys.argv[1]).close()\n")
         for trial in range(2):
             path = self.root / f"fresh{trial}.db"
-            start = time.time() + 1.5  # 等各进程都导入完，再同时打开
-            procs = [subprocess.Popen([sys.executable, "-c", script, str(path), str(start)], cwd=Path.cwd(),
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for _ in range(6)]
+            procs = [subprocess.Popen([sys.executable, "-c", script, str(path)], cwd=Path.cwd(),
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                     for _ in range(6)]
             results = []
             try:
                 for p in procs:
-                    _, err = p.communicate(timeout=30)
+                    self.assertEqual(p.stdout.readline().strip(), "READY")
+                for p in procs:
+                    p.stdin.close()
+                for p in procs:
+                    p.wait(timeout=30)
+                    err = p.stderr.read()
                     results.append((p.returncode, err))
             finally:  # 某个进程卡住超时：其余的也要结束并回收，不留下孤儿进程
                 for p in procs:
                     if p.poll() is None:
                         p.kill()
-                    p.communicate()
+                        p.wait(timeout=5)
+                    for pipe in (p.stdin, p.stdout, p.stderr):
+                        if pipe and not pipe.closed:
+                            pipe.close()
             self.assertEqual([err.strip().splitlines()[-1:] for code, err in results if code], [])
 
     def test_a_database_opened_through_a_symlink_shares_the_init_lock(self):
@@ -319,7 +327,7 @@ class TestStoreMaintenance(PipelineCase):
         def open_store():
             try:
                 stores.append(Store(path))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errors.append(exc)
 
         with patch.object(migrations, "MIGRATIONS", (*migrations.MIGRATIONS[:-1], slow_step)):

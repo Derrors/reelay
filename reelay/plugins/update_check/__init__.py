@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any, ClassVar
 
 from ...core import runtime
 from ...core.contracts import PipelineContext
@@ -46,11 +47,11 @@ class UpdateCheck:
     ui_description = ("定期查询 GitHub 上的最新正式版：管理台侧栏提示新版本，控制 Bot 每个新版本提醒一次。"
                       "源码部署可以在管理台确认后一键升级，Docker 部署需自己拉取新镜像；不会自动升级。"
                       "连不上 GitHub 时可以在「设置 → 网络代理」让 GitHub 走代理。")
-    ui_fields = [
+    ui_fields: ClassVar[list[dict[str, Any]]] = [
         {'path': 'notify', 'label': '控制 Bot 推送新版本提醒', 'type': 'boolean', 'default': True},
     ]
     event = "on_daily"
-    provides = {"update_status": "status", "update_cached": "cached"}
+    provides: ClassVar[dict[str, str]] = {"update_status": "status", "update_cached": "cached"}
 
     def status(self, force: bool = False) -> dict:
         """检查结果（到期或 force 时联网，会阻塞，调用方放到线程里）。"""

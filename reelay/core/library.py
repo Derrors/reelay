@@ -49,14 +49,6 @@ def _excluded_file_ids(snap: dict, replaced: set[str] | set[tuple[str, str]] | f
     return excluded
 
 
-def kept_files(snap: dict, replaced: set[str]) -> tuple[list[dict], bool]:
-    """（这次入库还在网盘里的文件, 是否已全部被替换或冲突跳过删除）。replaced 见 Store.replaced_file_ids。"""
-    landed = ((snap.get("meta") or {}).get("storage") or {}).get("landed") or []
-    excluded = _excluded_file_ids(snap, replaced)
-    kept = [f for f in landed if str(f.get("id")) not in excluded]
-    return kept, bool(landed) and not kept
-
-
 def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> list[dict[str, Any]]:
     """已入库任务按作品汇总，最近入库的作品在前；管理台媒体库、MCP 与对话助手共用。
 

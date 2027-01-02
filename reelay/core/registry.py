@@ -308,7 +308,7 @@ def _instantiate(registry: Registry, errors: list[dict[str, str]] | None = None,
                 registry.add_hook(obj)
             elif kind == "event":
                 registry.add_listener(obj)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 内置扩展构造或声明有误是缺陷，照常抛出；外部扩展失败隔离。
             if not _is_under(cls.__module__, _EXTERNAL_MODULES):
                 raise
@@ -347,21 +347,21 @@ def _load_external(errors: list[dict[str, str]], plugin_dirs: list[str | Path] |
                 _EXTERNAL_MODULES.add(module_name)
                 spec.loader.exec_module(module)
                 active.add(module_name)
-            except Exception as exc:  # noqa: BLE001 - 外部扩展失败隔离
+            except Exception as exc:  # 外部扩展失败隔离
                 sys.modules.pop(module_name, None)
                 log.exception("外部扩展加载失败：%s", path)
                 errors.append({"source": str(path), "error": f"{type(exc).__name__}: {exc}"[:300]})
     try:
         from importlib.metadata import entry_points
         points = entry_points(group="reelay.plugins")
-    except Exception:  # noqa: BLE001
+    except Exception:
         points = []
     for point in points:
         try:
             _EXTERNAL_MODULES.add(point.module)
             point.load()
             active.add(point.module)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("entry point 扩展加载失败：%s", point.name)
             errors.append({"source": f"entry_point:{point.name}", "error": f"{type(exc).__name__}: {exc}"[:300]})
     return active

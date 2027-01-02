@@ -58,7 +58,7 @@ def client_for(base_url: str, key: str | None = None) -> Any | None:
         # 关掉 SDK 自带的重试：重试只由 request() 负责，否则两层叠加，超时时一次调用最多要发 9 次请求，
         # 调用记录也对不上实际请求。
         return AsyncOpenAI(api_key=key, base_url=base_url or None, max_retries=0, **options)
-    except Exception:  # noqa: BLE001 - 未安装 SDK 时按未配置处理
+    except Exception:  # 未安装 SDK 时按未配置处理
         return None
 
 
@@ -92,7 +92,7 @@ def _retire(client: Any) -> None:
     async def close() -> None:
         try:
             await client.close()
-        except Exception:  # noqa: BLE001 - 只影响一个已弃用的连接池
+        except Exception:  # 只影响一个已弃用的连接池
             pass
     loop.call_later(proxy.RETIRE_GRACE_SEC, lambda: loop.create_task(close()))
 
@@ -194,7 +194,7 @@ def _retry_after_seconds(exc: Exception) -> float | None:
         return None
     try:
         raw = headers.get("retry-after")
-    except Exception:  # noqa: BLE001 - 不同 SDK 的 headers 实现差异
+    except Exception:  # 不同 SDK 的 headers 实现差异
         return None
     if raw is None:
         return None

@@ -445,7 +445,7 @@ class Organizer(_MediaLibrary):
                 return
             drive.delete([stage_id])
             ctx.log("已清理空暂存目录")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # 清理失败不影响已完成的整理结果
             log.warning("清理暂存目录失败（已忽略）：%s", exc)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import types
 import unittest
 from unittest.mock import AsyncMock, patch
+from typing import Any, ClassVar
 
 from reelay.core.config import merge_config, normalize_config, to_file
 from reelay.core.contracts import Decision, TaskState
@@ -32,7 +33,7 @@ class TestSubscriptionFilterConfig(unittest.TestCase):
 
 
 class TestSubscriptionFilter(ServiceCase):
-    SUBSCRIPTIONS = [
+    SUBSCRIPTIONS: ClassVar[list[dict[str, Any]]] = [
         {"title": "剧", "season": 1, "tmdbid": 100},
         {"title": "只提醒的剧", "season": 1, "tmdbid": 200, "auto": False},
         {"title": "按片名的剧", "season": 1},

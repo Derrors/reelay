@@ -105,7 +105,7 @@ async def _serve_fetch(store: Store, source, request: dict) -> None:
     except asyncio.CancelledError:
         store.finish_source_fetch(request["id"], error="主进程正在切换消息源")
         raise
-    except Exception as exc:  # noqa: BLE001 - 读取失败交给管理台改用已收到的消息
+    except Exception as exc:  # 读取失败交给管理台改用已收到的消息
         store.finish_source_fetch(request["id"], error=str(exc)[:200] or type(exc).__name__)
         return
     store.finish_source_fetch(request["id"], messages=messages)
@@ -223,7 +223,7 @@ async def _run_live() -> int:
             while True:
                 try:
                     await pipeline.sweep_approval_timeouts()
-                except Exception as exc:  # noqa: BLE001 - 下一个周期再扫；连续失败才让进程退出
+                except Exception as exc:  # 下一个周期再扫；连续失败才让进程退出
                     sweep.failed(exc)
                 else:
                     sweep.ok()
@@ -231,7 +231,7 @@ async def _run_live() -> int:
                 for _ in range(interval + 1):
                     try:
                         store.heartbeat("control_bot", **bot.health())
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         beat.failed(exc)
                     else:
                         beat.ok()

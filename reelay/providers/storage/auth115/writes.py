@@ -117,7 +117,7 @@ class _WritesMixin:
             resp = call(client)
         except StorageBusy:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if is_auth_error(exc, OPEN_FALLBACK_CODES) or not_sent(exc):
                 log.warning("OAuth %s没有执行（%s），改走 cookie", what, type(exc).__name__)
                 return False, None
@@ -141,7 +141,7 @@ class _WritesMixin:
             resp = call(client)
         except StorageBusy:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             unsent = _unsent_failure(what, exc)
             if unsent is not None:
                 raise unsent from None
@@ -169,7 +169,7 @@ class _WritesMixin:
             raise
         except (StorageBusy, NoWriteCredentials):
             raise  # 风控冷却、115 还在忙、没有可用凭证：请求没有执行
-        except Exception as exc:  # noqa: BLE001 - 已经发出、结果不明（如超时）
+        except Exception as exc:  # 已经发出、结果不明（如超时）
             if not_sent(exc):
                 raise
             raise MkdirUnresolved(f"建目录「{name}」的结果不明（{type(exc).__name__}: {str(exc)[:80]}）") from exc
@@ -202,6 +202,6 @@ class _WritesMixin:
             return self.open_client()
         except StorageBusy:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("OAuth 客户端不可用，本次写操作回退 cookie：%s", exc)
             return None

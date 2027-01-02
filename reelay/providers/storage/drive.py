@@ -384,7 +384,7 @@ def browse_dirs(credentials, cid: str, offset: int = 0, limit: int = 100) -> dic
             result = check_response(getattr(client, method)(dict(payload), timeout=15))
         except StorageBusy as exc:
             raise StorageBrowseError('upstream_restricted', str(exc), 503) from exc
-        except Exception as exc:  # noqa: BLE001 - OAuth 失败时改走 cookie，最后按最近一次失败报错
+        except Exception as exc:  # OAuth 失败时改走 cookie，最后按最近一次失败报错
             failure = exc
             continue
         return _browse_listing(result, cid, offset, limit, mode)

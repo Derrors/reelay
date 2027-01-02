@@ -435,8 +435,18 @@ class ShareStorage(ai.UsesAI):  # 转人工前的 AI 兜底
         return {**self._receipt(manifest, progress['landed']), 'missing': progress['missing']}
 
 
+def _entry_id(value: Any, *, default: int | str = 0) -> int | str:
+    """目录项 ID 归一化：整数或纯十进制数字字符串转为 int，非数字字符串原样保留。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    text = str(value)
+    return int(text) if text.isascii() and text.isdecimal() else text
+
+
 def drive_entry(item: dict) -> dict[str, Any]:
-    """网盘目录项 → 整理用的统一结构：id（int）、name、is_dir、size、sha1、parent_id。"""
-    return {'id': int(item['id']), 'name': item.get('name', ''),
+    """网盘目录项 → 整理用的统一结构：id（int | str）、name、is_dir、size、sha1、parent_id。"""
+    return {'id': _entry_id(item['id']), 'name': item.get('name', ''),
             'is_dir': bool(item.get('is_directory') or item.get('is_dir')), 'size': item.get('size'),
-            'sha1': item.get('sha1') or None, 'parent_id': int(item.get('parent_id') or 0)}
+            'sha1': item.get('sha1') or None, 'parent_id': _entry_id(item.get('parent_id'), default=0)}

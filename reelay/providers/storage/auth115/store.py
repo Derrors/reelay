@@ -257,7 +257,7 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
             resp = call()
         except StorageBusy:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return (AuthState.EXPIRED if is_auth_error(exc, codes) else AuthState.ERROR), str(exc)[:200]
         if not isinstance(resp, Mapping):
             return AuthState.ERROR, f"115 回应格式异常：{str(resp)[:150]}"
@@ -337,7 +337,7 @@ class CredentialStore(_TrafficMixin, _QrMixin, _WritesMixin):
         store = self
 
         class _ManagedOpenClient(self._managed_client_class(P115OpenClient)):
-            def refresh_access_token(self, /, async_=False, **request_kwargs):  # noqa: ANN001
+            def refresh_access_token(self, /, async_=False, **request_kwargs):
                 if async_:
                     raise NotImplementedError("Reelay 只使用同步的 115 客户端（在线程里调用）")
                 self.access_token, self.refresh_token = store._rotate_tokens(self.access_token, **request_kwargs)

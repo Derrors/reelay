@@ -134,7 +134,9 @@ async def _already_stored(ctx: PipelineContext) -> tuple[list[tuple[int, int]], 
                         return [], None
 
     # 即使关闭分享预读或尚未拿到完整清单，只要已识别的重叠集存在明确画质升级证据，仍必须先保留洗版候选转人工确认
-    rank_fn = lambda s, ep: incoming_pair_rank(ctx, s, ep)  # noqa: E731
+    def rank_fn(s, ep):
+        return incoming_pair_rank(ctx, s, ep)
+
     upgrade_pairs, low_rank = works.episode_upgrade_pairs(stored, work, owned_pairs, rank_fn)
     if upgrade_pairs:
         low_label = RESOLUTION_LABELS.get(low_rank) or str(low_rank)

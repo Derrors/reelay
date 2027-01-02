@@ -80,7 +80,7 @@ def check(state_store, *, force: bool = False, now: float | None = None) -> dict
         if force or now - float(state.get("checked_at") or 0) >= wait:
             try:
                 state = {"release": fetch_latest(), "checked_at": now, "error": None}
-            except Exception as exc:  # noqa: BLE001 - 检查更新失败不影响其他功能
+            except Exception as exc:  # 检查更新失败不影响其他功能
                 state = {**state, "checked_at": now, "error": describe(exc)}
             state_store.set("latest", state)
     return status(state)

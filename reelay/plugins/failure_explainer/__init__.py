@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+from typing import ClassVar
 
 from ...core import ai, link_text, runtime
 from ...core.contracts import MAX_AUTO_RETRIES, PipelineContext, TaskState
@@ -130,7 +131,7 @@ class _Base:
     name = "failure_explainer"
     ui_label = "失败解释"
     ui_description = "任务失败或转为待人工时说明原因，并指出该用哪个操作；任务停下来等人处理时通知一次。"
-    provides = {"task_explanation": "explanation"}
+    provides: ClassVar[dict[str, str]] = {"task_explanation": "explanation"}
 
     @staticmethod
     def explanation(task_id: str) -> dict | None:

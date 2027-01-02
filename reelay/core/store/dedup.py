@@ -790,11 +790,6 @@ class DedupRepository(TaskRepository):
         return sorted(ids)
 
     @_locked
-    def stored_episode_pairs(self, work: dict, cid: str, provider: str) -> list[list[int]]:
-        """这部作品在目标目录已入库的 [季, 集]；分享清单据此排除已入库的集。"""
-        return [list(pair) for pair in sorted(self.stored_episode_owners(work, cid, provider))]
-
-    @_locked
     def stored_series(self) -> list[dict]:
         """所有目标目录中已入库的集，按（作品, 季）汇总：[{work, name, season, episodes}]。
 

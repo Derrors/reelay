@@ -11,6 +11,7 @@ import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay.core import confidence, runtime, secret_store, tmdb
 from reelay.core.config import load_config, normalize_config
@@ -41,6 +42,10 @@ def movie():
 
 class TestPipeline(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        from tests.fakes import fast_fsync, fast_store_pragmas
+        self.enterContext(fast_store_pragmas())
+        self.enterContext(fast_fsync())
+        self.enterContext(patch("reelay.core.ai.RETRY_DELAY", 0))
         self.env = patch.dict("os.environ", {}, clear=True)
         self.env.start()
         self.temp = tempfile.TemporaryDirectory()
@@ -412,7 +417,7 @@ class TestPipeline(unittest.IsolatedAsyncioTestCase):
                 self.request.sendall(b"not http\r\n\r\n")  # 回的不是 HTTP：BadStatusLine
 
         def serve(server):
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
             return f"http://127.0.0.1:{server.server_address[1]}/api/health"
@@ -826,7 +831,7 @@ class TestParserCostControls(PipelineCase):
 
 
 class TestManualDirectoryChoice(PipelineCase):
-    CFG = {"save_dirs": {"剧集": "2", "测试": "3", "电影": "4"}, "defaults": {"save_to": "测试"}}
+    CFG: ClassVar[dict[str, Any]] = {"save_dirs": {"剧集": "2", "测试": "3", "电影": "4"}, "defaults": {"save_to": "测试"}}
 
     def setUp(self):
         super().setUp()
@@ -927,7 +932,7 @@ class TestManualDirectoryChoice(PipelineCase):
 
 
 class TestRefreshMetadataAfterTmdbConfigured(PipelineCase):
-    HIT = {"id": 294446, "name": "美人余", "first_air_date": "2026-10-09", "origin_country": ["CN"],
+    HIT: ClassVar[dict[str, Any]] = {"id": 294446, "name": "美人余", "first_air_date": "2026-10-09", "origin_country": ["CN"],
            "genre_ids": [18], "poster_path": "/poster.jpg", "backdrop_path": "/backdrop.jpg", "_kind": "tv", "_score": 1.1,
            "original_name": "Mei Ren Yu", "overview": " 古装爱情剧。 ", "vote_average": 7.84, "vote_count": 3}
 

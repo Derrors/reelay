@@ -9,6 +9,7 @@ order=40：排在 TMDB 补全（50）与分享检查（60）之前，被拦下�
 from __future__ import annotations
 
 import re
+from typing import Any, ClassVar
 
 from reelay.core import runtime
 from reelay.core.contracts import PipelineContext
@@ -23,7 +24,7 @@ class QualityGate:
     ui_label = "低画质拦截"
     ui_description = "命中 CAM/TS/枪版等关键词的资源直接跳过。"
     # 路径相对 plugins.quality_gate
-    ui_fields = [{"path": "block", "label": "拦截关键词（逗号分隔）", "type": "string", "default": DEFAULT_BLOCK}]
+    ui_fields: ClassVar[list[dict[str, Any]]] = [{"path": "block", "label": "拦截关键词（逗号分隔）", "type": "string", "default": DEFAULT_BLOCK}]
 
     async def run(self, ctx: PipelineContext) -> bool:
         words = [w.strip() for w in str(runtime.plugin_config(self.name).get("block") or DEFAULT_BLOCK).split(",") if w.strip()]

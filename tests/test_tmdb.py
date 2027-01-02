@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay.core import runtime, secret_store, tmdb
 from reelay.core.contracts import ParsedResource, PipelineContext, RawMessage
@@ -16,7 +17,7 @@ REAL_DETAILS = tmdb.details  # 各用例默认把它替换成空结果（不联�
 
 
 class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
-    RESULTS = [
+    RESULTS: ClassVar[list[dict[str, Any]]] = [
         {"id": 1, "title": "完全不同的电影", "release_date": "2026-01-01"},
         {"id": 2, "title": "流浪地球2", "original_title": "流浪地球2", "release_date": "2023-01-22",
          "genre_ids": [878]},
@@ -134,7 +135,7 @@ class TestTmdbMatching(unittest.IsolatedAsyncioTestCase):
 
 class TestAdVerdict(unittest.IsolatedAsyncioTestCase):
     """AI 把带推广链接的资源帖判成广告时，由 TMDB 匹配结果纠正。"""
-    HIT = {"id": 7, "name": "谷雨", "first_air_date": "2026-09-01", "_kind": "tv", "_score": 1.1}
+    HIT: ClassVar[dict[str, Any]] = {"id": 7, "name": "谷雨", "first_air_date": "2026-09-01", "_kind": "tv", "_score": 1.1}
 
     def setUp(self):
         patcher = patch.object(tmdb, "details", return_value={})

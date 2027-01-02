@@ -19,6 +19,7 @@ import asyncio
 import inspect
 import logging
 import time
+from typing import ClassVar
 
 from ...core import runtime
 from ...core.contracts import PipelineContext, StorageBusy, TaskState
@@ -44,7 +45,7 @@ class ShareProbe:
                       "补出实际的季、集与大小。")
     stage = "after_parse"
     order = 60
-    provides = {"share_describe": "describe"}
+    provides: ClassVar[dict[str, str]] = {"share_describe": "describe"}
 
     def __init__(self) -> None:
         self._slots = asyncio.Semaphore(PROBE_CONCURRENCY)
@@ -125,7 +126,7 @@ class ShareProbe:
                 return await asyncio.to_thread(storage.inspect_share, ctx.parsed, describe=describe)
             except StorageBusy as exc:
                 return {"status": "error", "note": str(exc)}
-            except Exception as exc:  # noqa: BLE001 - 读取失败只影响展示
+            except Exception as exc:  # 读取失败只影响展示
                 log.warning("读取分享失败：%s", exc)
                 return {"status": "error", "note": type(exc).__name__}
 

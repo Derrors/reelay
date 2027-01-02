@@ -203,7 +203,7 @@ class P115Storage(ShareStorage):
             await asyncio.to_thread(auth.refresh_oauth_if_due)
         except StorageBusy:
             log.info('115 风控冷却中，OAuth 冷却结束后再续期')
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning('115 OAuth 主动续期失败：%s', exc)
         cookie_state, oauth_state = await asyncio.gather(
             asyncio.to_thread(auth.ping_cookie, True),
@@ -463,7 +463,7 @@ class P115Storage(ShareStorage):
             # 查不了分享状态，说不清是可以重试还是分享已不可用：不在这里猜，冷却结束或重新登录后读回再决定
             _remember_refusal(manifest, reason)
             raise TransferUncertain(f'115 拒绝了转存（{reason}），查询分享状态时 {error}') from None
-        except Exception as error:  # noqa: BLE001 - 查不清分享状态：按可以重试的拒绝处理，不当作结果不明
+        except Exception as error:  # 查不清分享状态：按可以重试的拒绝处理，不当作结果不明
             log.warning('转存被拒后查询分享状态失败，按可以重试处理：%s', error)
             problem = None
         raise TransferRejected(problem or reason, permanent=bool(problem)) from None
@@ -615,7 +615,7 @@ class P115Storage(ShareStorage):
             raise error from None
         try:
             cloud_drop(client, [f['id'] for f in expected])
-        except Exception as exc:  # noqa: BLE001 - 记录删不掉不影响已入库的文件
+        except Exception as exc:  # 记录删不掉不影响已入库的文件
             log.warning('删除云下载任务记录失败：%s', exc)
         return self._receipt(manifest, landed, via='cloud_download')
 

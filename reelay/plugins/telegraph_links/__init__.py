@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from ...core import proxy
 from ...core.contracts import PipelineContext
+from ...core.io import read_capped
 from ...core.parse_rules import parse_115_url, parse_ed2k
 from ...core.registry import register
 from ...providers.parser import storage_for
@@ -58,20 +59,11 @@ def _get_json(url: str) -> dict:
     if via:
         with proxy.http_client(via).stream("GET", url, headers=headers, timeout=TIMEOUT) as response:
             response.raise_for_status()
-            body = _read_capped(response.iter_bytes())
+            body = read_capped(response.iter_bytes(), MAX_BYTES)
     else:
         with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as resp:
-            body = _read_capped(iter(lambda: resp.read(65536), b""))
+            body = read_capped(iter(lambda: resp.read(65536), b""), MAX_BYTES)
     return json.loads(body.decode("utf-8"))
-
-
-def _read_capped(chunks) -> bytes:
-    body = bytearray()
-    for chunk in chunks:
-        body += chunk
-        if len(body) > MAX_BYTES:
-            raise ValueError(f"接口返回的内容超过 {MAX_BYTES} 字节，不再读取")
-    return bytes(body)
 
 
 def _walk(nodes: Any, texts: list[str], hrefs: list[str]) -> None:
@@ -166,7 +158,7 @@ class TelegraphLinks:
                 try:
                     found += await asyncio.to_thread(fetch_links, path, extract)
                     break
-                except Exception as exc:  # noqa: BLE001 - 读不到页面只影响这条消息
+                except Exception as exc:  # 读不到页面只影响这条消息
                     if attempt:
                         errors.append(f"{path}（{type(exc).__name__}：{str(exc)[:80]}）")
                     else:

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from typing import Any, ClassVar
 
 from reelay import agent_tools
 from reelay.agent_tools import AgentTools
@@ -37,6 +38,9 @@ SHARE_URL = "https://115.com/s/swabc123?password=abcd"
 
 class Fixture(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        from tests.fakes import fast_fsync, fast_store_pragmas
+        self.enterContext(fast_store_pragmas())
+        self.enterContext(fast_fsync())
         self.tempdir = tempfile.TemporaryDirectory()
         root = Path(self.tempdir.name)
         self.env = patch.dict(os.environ, {}, clear=True)
@@ -328,9 +332,10 @@ class TestTokens(unittest.TestCase):
 
 @unittest.skipUnless(HAS_MCP and HAS_WEB, "未安装 agent / web 可选依赖")
 class TestHttpEndpoint(WebCase):
+    ENABLE_MCP: ClassVar[bool] = True
     WRITE, READ = "w" * 32, "r" * 32
-    HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-    CONFIG = {"save_dirs": {"默认": "1"}, "defaults": {"parser": "regex", "save_to": "默认"}}
+    HEADERS: ClassVar[dict[str, str]] = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    CONFIG: ClassVar[dict[str, Any]] = {"save_dirs": {"默认": "1"}, "defaults": {"parser": "regex", "save_to": "默认"}}
 
     def rpc(self, token: str | None, method: str, params: dict | None = None, **headers):
         auth = {"Authorization": f"Bearer {token}"} if token else {}

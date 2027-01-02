@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from typing import Any, ClassVar
 
 from urllib.error import HTTPError
 
@@ -40,7 +41,7 @@ def sdk_error(resp):
     """真实 SDK 对这份失败回应抛出的异常。"""
     try:
         sdk_check_response(dict(resp))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return exc
     raise AssertionError(f'不是失败的回应：{resp}')
 
@@ -368,6 +369,9 @@ class CloudCredentials(CredentialStore):
 
 class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        from tests.fakes import fast_fsync, fast_store_pragmas
+        self.enterContext(fast_store_pragmas())
+        self.enterContext(fast_fsync())
         self.env = patch.dict(os.environ, {}, clear=True)
         self.env.start()
         self.cloud = Cloud()
@@ -512,7 +516,7 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(self.path_of(int(x['id'])) for x in done.ns('storage')['landed']), [
             '剧集 (2026)/Season 01/剧集 - S01E01 - 第 1 集.mkv', '剧集 (2026)/Season 01/剧集 - S01E02 - 第 2 集.mkv',
             '剧集 (2026)/Season 02/剧集 - S02E01 - 第 1 集.mkv', '剧集 (2026)/Season 02/剧集 - S02E02 - 第 2 集.mkv'])
-        self.assertEqual(self.store.stored_episode_pairs(works.identity('剧集'), '1', 'p115'), [[1, 1], [1, 2], [2, 1], [2, 2]])
+        self.assertEqual(sorted(self.store.stored_episode_owners(works.identity('剧集'), '1', 'p115')), [(1, 1), (1, 2), (2, 1), (2, 2)])
         self.assertTrue(any('按季分别转存与整理' in line for line in done.trail))
 
         # 另一个分享里 S02E02 已入库，只转存 S03E01；占位同样按（季, 集）
@@ -2220,7 +2224,7 @@ class TestCloudTasksPaging(unittest.TestCase):
 
 
 class TestStorageEpisodeSelection(unittest.TestCase):
-    ITEMS = [
+    ITEMS: ClassVar[list[dict[str, Any]]] = [
         {"id": "1", "name": "Show.S01E08.mkv"},
         {"id": "2", "name": "Show.S01E09.mkv"},
         {"id": "3", "name": "Show.S01E10.mkv"},
@@ -2288,7 +2292,7 @@ class TestStorageEpisodeSelection(unittest.TestCase):
         with self.assertRaises(NeedsManual):  # 剧集分享里只有花絮时仍转人工
             _select_video_items([{**disc, "name": "Show 花絮 E01.mkv"}], ParsedResource(media_type="tv"))
 
-    MULTI = [{"id": "11", "name": "Show.S01E01.mkv"}, {"id": "12", "name": "Show.S01E02.mkv"},
+    MULTI: ClassVar[list[dict[str, Any]]] = [{"id": "11", "name": "Show.S01E01.mkv"}, {"id": "12", "name": "Show.S01E02.mkv"},
              {"id": "21", "name": "Show.S02E01.mkv"}, {"id": "22", "name": "Show.S02E02.mkv"}]
 
     def test_multi_season_share_is_received_season_by_season(self):
@@ -2375,27 +2379,29 @@ class TestListDir(unittest.TestCase):
 
     def test_timeouts_are_retried_a_few_times_and_other_errors_not_at_all(self):
         client = Mock()
-        client.fs_files.side_effect = TimeoutError('read timed out')
-        with self.assertRaises(TimeoutError):
-            list_dir(client, 1)
-        self.assertEqual(client.fs_files.call_count, 3)
-        client.fs_files.reset_mock()
-        client.fs_files.side_effect = [TimeoutError('read timed out'),
-                                       {'state': True, 'cid': '1', 'count': 0, 'offset': 0, 'data': []}]
-        self.assertEqual(list_dir(client, 1), [])
-        # urllib3 把读超时包在 MaxRetryError 里：同样按超时重试
-        client.fs_files.reset_mock()
-        client.fs_files.side_effect = [MaxRetryError(None, '/files', ReadTimeoutError(None, '/files', 'read timed out')),
-                                       {'state': True, 'cid': '1', 'count': 0, 'offset': 0, 'data': []}]
-        self.assertEqual(list_dir(client, 1), [])
-        self.assertEqual(client.fs_files.call_count, 2)
-        for error in (StorageBusy('115 触发风控，冷却中', time.time() + 60),
-                      OSError(5, {'state': False, 'error': '请重新登录'})):
-            client.fs_files.reset_mock()
-            client.fs_files.side_effect = error
-            with self.assertRaises(type(error)):
+        with patch.object(drive, 'wait_cancel', return_value=False) as wait:
+            client.fs_files.side_effect = TimeoutError('read timed out')
+            with self.assertRaises(TimeoutError):
                 list_dir(client, 1)
-            self.assertEqual(client.fs_files.call_count, 1)
+            self.assertEqual(client.fs_files.call_count, 3)
+            self.assertEqual(wait.call_count, 2)
+            client.fs_files.reset_mock()
+            client.fs_files.side_effect = [TimeoutError('read timed out'),
+                                           {'state': True, 'cid': '1', 'count': 0, 'offset': 0, 'data': []}]
+            self.assertEqual(list_dir(client, 1), [])
+            # urllib3 把读超时包在 MaxRetryError 里：同样按超时重试
+            client.fs_files.reset_mock()
+            client.fs_files.side_effect = [MaxRetryError(None, '/files', ReadTimeoutError(None, '/files', 'read timed out')),
+                                           {'state': True, 'cid': '1', 'count': 0, 'offset': 0, 'data': []}]
+            self.assertEqual(list_dir(client, 1), [])
+            self.assertEqual(client.fs_files.call_count, 2)
+            for error in (StorageBusy('115 触发风控，冷却中', time.time() + 60),
+                          OSError(5, {'state': False, 'error': '请重新登录'})):
+                client.fs_files.reset_mock()
+                client.fs_files.side_effect = error
+                with self.assertRaises(type(error)):
+                    list_dir(client, 1)
+                self.assertEqual(client.fs_files.call_count, 1)
 
     def test_listing_that_cannot_be_confirmed_complete_raises(self):
         client = Mock()
@@ -2472,7 +2478,7 @@ class TestDirectoryReads(unittest.TestCase):
             browse_dirs(credentials,'12')
         self.assertEqual(caught.exception.code,'directory_missing')
 
-    WEB_LISTING = {'state': True, 'cid': '42', 'count': 1, 'path': [{'cid': '0', 'name': '根目录'}, {'cid': '42', 'name': '电影'}],
+    WEB_LISTING: ClassVar[dict[str, Any]] = {'state': True, 'cid': '42', 'count': 1, 'path': [{'cid': '0', 'name': '根目录'}, {'cid': '42', 'name': '电影'}],
                    'data': [{'cid': '101', 'pid': '42', 'n': '国产电影'}]}
 
     def test_oauth_that_cannot_be_used_falls_back_to_a_working_cookie(self):
