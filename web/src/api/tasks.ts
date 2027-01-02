@@ -1,4 +1,4 @@
-import type { IParsedResource, ITaskDetail, ITaskSummary } from '@/lib/types';
+import type { IParsedResource, ITaskDetail, ITaskSummary, TaskState } from '@/lib/types';
 import { get, patch, post, query } from './request';
 
 /** 任务操作的接口（POST /api/tasks/<id>/<endpoint>）。accept-partial：转存只到一部分时按已到的文件继续；
@@ -20,6 +20,18 @@ export interface IBatchResult {
   failed: Array<{ task_id: string; error: string }>;
 }
 
+export interface IManualSubmitPayload {
+  text: string;
+  save_dir_alias?: string | null;
+  auto_approve?: boolean;
+}
+
+export interface IManualSubmitResp {
+  ok: boolean;
+  task_id: string;
+  state: TaskState;
+}
+
 export const taskApi = {
   list: (filters: ITaskFilters = {}) => get<{ items: ITaskSummary[] }>(`tasks${query({ ...filters })}`),
   get: (taskId: string) => get<ITaskDetail>(`tasks/${taskId}`),
@@ -31,4 +43,15 @@ export const taskApi = {
   /** saveDirAlias 只对 approve 生效：统一改存到该目录。reject 对失败或待人工的任务是「忽略」。 */
   batch: (taskIds: string[], action: 'approve' | 'reject' | 'retry' | 'reparse', saveDirAlias?: string) =>
     post<IBatchResult>('tasks/batch', { task_ids: taskIds, action, save_dir_alias: saveDirAlias || null }),
+  /** 手动投递 115 分享链接、ed2k 链接或完整资源消息。 */
+  submitManual: (payload: IManualSubmitPayload) =>
+    post<IManualSubmitResp>('tasks/manual', {
+      text: payload.text,
+      save_dir_alias: payload.save_dir_alias || null,
+      auto_approve: Boolean(payload.auto_approve),
+    }),
 };
+
+export function submitManualTask(payload: IManualSubmitPayload): Promise<IManualSubmitResp> {
+  return taskApi.submitManual(payload);
+}

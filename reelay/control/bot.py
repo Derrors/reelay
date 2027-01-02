@@ -32,6 +32,7 @@ import contextlib
 import logging
 import re
 import time
+from typing import Any
 
 from ..core import ignored, messages, paths, proxy, secret_store, subscriptions
 from ..core.contracts import TaskState
@@ -192,11 +193,14 @@ class ControlBot:
                  "ignored": manage.ignored_list, "status": manage.status_view, "help": manage.help_view,
                  "start": manage.help_view}
 
-        @c.on(events.NewMessage(pattern=r"^/(pending|failed|subs|ignored|status|help|start)\b"))
+        @c.on(events.NewMessage(pattern=r"^/(pending|failed|subs|ignored|status|help|start|submit)(?:@\w+)?\b"))
         async def _list(e):
             if not self._is_owner(e):
                 return
             command, rest = e.pattern_match.group(1), (e.raw_text.split(maxsplit=1)[1:] or [""])[0].strip()
+            if command == "submit":
+                await e.reply(await self.submit(rest, urls=_extract_event_urls(e)))
+                return
             if command == "subs" and rest:  # 「/subs 片名」：找剧订阅
                 text, buttons = await self.find_show(rest)
             else:
@@ -214,18 +218,23 @@ class ControlBot:
             except (ConflictError, NotFoundError):
                 await e.reply("未找到可重试的失败任务")
 
-        @c.on(events.NewMessage(incoming=True, func=lambda e: bool(e.raw_text) and not e.raw_text.startswith("/")))
+        @c.on(events.NewMessage(
+            incoming=True,
+            func=lambda e: bool((e.raw_text or "").strip() or getattr(e, "reply_markup", None))
+            and not (e.raw_text or "").startswith("/"),
+        ))
         async def _chat(e):
             if not self._is_owner(e):
                 return
             reply = await e.get_reply_message() if getattr(e, "is_reply", False) else None
             task_id = self.correction_target(str(e.chat_id), reply.raw_text if reply else None)
             if task_id:
-                text, buttons, photo = await self.correct(task_id, e.raw_text)
+                text, buttons, photo = await self.correct(task_id, e.raw_text or "")
                 card = task_id if self._pending(task_id) else None  # 修正后仍待审批：发出的是新的审批卡片
                 await self.send(text, buttons, chat=e.chat_id, html=True, photo=photo, card=card)
                 return
-            text, buttons = await self.chat(e.raw_text, chat=str(e.chat_id))
+            urls = _extract_event_urls(e)
+            text, buttons = await self.handle_private_message(e.raw_text or "", chat=str(e.chat_id), urls=urls)
             await e.reply(text, buttons=self._buttons(buttons))
 
         @c.on(events.CallbackQuery())
@@ -646,6 +655,31 @@ class ControlBot:
         sender = getattr(event, "sender_id", None)
         return bool(self._owner) and sender is not None and str(sender) == str(self._owner)
 
+    async def submit(self, text: str, *, urls: list[str] | None = None) -> str:
+        """手动投递资源链接或消息（供 /submit 命令与私聊直投共用，不依赖 AI 密钥）。"""
+        body = (text or "").strip()
+        extra_urls = [u.strip() for u in (urls or ()) if isinstance(u, str) and u.strip()]
+        if not body and not extra_urls:
+            return "用法：/submit <115 分享链接、ed2k 链接或完整资源消息>\n也可以直接转发含链接的资源消息给我。"
+        payload = body or "\n".join(extra_urls)
+        try:
+            result = await self.service.submit_manual(payload, urls=extra_urls or None)
+        except (ValueError, ConflictError) as exc:
+            return f"❌ 投递失败：{exc}"
+        return f"✅ 已投递资源（任务 {result['task_id']}），正在后台识别，稍后推送审批卡片。"
+
+    async def handle_private_message(
+        self,
+        text: str,
+        *,
+        chat: str = "owner",
+        urls: list[str] | None = None,
+    ) -> tuple[str, list[tuple[str, str]] | None]:
+        """处理 owner 私聊消息：含有效资源链接时直接手动投递（无需 AI），否则交给对话助手。"""
+        if self.service.has_manual_link(text, urls=urls):
+            return await self.submit(text, urls=urls), None
+        return await self.chat(text, chat=chat)
+
     async def chat(self, text: str, *, chat: str = "owner") -> tuple[str, list[tuple[str, str]] | None]:
         """对话：返回 (回复文字, 按钮)；有待确认的写操作时附「执行 / 取消」按钮。"""
         try:
@@ -821,6 +855,25 @@ class ControlBot:
         """断开并丢弃当前客户端；之后 send 抛 ConnectionError（通知排队重发），重复调用不会重复断开。"""
         client, self._client = self._client, None
         await telegram.disconnect(client)
+
+
+def _extract_event_urls(event: Any) -> list[str]:
+    """从 Telegram 消息的 text_link 实体与内联按钮提取真实 URL（含链接按钮与复制按钮）。"""
+    urls: list[str] = []
+    msg = getattr(event, "message", None) or event
+    for ent in getattr(msg, "entities", None) or ():
+        url = getattr(ent, "url", None)
+        if isinstance(url, str) and url.strip():
+            urls.append(url.strip())
+    markup = getattr(msg, "reply_markup", None) or getattr(event, "reply_markup", None)
+    for row in getattr(markup, "rows", None) or ():
+        for button in getattr(row, "buttons", None) or ():
+            for part in (getattr(button, "type", None), button):
+                for attr in ("url", "copy_text"):
+                    val = getattr(part, attr, None)
+                    if isinstance(val, str) and val.strip():
+                        urls.append(val.strip())
+    return list(dict.fromkeys(urls))
 
 
 def _rejected(exc: Exception) -> str:

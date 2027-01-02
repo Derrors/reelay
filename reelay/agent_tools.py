@@ -192,6 +192,15 @@ TOOLS += (
          "让系统重新识别这些任务的消息（不用缓存），待审批的识别完会重新推送卡片。已有转存检查点的任务不行。\n"
          "Re-run recognition for these tasks without the cache; pending ones get a fresh approval card. "
          "Not allowed once a transfer checkpoint exists.", (_TASK_IDS,), write=True, verb="重新识别"),
+    Tool("submit_task", "手动投递",
+         "手动投递包含 115 分享或 ed2k 链接的资源文本或裸链接，送入后台识别与审批队列；"
+         "可指定保存目录别名（见 list_save_dirs）。\n"
+         "Submit a resource message or bare 115 share / ed2k link into the recognition and approval queue; "
+         "optionally specify a save_dir_alias from list_save_dirs.",
+         (Param("text", str, "包含 115 分享或 ed2k 链接的资源文本或裸链接 / Share/ed2k link or resource text",
+                required=True),
+          Param("save_dir_alias", str, "可选：保存目录别名，见 list_save_dirs / Optional save-dir alias")),
+         write=True, open_world=True),
 )
 TOOL_MAP = {tool.name: tool for tool in TOOLS}
 
@@ -291,6 +300,8 @@ class AgentTools:
                 raise ValueError(f"任务不存在：{out['task_id']}")
             if set(out) == {"task_id"}:
                 raise ValueError("没有要修改的字段")
+        if name == "submit_task":
+            self.service.validate_manual_text(out["text"])
         return out
 
     async def run(self, name: str, kwargs: dict[str, Any]) -> Any:
@@ -430,6 +441,17 @@ class AgentTools:
 
     async def reparse(self, task_ids: list[str]) -> dict[str, Any]:
         return await self._each("reparse", task_ids)
+
+    async def submit_task(self, text: str, save_dir_alias: str | None = None) -> dict[str, Any]:
+        result = await self.service.submit_manual(text, save_dir_alias=save_dir_alias)
+        out: dict[str, Any] = {
+            "ok": True,
+            "task_id": result["task_id"],
+            "state": result["state"],
+        }
+        if save_dir_alias:
+            out["save_dir_alias"] = save_dir_alias
+        return out
 
     async def _each(self, action: str, task_ids: list[str], **kwargs: Any) -> dict[str, Any]:
         """逐条执行并逐条报告（见 ManagementService.bulk），一条失败不影响其余任务。"""

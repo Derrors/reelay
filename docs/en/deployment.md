@@ -17,6 +17,48 @@ The database, configuration, secrets, Telegram sessions, 115 credentials, and lo
 
 Images are published by default at `ghcr.io/derrors/reelay` for linux/amd64 and linux/arm64. Tags include full versions such as `1.6.1`, minor versions such as `1.6`, and `latest` for the latest stable release. When Docker Hub credentials are configured for the repository, releases are also published to Docker Hub and listed on the [Releases](https://github.com/Derrors/reelay/releases) page. If pulling from GHCR is unreliable on your network, use the alternative registry shown in Releases or [build from source](#building-from-source).
 
+### Single-Process Co-located Mode (Optional)
+
+The default two-container `worker` + `web` layout remains recommended for separation of concerns (restarting the web console does not interrupt background monitoring or transfers). On memory-constrained NAS boxes or lightweight hosts, Reelay also supports a **single-process / single-container co-located mode** that hosts the Telegram listener, Worker, control Bot, and Web management service (console, API, in-process instant SSE wakeups, and `/mcp`) inside one event loop, sharing a single `ManagementService` instance and SQLite connection for significantly lower memory usage.
+
+There are two ways to enable it:
+
+- **Command line** (source or local runs; requires the web extras via `pip install -e ".[web]"` or `".[all]"`):
+
+  ```bash
+  python -m reelay.main --with-web --host 127.0.0.1 --port 28080
+  ```
+
+  `--host` and `--port` are optional; when omitted, Reelay resolves `REELAY_WEB_HOST` / `REELAY_WEB_PORT`, falls back to `REELAY_HOST` / `REELAY_PORT`, and defaults to `127.0.0.1:28080`.
+
+- **Environment variable** (single-container Docker Compose example): set `REELAY_WITH_WEB=1` (accepts `1` / `true` / `yes` / `on`) in `.env` or the container `environment` to run a single service:
+
+  ```yaml
+  services:
+    reelay:
+      image: ghcr.io/derrors/reelay:${REELAY_VERSION:-latest}
+      init: true
+      restart: unless-stopped
+      env_file:
+        - path: .env
+          required: false
+      environment:
+        REELAY_WITH_WEB: "1"
+        REELAY_WEB_HOST: 0.0.0.0
+        REELAY_WEB_PORT: "28080"
+      volumes:
+        - reelay-data:/app/data
+        - ./deploy/plugins:/app/data/plugins:ro
+      ports:
+        - "127.0.0.1:28080:28080"
+      stop_grace_period: 120s
+
+  volumes:
+    reelay-data:
+  ```
+
+The image's built-in default health check (tuned to a `30s` interval) automatically detects `--with-web` and `REELAY_WITH_WEB=1` and checks both Worker and Web status without overriding `healthcheck`. Keep only one main process attached to a given database—do not run a separate `worker` against the same data volume alongside a co-located container.
+
 ### Storing Data in a Host Directory
 
 On a NAS, storing data in a host directory, such as `./data` beside the Compose file, makes it easier to inspect and back up. There are two options:
@@ -169,10 +211,11 @@ Put extensions, either plugin directories or individual `*.py` files, in `deploy
 
 ## Health Checks and Recovery
 
-The health check is built into the image (`python -m reelay.core.health`, which checks whichever process the container runs; `compose.yaml` names `worker` and `web` explicitly), so both containers have one:
+The health check is built into the image (`python -m reelay.core.health`, with a default interval of `30s`, automatically detecting which role the container runs; `compose.yaml` names `worker` and `web` explicitly):
 
 - **worker**: the main-process heartbeat and the message-source loop heartbeat were updated within the last 30 seconds, and no task is still running after its execution time limit (each stage run has a time limit and continues from that stage after a timeout; transfers that were already sent are only verified, never resent). It only reflects whether the process is running normally: before Telegram is configured or logged in, or while Telegram is temporarily disconnected, the main process keeps running and waits, and stays healthy. Check account problems in “Runtime status and connections” (「运行状态与连接」) and through the alerts in the table below.
-- **web**: requests the address and port the management service listens on (matching `REELAY_WEB_HOST` and `REELAY_WEB_PORT`, bypassing proxies such as `HTTP_PROXY`). It checks only the API itself, not whether the main process is online or 115 credentials work.
+- **web**: requests the address and port the management service listens on (resolved from `REELAY_WEB_HOST` / `REELAY_WEB_PORT` with fallback to `REELAY_HOST` / `REELAY_PORT`, bypassing proxies such as `HTTP_PROXY`). It checks only the API itself, not whether the main process is online or 115 credentials work.
+- **Single-process co-located (`all`)**: when the container runs with `--with-web` or `REELAY_WITH_WEB=1`, the default health check automatically detects co-located mode (also invocable explicitly via `python -m reelay.core.health all`) and verifies both `worker` and `web` together, reporting healthy only when both pass.
 
 `restart: unless-stopped` only restarts a container when its process exits; being unhealthy does not trigger a restart by itself. Use a tool such as autoheal if you want that.
 

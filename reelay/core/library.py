@@ -64,12 +64,13 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
         meta = snap.get("meta") or {}
         storage = meta.get("storage") or {}
         landed = storage.get("landed") or []
-        kept = [f for f in landed if str(f.get("id")) not in excluded]
+        landed_videos = [f for f in landed if not media.is_subtitle_entry(f)]
+        kept = [f for f in landed_videos if str(f.get("id")) not in excluded]
         if bool(landed) and not kept:
             continue
-        partial_loss = bool(landed) and len(kept) < len(landed)
+        partial_loss = bool(landed_videos) and len(kept) < len(landed_videos)
         kept_ids = {str(f.get("id")) for f in kept if f.get("id") is not None}
-        dropped = [f for f in landed if str(f.get("id")) in excluded]
+        dropped = [f for f in landed_videos if str(f.get("id")) in excluded]
         raw = p.get("raw_fields") or {}
         episodic = media.is_episodic(p, meta.get("tmdb"))
         # TMDB 的 movie 与 tv 是两套独立的 ID 空间；无 ID 时保留年份防止翻拍混并
@@ -93,13 +94,16 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
             group["year"] = year
         group["genre_ids"].update(p.get("genre_ids") or [])
         group["origin_country"].update(p.get("origin_country") or [])
-        plan = [item for item in (meta.get("organize") or {}).get("plan") or [] if str(item.get("src_id")) not in excluded]
+        plan = [
+            item for item in (meta.get("organize") or {}).get("plan") or []
+            if not media.is_subtitle_entry(item) and str(item.get("src_id")) not in excluded
+        ]
         manifest = storage.get("manifest") or {}
         manifest_files = manifest.get("files") or []
         kept_names = {f.get("name") for f in kept if f.get("name")}
         kept_manifest = [
             mf for mf in manifest_files
-            if isinstance(mf, dict) and (
+            if isinstance(mf, dict) and not media.is_subtitle_entry(mf) and (
                 (mf.get("id") is not None and str(mf["id"]) in kept_ids)
                 or (mf.get("id") is None and mf.get("name") and mf.get("name") in kept_names)
             )
@@ -150,7 +154,7 @@ def group_library(snapshots: list[dict], replaced: set[str] = frozenset()) -> li
                 if manifest_files:
                     kept_names = {f.get("name") for f in kept if f.get("name")}
                     for mf in manifest_files:
-                        if type(mf.get("season")) is not int or type(mf.get("episode")) is not int:
+                        if media.is_subtitle_entry(mf) or type(mf.get("season")) is not int or type(mf.get("episode")) is not int:
                             continue
                         fid = str(mf["id"]) if mf.get("id") is not None else None
                         if (fid and fid in kept_ids) or (mf.get("name") and mf.get("name") in kept_names):

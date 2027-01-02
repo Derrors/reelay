@@ -466,5 +466,120 @@ class TestMultiSeasonAndShareProbe(ServiceCase):
         self.assertEqual(item["seasons"], {"1": [1, 2], "2": [1]})
 
 
+class TestBareLinkShareProbe(PipelineCase):
+    async def test_bare_115_share_backfills_title_from_files_and_root_folder_and_enriches_tmdb(self):
+        from reelay.core import secret_store, tmdb
+        from reelay.plugins.share_probe import ShareProbe
+        from reelay.plugins.tmdb_enrich import TmdbEnrich
+
+        # 场景 1：视频名为 S01E01.mkv（不含片名），根目录名为「漫长的季节.2023」→ 组合补全片名/年份/季集并触发 TMDB
+        calls = []
+
+        def inspect(parsed, describe):
+            calls.append(describe)
+            return {
+                "status": "ok",
+                "videos": 2,
+                "size": 2 << 30,
+                "season": 1,
+                "episodes": [1, 2],
+                "pairs": [[1, 1], [1, 2]],
+                "files": ["S01E01.2160p.WEB-DL.mkv", "S01E02.2160p.WEB-DL.mkv"],
+                "root_name": "漫长的季节.2023",
+            }
+
+        storage = types.SimpleNamespace(name="p115", ready=lambda: True, inspect_share=inspect)
+        registry = Registry()
+        registry.add_provider("storage", storage)
+        registry.add_hook(TmdbEnrich())
+        hit = {"id": 224372, "name": "漫长的季节", "first_air_date": "2023-04-22",
+               "genre_ids": [18, 9648], "origin_country": ["CN"], "poster_path": "/season.jpg",
+               "_kind": "tv", "_score": 1.0}
+
+        ctx = message("https://115cdn.com/s/swbare777?password=abcd",
+                      urls=("https://115cdn.com/s/swbare777?password=abcd",), source="manual")
+        ctx.parsed = ParsedResource(is_media=True, title=None, share_code="swbare777", receive_code="abcd")
+        ctx.state = TaskState.PARSED
+
+        with secret_store.override(tmdb_api_key="test-tmdb-key"), \
+                patch.object(tmdb, "best_match", lambda kind, title, year, **kw: (
+                    (hit, [hit]) if kind == "tv" and "漫长的季节" in title else (None, [])
+                )), \
+                patch.object(tmdb, "details", lambda *a, **kw: {}), \
+                runtime.scope({"defaults": {"storage": "p115"}}, runtime.Services(self.store, lambda: [], registry)):
+            self.assertTrue(await ShareProbe().run(ctx))
+
+        self.assertEqual(calls, [True])
+        self.assertEqual(ctx.parsed.title, "漫长的季节")
+        self.assertEqual(ctx.parsed.year, 2023)
+        self.assertEqual(ctx.parsed.media_type, "tv")
+        self.assertEqual(ctx.parsed.season, 1)
+        self.assertEqual(ctx.parsed.episodes, [1, 2])
+        self.assertEqual(ctx.parsed.resolution, "2160p")
+        self.assertTrue(ctx.meta["tmdb"]["matched"])
+        self.assertEqual(ctx.parsed.raw_fields.get("tmdbid"), 224372)
+        self.assertEqual(ctx.meta["share"]["basis"], ShareProbe._basis(ctx))
+        self.assertNotIn("sample_videos", ctx.meta["share"])
+        self.assertNotIn("root_dirs", ctx.meta["share"])
+
+    async def test_p115_inspect_share_attaches_sample_names_for_bare_link_only(self):
+        from reelay.providers.storage import p115 as p115_mod
+        from reelay.providers.storage.p115 import P115Storage
+
+        root_entries = [
+            {"name": "沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv", "size": 20 << 30, "vdi": 5, "is_dir": False},
+            {"name": "Subs", "size": None, "vdi": None, "is_dir": True},
+        ]
+        storage = P115Storage()
+        bare = ParsedResource(is_media=True, title=None, share_code="swbare888", receive_code="abcd")
+        named = ParsedResource(is_media=True, title="沙丘2", share_code="swbare888", receive_code="abcd")
+
+        with patch.object(storage, "_require_client", return_value=object()), \
+                patch.object(p115_mod, "share_check", return_value=(None, root_entries, True)):
+            bare_res = storage.inspect_share(bare, describe=False)
+            named_res = storage.inspect_share(named, describe=False)
+
+        self.assertEqual(bare_res["sample_videos"], ["沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.mkv"])
+        self.assertEqual(bare_res["root_dirs"], ["Subs"])
+        self.assertNotIn("sample_videos", named_res)
+        self.assertNotIn("root_dirs", named_res)
+
+    async def test_bare_115_share_recovers_from_initial_issue_after_tv_backfill(self):
+        from reelay.plugins.share_probe import ShareProbe
+
+        # 第一次因 media_type=None 按电影多文件判 issue，回填为剧集后重查变为 ok
+        def inspect(parsed, describe):
+            if parsed.media_type != "tv":
+                return {
+                    "status": "issue",
+                    "videos": 2,
+                    "note": "电影分享里有多个正片视频",
+                    "files": ["繁花.2023.S01E01.1080p.mkv", "繁花.2023.S01E02.1080p.mkv"],
+                }
+            return {
+                "status": "ok",
+                "videos": 2,
+                "size": 2 << 30,
+                "season": 1,
+                "episodes": [1, 2],
+                "pairs": [[1, 1], [1, 2]],
+            }
+
+        storage = types.SimpleNamespace(name="p115", ready=lambda: True, inspect_share=inspect)
+        registry = Registry()
+        registry.add_provider("storage", storage)
+        ctx = message("https://115cdn.com/s/swtv999", urls=("https://115cdn.com/s/swtv999",), source="manual")
+        ctx.parsed = ParsedResource(is_media=True, title=None, share_code="swtv999")
+        ctx.state = TaskState.PARSED
+
+        with runtime.scope({"defaults": {"storage": "p115"}}, runtime.Services(self.store, lambda: [], registry)):
+            self.assertTrue(await ShareProbe().run(ctx))
+
+        self.assertEqual(ctx.parsed.title, "繁花")
+        self.assertEqual(ctx.parsed.media_type, "tv")
+        self.assertEqual(ctx.meta["share"]["status"], "ok")
+        self.assertEqual(ctx.meta["share"]["pairs"], [[1, 1], [1, 2]])
+
+
 if __name__ == "__main__":
     unittest.main()

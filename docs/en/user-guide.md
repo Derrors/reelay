@@ -11,6 +11,7 @@ This guide is for users who already have Reelay running. It covers everyday sour
 - [Configure sources](#configure-sources)
 - [Choose your processing mode](#choose-your-processing-mode)
 - [Approval, corrections, and re-identification](#approval-corrections-and-re-identification)
+- [Submit links or messages manually](#submit-links-or-messages-manually)
 - [Subscriptions and blocking titles](#subscriptions-and-blocking-titles)
 - [Subscriptions only](#subscriptions-only)
 - [Save directories and organization](#save-directories-and-organization)
@@ -36,7 +37,7 @@ On desktop, the top bar lists Screening desk, Tasks, Media library, Series subsc
 | More → Runtime logs (「更多 → 运行日志」) | Read logs, search errors, and pause refresh | Redact logs before sharing; clearing logs deletes their history |
 | More → Updates (「更多 → 版本更新」) | See the current version, release notes, and how to upgrade | When a new version is available, the desktop top bar also shows its version number; Docker deployments pull a new image, source deployments can upgrade in one click |
 
-Press ⌘K (Ctrl+K on Windows / Linux) for command search: jump to a page or search tasks by title. “Settings → Appearance” (「设置 → 外观」) switches the theme and the frosted-glass effect.
+Press ⌘K (Ctrl+K on Windows / Linux) for command search: jump to a page, search tasks by title, or open the “Manual submit” (「手动投递」) dialog directly (also available from the Screening desk and Tasks top bar). “Settings → Appearance” (「设置 → 外观」) switches the theme and the frosted-glass effect.
 
 ## Understand processing outcomes
 
@@ -98,7 +99,7 @@ When a source is frequently misidentified, fix its rules rather than manually co
 
 Field rules use Python regular expressions; see the [configuration reference](configuration.md#identification-and-decisions-defaults-sources) for syntax. An AI drafting failure does not mean the resource is invalid or that the rules have been saved. Check the error and, if necessary, write the rules yourself or try another model.
 
-**Test identification is a preview, not a manual resource import.** It runs identification and decision-making using the current draft without creating a transfer task, but it may call AI, TMDB, and share-query services.
+**Test identification is a preview, not a manual resource import.** It runs identification and decision-making using the current draft without creating a transfer task, but it may call AI, TMDB, and share-query services. To submit a link or resource message directly, see [Submit links or messages manually](#submit-links-or-messages-manually).
 
 ## Choose your processing mode
 
@@ -157,6 +158,22 @@ The sticky action bar on the Batch approval page also supports batch actions: in
 Some actions are restricted when an unverified transfer, an existing transfer manifest, or files already present could cause a new identification result to be applied to an old transfer request.
 
 When entering multiple episode numbers in the web console, separate them with commas as the input requires. Do not assume every field supports range notation such as `E01-E05`. “Correct” (「修正」) on Telegram cards accepts short field descriptions; see the [Telegram guide](agents.md).
+
+## Submit links or messages manually
+
+In addition to monitoring Telegram sources, you can manually submit a 115 share link, an ed2k link, or a full resource message to Reelay and reuse the same identification, episode deduplication, verified transfer, and organization pipeline.
+
+### Three ways to submit
+
+- **Web console**: open the “Manual submit” (「手动投递」) dialog from the **Screening desk**, the **Tasks top bar**, or the global command menu (`⌘K` / `Ctrl+K`). Paste a 115 share link, ed2k link, or full resource message (`Ctrl/⌘ + Enter` submits quickly), optionally pick a **Save directory** (「保存目录」; leave unset for automatic directory matching), and optionally enable **Transfer immediately after identification** (「识别后直接转存」). The backing endpoint is `POST /api/tasks/manual` with payload `{text, save_dir_alias?, auto_approve?}`.
+- **Telegram control Bot**: send `/submit <link or message>`, or send/forward a message containing a 115 share or ed2k link (including links attached to message buttons) directly in private chat with the control Bot as the owner (`owner_id`) to queue it automatically. This works even without an AI conversation assistant configured, and does not interfere with reply-based “修正” (Correct) mode when replying to an approval card.
+- **Agent / MCP**: call the `submit_task` write tool (`text` required, `save_dir_alias` optional) to enqueue a task for identification and approval. Both the tool's return value and natural-language pending confirmation summaries redact share URLs and access codes; see [Agent access and the control Bot](agents.md).
+
+### Bare-link enrichment and safety checks
+
+- **Automatic bare-link backfill**: if you paste only a bare 115 share link or bare ed2k link without a title, Reelay infers the title, year, season, episodes, and resolution from the video filenames inside the share or ed2k links and triggers TMDB enrichment, reusing the complete identification, episode deduplication, verified transfer, and organization pipeline.
+- **Not dropped by silent source rules**: because a manual submission expresses explicit user intent, it is not silently blocked by source keyword blocklists, `subscriptions_only` (“仅处理订阅”), or “不再接收” (Stop receiving).
+- **Pending approval by default, with guardrails for direct transfer**: without “Transfer immediately after identification” enabled, the identified task waits in pending approval for your confirmation. Even when direct transfer (`auto_approve: true`) is enabled, tasks still stop safely in pending approval if they hit **low confidence** (including LLM fallback or a missing title), an **expired or inaccessible share**, or an external-library **duplicate**, **upgrade confirmation**, or **unavailable index**.
 
 ## Subscriptions and blocking titles
 
@@ -264,6 +281,15 @@ For example, a message may say “updated to episode 8,” but if the share cont
 
 When the message explicitly specifies a season, only that season is selected. If filenames, seasons and episodes, or multiple versions of the same episode cannot be resolved, automatic selection stops. A validated AI-assisted plan may be used where needed; files are not selected arbitrarily.
 
+### Companion external subtitles
+
+Reelay supports common external subtitle formats—`.ass`, `.ssa`, `.srt`, `.sup`, `.vtt`, `.sub`, and `.idx`—enabled globally by default (`system.defaults.include_subtitles: true`) and overridable per source via `sources[].include_subtitles` (see the [configuration reference](configuration.md#identification-and-decisions-defaults-sources)).
+
+- **Automatic pairing and companion transfer**: external subtitles in share folders (the same directory as the video, plus `Subs`, `Subtitles`, `Sub`, and `字幕` subfolders) and ed2k links that pair with the **selected main videos** are automatically transferred alongside the videos and included in arrival verification.
+- **Isolated from video selection and library counts**: subtitles do not affect episode selection, multi-feature detection, quality ranking, deduplication, or library inventory counts. Duplicate subtitle names in the staging folder are skipped automatically without blocking the main video, and `.idx`/`.sub` pairs are protected together so neither half is orphaned.
+- **Jellyfin / Emby naming and filing**: the `Organizer` plugin automatically renames and moves paired subtitles into the same destination folder as their main video while preserving or extracting language and bilingual tags (such as `.chs.ass` and `.zh-Hans.srt`) for Jellyfin / Emby recognition.
+- **Synchronized conflict handling**: when the paired main video hits an existing-file conflict outcome (`skip`, `suffix`, or `replace` / upgrade), its companion subtitles follow the exact same resolution so no mismatched or orphaned subtitle files are left behind.
+
 ### Handle existing-file conflicts
 
 | Policy | Behavior | Recommendation |
@@ -301,6 +327,7 @@ For automatic checks of uncertain transfers and recovery timing for expired logi
 
 | Command | Purpose |
 | --- | --- |
+| `/submit <link or message>` | Manually submit a 115 share / ed2k link or full resource message (no AI required) |
 | `/help` | Show help |
 | `/status` | Show runtime status |
 | `/pending` | View and handle pending approvals |
@@ -309,7 +336,7 @@ For automatic checks of uncertain transfers and recovery timing for expired logi
 | `/subs 片名` | Search TMDB for a title and select a season to subscribe to; replace `片名` with the title. This does not search for resource links |
 | `/ignored` | View blocked titles and resume receiving them |
 
-The control Bot only responds to the configured owner's numeric ID. Everyday buttons and commands do not require AI conversation, although title search and similar features may still contact TMDB or use configured AI to help interpret input.
+The control Bot only responds to the configured owner's numeric ID. Everyday buttons, commands, and sending or forwarding messages containing 115 share or ed2k links directly in private chat do not require AI conversation (and do not interfere with reply-based “修正” (Correct) mode), although title search and similar features may still contact TMDB or use configured AI to help interpret input.
 
 ### Natural language versus MCP
 

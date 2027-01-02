@@ -29,6 +29,12 @@ class TaskIdsPayload(BaseModel):
     task_ids: list[str] = Field(default_factory=list)
 
 
+class ManualSubmit(BaseModel):
+    text: str
+    save_dir_alias: str | None = None
+    auto_approve: bool = False
+
+
 def router(service) -> APIRouter:
     api = APIRouter()
 
@@ -36,6 +42,14 @@ def router(service) -> APIRouter:
     async def tasks(state: str | None = None, source: str | None = None, query: str | None = None,
                     limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0)):
         return {"items": service.list_tasks(state=state, source=source, query=query, limit=limit, offset=offset)}
+
+    @api.post("/api/tasks/manual")
+    async def manual_submit(payload: ManualSubmit):
+        return await service.submit_manual(
+            payload.text,
+            save_dir_alias=payload.save_dir_alias,
+            auto_approve=payload.auto_approve,
+        )
 
     @api.post("/api/tasks/batch")
     async def batch(payload: BatchPayload):

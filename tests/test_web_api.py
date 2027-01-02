@@ -741,6 +741,34 @@ class TestTaskActionContracts(WebCase):
         self.assertEqual(self.client.post("/api/ignored-works/from-task/no-such-task").status_code, 404)
         self.assertEqual(self.client.post(f"/api/ignored-works/from-task/{blank.task_id}").status_code, 422)
 
+    def test_manual_submit_endpoint_success_and_validation(self):
+        # 200：有效 115 链接 + 指定目录 + auto_approve
+        ok = self.client.post("/api/tasks/manual", json={
+            "text": f"流浪地球2 (2023) {SHARE}",
+            "save_dir_alias": "默认",
+            "auto_approve": True,
+        })
+        self.assertEqual(ok.status_code, 200, ok.text)
+        body = ok.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["state"], TaskState.RECEIVED.value)
+        ctx = self.app.state.store.get_task(body["task_id"])
+        self.assertEqual(ctx.raw.source, "manual")
+        self.assertEqual(ctx.save_dir_alias, "默认")
+        self.assertEqual(ctx.meta["library"]["pinned"], "默认")
+        self.assertTrue(ctx.meta["task"]["manual_auto_approve"])
+
+        # 422：无有效链接 / 空白 / 超长 / 目录不存在
+        for payload, needle in (
+            ({"text": "只有普通文字"}, "未检测到有效"),
+            ({"text": "   "}, "请输入"),
+            ({"text": "x" * 16001}, "16000"),
+            ({"text": SHARE, "save_dir_alias": "不存在目录"}, "目录别名不存在"),
+        ):
+            resp = self.client.post("/api/tasks/manual", json=payload)
+            self.assertEqual(resp.status_code, 422, resp.text)
+            self.assertIn(needle, resp.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

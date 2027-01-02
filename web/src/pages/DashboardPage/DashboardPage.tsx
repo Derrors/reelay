@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, Inbox, Sparkles } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Inbox, Plus, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -9,12 +9,14 @@ import { taskApi } from '@/api/tasks';
 import { RefreshError } from '@/components/app/ErrorState';
 import { MediaCover } from '@/components/app/MediaCover';
 import { TaskDetailSheet } from '@/components/TaskDetailSheet';
+import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard, useDashboard } from '@/hooks/useDashboard';
 import { useLiveReload } from '@/hooks/useLiveReload';
 import { CONFLICT_DONE, type ConflictChoice } from '@/lib/conflict';
 import { episodeLabel, fullTime, mediaTypeLabel, relativeTime } from '@/lib/format';
+import { openManualSubmit } from '@/lib/manualSubmit';
 import type { ChangeScope } from '@/lib/realtime';
 import { ACTIVE_STATES } from '@/lib/status';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
@@ -534,9 +536,19 @@ export default function DashboardPage() {
                 </span>
               </button>
             </div>
-            <span className="hidden font-mono text-[11.5px] text-faint xl:inline">
-              {tab === 'need_manual' ? 'J / K 切换 · Enter 核验' : 'J / K 切换 · Enter 转存'}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="hidden font-mono text-[11.5px] text-faint 2xl:inline">
+                {tab === 'need_manual' ? 'J / K 切换 · Enter 核验' : 'J / K 切换 · Enter 转存'}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => openManualSubmit({ dirs: saveDirs?.save_dirs, onSubmitted: reload })}
+              >
+                <Plus className="size-3.5" />手动投递
+              </Button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-3 py-2.5">

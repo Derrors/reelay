@@ -16,7 +16,7 @@ from typing import Any
 from . import release
 from .contracts import PipelineContext, trail_message
 from .rules import COUNTRIES, GENRES
-from .media import format_episodes, is_video, pairs_label, planned_pairs, resolution_label, size_text
+from .media import format_episodes, is_subtitle, is_subtitle_entry, is_video, pairs_label, planned_pairs, resolution_label, size_text
 
 # 识别不可靠的原因 → 提示（见 core/confidence.py）
 _CAPS = {
@@ -106,7 +106,11 @@ def size_label(ctx: PipelineContext) -> str | None:
     p = ctx.parsed
     if p and p.size:
         return p.size
-    sizes = [item.get("size") for item in (ctx.meta.get("storage") or {}).get("landed") or []]
+    sizes = [
+        item.get("size")
+        for item in (ctx.meta.get("storage") or {}).get("landed") or []
+        if not is_subtitle_entry(item)
+    ]
     if sizes and all(type(size) is int for size in sizes):
         return size_text(sum(sizes))
     share = ctx.meta.get("share") or {}
@@ -282,10 +286,13 @@ def settled_card(ctx: PipelineContext, *, ignored: bool = False) -> str:
 def _saved_location(ctx: PipelineContext, root: str) -> tuple[str, list[str]]:
     """整理后的目录（多个目录时取共同的上级）与文件名。root 是保存目录在网盘里的路径。"""
     plan = (ctx.meta.get("organize") or {}).get("plan") or []
-    dirs = [item["target_dir"].strip("/") for item in plan if item.get("target_dir")]
-    names = [item["target_name"] for item in plan if item.get("target_name")]
+    video_plan = [item for item in plan if not is_subtitle_entry(item)]
+    items = video_plan or plan
+    dirs = [item["target_dir"].strip("/") for item in items if item.get("target_dir")]
+    names = [item["target_name"] for item in items if item.get("target_name")]
     if not names:
-        names = [str(x) for x in (ctx.result or {}).get("saved_files") or []]
+        raw_saved = [str(x) for x in (ctx.result or {}).get("saved_files") or []]
+        names = [x for x in raw_saved if not is_subtitle(x)] or raw_saved
     common = dirs[0].split("/") if dirs else []
     for d in dirs[1:]:
         parts = d.split("/")

@@ -23,7 +23,7 @@ You can configure Reelay in the web management console, and use the Telegram con
 
 | What you might expect | What Reelay actually does |
 | --- | --- |
-| Search the entire web for media | It is not a resource search engine and includes no resource catalog. It only processes messages from the sources you configure. TMDB search identifies titles and creates subscriptions; it does not search for download links |
+| Search the entire web for media | It is not a resource search engine and includes no resource catalog. It only processes messages from the sources you configure or links you submit manually. TMDB search identifies titles and creates subscriptions; it does not search for download links |
 | Automatically find every missing episode | It can track subscriptions, detect missing episodes, and process media received later. It does not actively search the web for missing episodes |
 | Transfer between any cloud drives | The current built-in production storage destination is **115**. It is not a transfer tool for Baidu Netdisk, Alibaba Cloud Drive, Google Drive, or OneDrive |
 | Download files locally | 115 shares are transferred within the cloud drive; ed2k links are sent to **115 cloud download**, not downloaded to the machine running Reelay |
@@ -38,6 +38,7 @@ You can configure Reelay in the web management console, and use the Telegram con
 - **AI or rule-based identification**: extracts titles, years, seasons, episodes, resolutions, and more. Write field rules for each source, or ask AI to draft them from examples.
 - **TMDB enrichment**: matches titles, standardizes names, and adds genres, countries and regions, posters, and other details to reduce confusion between works with the same name.
 - **115 shares and ed2k links**: extracts links from message text and buttons, including links placed on a telegra.ph page attached to the message. When both a 115 share and ed2k links are extracted, the share takes priority; there is no automatic fallback to ed2k if that share is unavailable.
+- **Manual submission and bare-link enrichment**: in addition to monitored sources, submit 115 shares, ed2k links, or full resource messages manually from the web console (Screening desk, Tasks top bar, and the `⌘K` / `Ctrl+K` command menu), the control Bot (`/submit` or sending/forwarding links directly in private chat), or MCP (`submit_task`). When you paste only a bare link, Reelay infers the title, year, season, episodes, and resolution from the video filenames and triggers TMDB enrichment, reusing the full identification, episode deduplication, verified transfer, and organization pipeline (bypassing source blocklists, `subscriptions_only`, and “Stop receiving” silent drops).
 - **Deterministic filters and natural-language preferences**: filter by keywords, media type, region, and resolution. When needed, AI can further restrict the result according to your collection preferences.
 - **Test before saving**: “Test identification” (「测试识别」) on a source card can test unsaved changes without creating a transfer task.
 
@@ -54,6 +55,7 @@ You can configure Reelay in the web management console, and use the Telegram con
 - **Verification around transfers**: records a checkpoint before requesting the cloud transfer, then reads back the result and confirms the files before organizing them.
 - **No blind resubmission of uncertain transfers**: checks existing results first to avoid duplicate transfers. Temporary errors, expired login sessions, and service-imposed cooldowns are handled differently.
 - **Automatic classification and naming**: creates directories by media type or two-level category, with naming templates and an organization preview.
+- **Companion external subtitles**: enabled by default (`include_subtitles`, overridable per source). Automatically pairs `.ass`, `.ssa`, `.srt`, `.sup`, `.vtt`, `.sub`, and `.idx` subtitles from share folders (same folder and `Subs` / `Subtitles` / `Sub` / `字幕` subfolders) and ed2k links with the selected main videos, transfers and verifies them alongside the videos, renames them into the same destination folder with Jellyfin / Emby language or bilingual tags (such as `.chs.ass` and `.zh-Hans.srt`), and synchronizes them with the main video's conflict resolution.
 - **Duplicate and version-conflict handling**: ask for manual review, keep the existing file, keep both, or upgrade according to version preferences. Enable policies that delete or replace files with care.
 
 ### Management and extensions
@@ -70,7 +72,7 @@ You can configure Reelay in the web management console, and use the Telegram con
 
 | Step | What Reelay does | Where to check or act |
 | --- | --- | --- |
-| 1. Receive a message | Monitors new messages from configured sources and records them in the database | “Tasks” (「任务」) in the console |
+| 1. Receive a message | Monitors new messages from configured sources (or accepts manually submitted links and messages) and records them in the database | “Tasks” (「任务」) or “Manual submit” (「手动投递」) in the console |
 | 2. Identify the media | Extracts links and title information, then performs TMDB matching, share checks, and filtering | The source's “Test identification” (「测试识别」) and the task's processing trace |
 | 3. Decide whether to save | Ignores ineligible items, requests approval for uncertain ones, and queues those eligible for automatic approval | The console's “Screening desk” (「检片台」, or “More → Batch approval” (「更多 → 批量待审批」)) or a Telegram card |
 | 4. Transfer to 115 | Transfers a 115 share or sends ed2k links to 115 cloud download, then verifies the files | Task details and any exception notifications |
@@ -86,12 +88,14 @@ This is an **illustrative layout**, retaining the Chinese example titles and cat
 电影/
 └── 国产电影/
     └── 示例电影 (2026) [tmdbid=…]/
-        └── 示例电影 (2026) - 2160p H265.mkv
+        ├── 示例电影 (2026) - 2160p H265.mkv
+        └── 示例电影 (2026) - 2160p H265.chs.ass
 剧集/
 └── 国产剧集/
     └── 示例剧集 (2026) [tmdbid=…]/
         └── Season 01/
             ├── 示例剧集 - S01E01 - 第 1 集 - 1080p H265.mkv
+            ├── 示例剧集 - S01E01 - 第 1 集 - 1080p H265.zh-Hans.srt
             └── 示例剧集 - S01E02 - 第 2 集 - 1080p H265.mkv
 ```
 

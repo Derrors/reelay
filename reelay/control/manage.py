@@ -406,6 +406,7 @@ def help_view(service) -> tuple[str, list]:
         "资源到了推送审批卡片，点按钮就能转存、忽略、换目录或追剧。",
         f"📋 <b>命令</b>\n{commands}",
         "✏️ <b>识别错了</b>\n点卡片上的「✏️ 修正」，再发一句要改的内容，如 <code>片名 繁花 第 2 季</code>。",
+        "📥 <b>手动投递</b>\n直接发或转发包含 115 分享 / ed2k 链接的消息，或使用 <code>/submit 链接</code>，无需配置 AI 即可入队识别。",
         "💬 <b>直接说话</b>" + ("" if ai else "（要先在管理台配置 AI）")
         + f"\n<blockquote>{messages.esc(examples)}</blockquote>\n写操作会先列出来，点「执行」后才执行。",
     )
@@ -413,5 +414,6 @@ def help_view(service) -> tuple[str, list]:
 
 
 # 命令菜单（control/bot.py 启动时登记，输入 / 时列出）与 /help 共用
-COMMAND_MENU = [("pending", "待审批与待人工"), ("failed", "失败任务"), ("subs", "追剧订阅；/subs 片名 找剧订阅"),
-                ("ignored", "不再接收的作品"), ("status", "运行概况"), ("help", "能做什么")]
+COMMAND_MENU = [("submit", "手动投递 115 分享或 ed2k 链接"), ("pending", "待审批与待人工"), ("failed", "失败任务"),
+                ("subs", "追剧订阅；/subs 片名 找剧订阅"), ("ignored", "不再接收的作品"), ("status", "运行概况"),
+                ("help", "能做什么")]

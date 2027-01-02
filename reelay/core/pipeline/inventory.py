@@ -19,6 +19,7 @@ from ..media import (
     incoming_movie_rank,
     incoming_pair_rank,
     is_episodic,
+    is_subtitle_entry,
     pairs_label,
     pairs_text,
     summarize_pairs,
@@ -86,7 +87,7 @@ class FileSignature:
     def from_manifest_files(cls, manifest_files: Any) -> list[FileSignature]:
         items: list[FileSignature] = []
         for entry in manifest_files or ():
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or is_subtitle_entry(entry):
                 continue
             items.append(cls(
                 id=str(entry["id"]) if entry.get("id") is not None else "",
@@ -110,7 +111,7 @@ def manifest_signature(ctx: PipelineContext) -> list[dict[str, Any]]:
 
 
 def describe_manifest_files(ctx: PipelineContext) -> str:
-    files = manifest_files_of(ctx)
+    files = [f for f in manifest_files_of(ctx) if not is_subtitle_entry(f)]
     if len(files) == 1:
         return str(files[0].get("name") or "")
     return "、".join(str(f.get("name") or "") for f in files[:3] if f.get("name"))
@@ -1092,7 +1093,7 @@ class InventoryGate:
                 file_ranks = {
                     (int(f["season"]), int(f["episode"])): file_resolution_rank(f)
                     for f in manifest.get("files") or ()
-                    if type(f.get("season")) is int and type(f.get("episode")) is int
+                    if not is_subtitle_entry(f) and type(f.get("season")) is int and type(f.get("episode")) is int
                 }
                 # 自定义存储绕过 ShareStorage._select 时同样在核验清单阶段兜底发现未获批的高画质洗版候选
                 baselines = self.episode_upgrade_baselines(
@@ -1138,23 +1139,37 @@ class InventoryGate:
                             file_ranks=file_ranks, ext_series=ext_view["series"],
                         )
                     }
-                    remaining = [
+                    remaining_videos = [
                         f for f in manifest["files"]
-                        if (f.get("season"), f.get("episode")) not in stored
+                        if not is_subtitle_entry(f) and (f.get("season"), f.get("episode")) not in stored
                     ]
-                    if not remaining:
+                    if not remaining_videos:
                         decision = InventoryDecision(action="skip", reason="分享内的集数均已入库或实际文件清晰度不高于库中版本")
-                    elif len(remaining) < len(manifest["files"]):
-                        manifest["files"] = remaining
-                        manifest["pairs"] = [[f["season"], f["episode"]] for f in remaining]
-                        manifest["season"], manifest["episodes"] = summarize_pairs(manifest["pairs"])
-                        adopt_manifest(ctx, manifest)
-                        cp.content_keys = content_keys(storage.name, ctx)
-                        ctx.log(
-                            "部分集已由其他任务入库或无需洗版，本次只转存 "
-                            + (str(manifest["episodes"]) if manifest["season"] is not None else pairs_label(manifest["pairs"]))
-                        )
-                        self._pl.store.save_task(ctx)
+                    else:
+                        kept_video_names = {f.get("name") for f in remaining_videos if f.get("name")}
+                        kept_video_ids = {str(f.get("id")) for f in remaining_videos if f.get("id") is not None}
+                        remaining = [
+                            f for f in manifest["files"]
+                            if (not is_subtitle_entry(f) and (f.get("season"), f.get("episode")) not in stored)
+                            or (
+                                is_subtitle_entry(f)
+                                and (
+                                    (f.get("paired_video_id") is not None and str(f["paired_video_id"]) in kept_video_ids)
+                                    or (f.get("paired_video") and f["paired_video"] in kept_video_names)
+                                )
+                            )
+                        ]
+                        if len(remaining) < len(manifest["files"]):
+                            manifest["files"] = remaining
+                            manifest["pairs"] = [[f["season"], f["episode"]] for f in remaining_videos]
+                            manifest["season"], manifest["episodes"] = summarize_pairs(manifest["pairs"])
+                            adopt_manifest(ctx, manifest)
+                            cp.content_keys = content_keys(storage.name, ctx)
+                            ctx.log(
+                                "部分集已由其他任务入库或无需洗版，本次只转存 "
+                                + (str(manifest["episodes"]) if manifest["season"] is not None else pairs_label(manifest["pairs"]))
+                            )
+                            self._pl.store.save_task(ctx)
 
         if decision is None:
             return True

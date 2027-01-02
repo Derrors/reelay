@@ -19,11 +19,11 @@ import asyncio
 import inspect
 import logging
 import time
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from ...core import runtime
+from ...core import parse_rules, release, runtime
 from ...core.contracts import PipelineContext, StorageBusy, TaskState
-from ...core.media import format_episodes, is_episodic, pairs_label, size_text
+from ...core.media import format_episodes, is_episodic, is_extra, is_video, pairs_label, resolution_label, size_text
 from ...core.registry import register
 
 log = logging.getLogger("reelay.plugin.share_probe")
@@ -66,8 +66,10 @@ class ShareProbe:
 
     @staticmethod
     def _wanted(ctx: PipelineContext) -> bool:
-        """还要列出分享读取季集：消息没写集数的剧集（TMDB 已确认为 movie 的动画电影不列季集）。"""
+        """还要列出分享读取季集或回填裸链接片名：消息没写集数的剧集，或未识别出片名的裸链接。"""
         p = ctx.parsed
+        if not (p.title and p.title.strip()):
+            return True
         return not p.episodes and is_episodic(p, ctx.meta.get("tmdb"))
 
     @classmethod
@@ -85,13 +87,152 @@ class ShareProbe:
                  or (share.get("status") != "unavailable" and time.time() - share.get("probed_at", 0) > CHECK_TTL))
         return ctx.state == TaskState.PENDING_APPROVAL and stale and self._storage(ctx) is not None
 
+    @staticmethod
+    def _extract_names_from_result(result: dict[str, Any]) -> tuple[list[str], list[str]]:
+        """从 inspect_share 返回结构中提取候选视频名列表与回退名称（分享标题 / 根目录名）。"""
+        raw_files: list[str] = []
+        for key in ("sample_videos", "files", "file_names", "video_names", "names", "videos"):
+            value = result.get(key)
+            if not isinstance(value, (list, tuple)):
+                continue
+            for item in value:
+                if isinstance(item, str) and item.strip():
+                    raw_files.append(item.strip())
+                elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                    if not (item.get("is_dir") or item.get("is_directory")):
+                        raw_files.append(item["name"].strip())
+            if raw_files:
+                break
+        video_names = [name for name in raw_files if is_video(name)]
+        main_videos = [name for name in video_names if not is_extra(name)]
+        chosen_videos = main_videos or video_names
+
+        fallback_names: list[str] = []
+        for key in ("share_title", "root_name", "dir_name"):
+            value = result.get(key)
+            if isinstance(value, str) and value.strip():
+                fallback_names.append(value.strip())
+        for key in ("root_dirs", "dirs", "dir_names", "folders"):
+            value = result.get(key)
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, str) and item.strip():
+                        fallback_names.append(item.strip())
+                    elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                        fallback_names.append(item["name"].strip())
+        for name in raw_files:
+            if name not in chosen_videos:
+                fallback_names.append(name)
+        return list(dict.fromkeys(chosen_videos)), list(dict.fromkeys(fallback_names))
+
+    @staticmethod
+    def _backfill_from_names(
+        ctx: PipelineContext,
+        video_names: list[str],
+        fallback_names: list[str],
+        result: dict[str, Any],
+    ) -> bool:
+        """从候选视频名或根目录名回填 ctx.parsed 缺失字段（只填空缺，不覆盖已有值）。"""
+        from ..organizer import guess_from_names
+
+        p = ctx.parsed
+        if not p:
+            return False
+        guessed = guess_from_names(video_names) if video_names else {}
+        fallback_guess = parse_rules.guess_from_filenames(fallback_names) if fallback_names else {}
+
+        title = (guessed.get("title") or "").strip() or (fallback_guess.get("title") or "").strip()
+        year = guessed.get("year") if guessed.get("year") is not None else fallback_guess.get("year")
+        episodes = list(result.get("episodes") or []) or list(guessed.get("episodes") or []) or list(
+            fallback_guess.get("episodes") or []
+        )
+        season = result.get("season") if isinstance(result.get("season"), int) else (
+            guessed.get("season") if guessed.get("season") is not None else fallback_guess.get("season")
+        )
+        has_episodic_signal = bool(episodes or result.get("pairs") or season is not None)
+        media_type = "tv" if has_episodic_signal else (
+            guessed.get("media_type") or fallback_guess.get("media_type")
+        )
+
+        filled: list[str] = []
+        if not (p.title and p.title.strip()) and title:
+            p.title = title
+            filled.append(f"片名「{p.title}」")
+        if p.year is None and year is not None:
+            p.year = year
+            filled.append(f"年份 {p.year}")
+        if not p.media_type and media_type:
+            p.media_type = media_type
+        result_pairs = result.get("pairs") or []
+        multi_season = (
+            len({pair[0] for pair in result_pairs if isinstance(pair, (list, tuple)) and len(pair) == 2}) > 1
+            or (season is None and bool(episodes))
+        )
+        if p.season is None and season is not None:
+            p.season = season
+        if not p.episodes and episodes and not multi_season:
+            p.episodes = episodes
+        if not p.resolution:
+            all_names = [*video_names, *fallback_names]
+            res = result.get("resolution") or next(
+                (resolution_label(name) for name in all_names if resolution_label(name)),
+                None,
+            )
+            if res:
+                p.resolution = res
+        extra_release = dict(result.get("release") or {})
+        first_name = (video_names or fallback_names or [""])[0]
+        if first_name:
+            extra_release = release.fill(extra_release, release.from_text(first_name))
+        if extra_release:
+            p.release = release.fill(p.release, extra_release)
+
+        if filled:
+            kind_label = "电驴" if result.get("kind") == "ed2k" else "分享"
+            ctx.log(f"从{kind_label}文件名自动回填元数据：{'、'.join(filled)}")
+        return bool(p.title and p.title.strip())
+
+    @staticmethod
+    async def _maybe_enrich_tmdb(ctx: PipelineContext) -> None:
+        """裸链接回填出标题且尚未成功匹配 TMDB 时，按需调用已启用的 tmdb_enrich 能力补全元数据。"""
+        if (ctx.meta.get("tmdb") or {}).get("matched"):
+            return
+        try:
+            res = runtime.services().query("tmdb_enrich", ctx)
+            if inspect.isawaitable(res):
+                await res
+        except RuntimeError:
+            return
+        except Exception as exc:
+            log.warning("裸链接回填后触发 TMDB 补全失败：%s", exc)
+
     async def run(self, ctx: PipelineContext) -> bool:
         storage = self._storage(ctx)
         if storage is None:
             return True
+        can_backfill = (
+            ctx.state in (TaskState.RECEIVED, TaskState.PARSED)
+            and not (ctx.parsed.title and ctx.parsed.title.strip())
+        )
         # 读哪种链接、要不要访问网络由存储 Provider 决定（电驴链接的文件名与大小写在链接里，115 不必联网）：
         # 这里不按字段猜链接种类，一律经 _read_share 在线程里执行，受并发上限与出错兜底约束
         result = await self._read_share(storage, ctx, describe=self._wanted(ctx))
+        if can_backfill and result.get("status") not in ("unavailable", "error"):
+            video_names, fallback_names = self._extract_names_from_result(result)
+            if not video_names and ctx.parsed.ed2k:
+                ed2k_videos = [x["name"] for x in ctx.parsed.ed2k if isinstance(x, dict) and x.get("name") and is_video(x["name"])]
+                video_names = ed2k_videos or [x["name"] for x in ctx.parsed.ed2k if isinstance(x, dict) and x.get("name")]
+            if video_names or fallback_names:
+                before_basis = self._basis(ctx)
+                filled_title = self._backfill_from_names(ctx, video_names, fallback_names, result)
+                if filled_title:
+                    await self._maybe_enrich_tmdb(ctx)
+                # 若先前因缺少类型被按电影多文件误判为 issue，在回填与 TMDB 补全后按新识别结果重新描述
+                if result.get("status") == "issue" and self._basis(ctx) != before_basis:
+                    result = await self._read_share(storage, ctx, describe=True)
+        # 临时回填样本无需落库，保持任务快照精简
+        result.pop("sample_videos", None)
+        result.pop("root_dirs", None)
         if result.get("size"):
             result["size_text"] = size_text(result["size"])
         result.update(probed_at=time.time(), version=PROBE_VERSION, basis=self._basis(ctx))

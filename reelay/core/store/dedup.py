@@ -10,7 +10,7 @@ import time
 
 from .. import jsonlib, works
 from ..contracts import PipelineContext
-from ..media import episode_of, file_resolution_rank, resolution_rank
+from ..media import episode_of, file_resolution_rank, is_subtitle_entry, resolution_rank
 from .base import DEDUP_EPISODE, DEDUP_MESSAGE, DEDUP_SHARE, _locked
 from .tasks import TaskRepository
 
@@ -38,14 +38,17 @@ def _snapshot_file_matches_pair(data: dict, file_id: str, season: int, ep: int) 
     storage = meta.get("storage") or {}
     fid = str(file_id)
     manifest_files = (storage.get("manifest") or {}).get("files") or ()
-    matched_mf = [f for f in manifest_files if isinstance(f, dict) and f.get("id") is not None and str(f["id"]) == fid]
+    matched_mf = [
+        f for f in manifest_files
+        if isinstance(f, dict) and not is_subtitle_entry(f) and f.get("id") is not None and str(f["id"]) == fid
+    ]
     if matched_mf:
         for f in matched_mf:
             if type(f.get("season")) is int and type(f.get("episode")) is int:
                 return (int(f["season"]), int(f["episode"])) == (season, ep)
     landed = storage.get("landed") or ()
     for f in landed:
-        if isinstance(f, dict) and f.get("id") is not None and str(f["id"]) == fid:
+        if isinstance(f, dict) and not is_subtitle_entry(f) and f.get("id") is not None and str(f["id"]) == fid:
             name = f.get("name") or ""
             if name:
                 file_s, file_e = episode_of(name)
@@ -69,14 +72,14 @@ def _snapshot_file_pair(data: dict, file_id: str) -> tuple[int, int] | None:
     storage = meta.get("storage") or {}
     fid = str(file_id)
     for f in (storage.get("manifest") or {}).get("files") or ():
-        if isinstance(f, dict) and f.get("id") is not None and str(f["id"]) == fid:
+        if isinstance(f, dict) and not is_subtitle_entry(f) and f.get("id") is not None and str(f["id"]) == fid:
             if type(f.get("season")) is int and type(f.get("episode")) is int:
                 return int(f["season"]), int(f["episode"])
     p = data.get("parsed") or {}
     identity = storage.get("identity") or {}
     default_s = p.get("season") if p.get("season") is not None else (identity.get("season") if identity.get("season") is not None else 1)
     for f in storage.get("landed") or ():
-        if isinstance(f, dict) and f.get("id") is not None and str(f["id"]) == fid:
+        if isinstance(f, dict) and not is_subtitle_entry(f) and f.get("id") is not None and str(f["id"]) == fid:
             name = f.get("name") or ""
             if name:
                 file_s, file_e = episode_of(name)
@@ -95,13 +98,13 @@ def _snapshot_pair_file_ids(data: dict, season: int, ep: int) -> set[str]:
     """从任务快照取出具体 ``(season, ep)`` 对应的落地文件 ID 集合（合集内其余集仍存活不代替本集作证）。"""
     meta = data.get("meta") or {}
     storage = meta.get("storage") or {}
-    landed = storage.get("landed") or []
-    landed_ids = {str(f.get("id")) for f in landed if isinstance(f, dict) and f.get("id") is not None}
+    landed = [f for f in (storage.get("landed") or []) if isinstance(f, dict) and not is_subtitle_entry(f)]
+    landed_ids = {str(f.get("id")) for f in landed if f.get("id") is not None}
     manifest_files = (storage.get("manifest") or {}).get("files") or ()
     has_mf_pairs = False
     mf_ids: set[str] = set()
     for f in manifest_files:
-        if isinstance(f, dict) and type(f.get("season")) is int and type(f.get("episode")) is int:
+        if isinstance(f, dict) and not is_subtitle_entry(f) and type(f.get("season")) is int and type(f.get("episode")) is int:
             has_mf_pairs = True
             if (int(f["season"]), int(f["episode"])) == (season, ep) and f.get("id") is not None:
                 mf_ids.add(str(f["id"]))
@@ -113,7 +116,7 @@ def _snapshot_pair_file_ids(data: dict, season: int, ep: int) -> set[str]:
     has_name_pairs = False
     name_ids: set[str] = set()
     for f in landed:
-        if not isinstance(f, dict) or f.get("id") is None:
+        if f.get("id") is None:
             continue
         name = f.get("name") or ""
         if not name:
@@ -142,6 +145,8 @@ def _task_rank_index(snapshot_json: str | None) -> tuple[dict[tuple[int, int], i
     manifest = storage.get("manifest") or {}
     by_pair: dict[tuple[int, int], int] = {}
     for f in manifest.get("files") or ():
+        if is_subtitle_entry(f):
+            continue
         s, e = f.get("season"), f.get("episode")
         if type(s) is int and type(e) is int:
             rank = file_resolution_rank(f)
@@ -150,7 +155,7 @@ def _task_rank_index(snapshot_json: str | None) -> tuple[dict[tuple[int, int], i
                 if rank > prev:
                     by_pair[(s, e)] = rank
     fallback = 0
-    landed = storage.get("landed") or []
+    landed = [f for f in (storage.get("landed") or []) if not is_subtitle_entry(f)]
     if len(landed) == 1:
         fallback = file_resolution_rank(landed[0])
     if fallback <= 0:

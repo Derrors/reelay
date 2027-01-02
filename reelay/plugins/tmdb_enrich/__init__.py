@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import ClassVar
 
 from ...core import link_text, tmdb
 from ...core.contracts import PipelineContext
@@ -44,6 +45,7 @@ class TmdbEnrich:
                       "TMDB 的 key、地址与语言在「设置 → AI 与 TMDB」中配置。")
     stage = "after_parse"
     order = 50
+    provides: ClassVar[dict[str, str]] = {"tmdb_enrich": "run"}
 
     @property
     def _key(self) -> str | None:

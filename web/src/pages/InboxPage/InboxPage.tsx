@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCheck, Inbox, ScanSearch, Search, Sparkles, Wand2, X } from 'lucide-react';
+import { ArrowLeft, CheckCheck, Inbox, Plus, ScanSearch, Search, Sparkles, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useLiveReload } from '@/hooks/useLiveReload';
@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useAsync } from '@/hooks/useAsync';
 import { refreshDashboard } from '@/hooks/useDashboard';
 import { CONFLICT_DONE } from '@/lib/conflict';
+import { openManualSubmit } from '@/lib/manualSubmit';
 import type { ChangeScope } from '@/lib/realtime';
 import { announceIgnoredWork, announceSubscription, confirmIgnoreWork } from '@/lib/subscriptions';
 import { ACTION_DONE, ACTION_ENDPOINT, actionBody, allows, type ActionOptions, type PostedAction } from '@/lib/taskActions';
@@ -254,9 +255,14 @@ export default function InboxPage() {
       title="批量待审批"
       description="多选批量转存、重新识别、统一改目录或按建议一键处理；逐条精审可返回检片台。"
       actions={(
-        <Button asChild variant="outline" size="sm">
-          <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回检片台</Link>
-        </Button>
+        <>
+          <Button size="sm" onClick={() => openManualSubmit({ dirs, onSubmitted: reload })}>
+            <Plus className="size-3.5" />手动投递
+          </Button>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/dashboard"><ArrowLeft className="size-3.5" />返回检片台</Link>
+          </Button>
+        </>
       )}
     >
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">

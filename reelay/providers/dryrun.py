@@ -15,9 +15,17 @@ import re
 import threading
 from typing import Any, Awaitable, Callable
 
-from ..core.contracts import PipelineContext, RawMessage
+from ..core.contracts import NeedsManual, PipelineContext, RawMessage
 from ..core.media import resolution_name
-from .storage.selection import ShareStorage, describe_ed2k, describe_share, file_record
+from .storage.selection import (
+    ShareStorage,
+    collect_share_media,
+    describe_ed2k,
+    describe_share,
+    ed2k_listing,
+    ed2k_subtitle_listing,
+    file_record,
+)
 
 EmitFn = Callable[[RawMessage], Awaitable[None]]
 
@@ -181,12 +189,15 @@ class DryRunStorage(ShareStorage):
     def library(self) -> MemoryDrive:
         return self.drive
 
+    def _share_for(self, parsed):
+        return _SampleShare(parsed)
+
     def inspect_share(self, parsed, *, describe: bool) -> dict[str, Any]:
         if not parsed.share_code and parsed.ed2k:
             return describe_ed2k(parsed)
         if not describe:
             return {"status": "available"}
-        return describe_share(_SampleShare(parsed), parsed)
+        return describe_share(self._share_for(parsed), parsed)
 
     def browse(self, cid: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
         dirs = sorted((x for x in self.drive.iterdir(int(cid)) if x["is_dir"]), key=lambda x: x["name"])
@@ -196,7 +207,14 @@ class DryRunStorage(ShareStorage):
                 "next_offset": offset + len(page) if offset + len(page) < len(dirs) else None}
 
     async def prepare(self, ctx: PipelineContext) -> dict[str, Any]:
-        selection = await self.select(ctx, _SampleShare(ctx.parsed).iterdir())
+        if not ctx.parsed.share_code and ctx.parsed.ed2k:
+            videos = ed2k_listing(ctx.parsed)
+            if not videos:
+                raise NeedsManual("电驴链接里没有视频文件")
+            subtitles = ed2k_subtitle_listing(ctx.parsed)
+        else:
+            videos, subtitles = collect_share_media(self._share_for(ctx.parsed))
+        selection = await self.select(ctx, videos, subtitles=subtitles)
         parent, name = int(ctx.save_dir_cid), f".reelay-{ctx.task_id}"
         stage = next((x["id"] for x in self.drive.iterdir(parent) if x["is_dir"] and x["name"] == name), None)
         return {"to_cid": parent, "staging_cid": stage or self.drive.mkdir(parent, name), **selection}

@@ -80,9 +80,9 @@ The console uses a **Film Screening Desk** design in its default darkroom theme,
 | ✅ **You decide** | Approve one by one or in bulk, auto-approve trusted sources by rule, and correct fields or batch re-identify pending items. |
 | 📺 **Season tracking** | New episodes relay automatically; a progress rail tracks missing episodes with reminders; block whole titles and restore anytime. **Subscriptions-only mode is supported from v1.5.0.** |
 | 🛡️ **Verified transfers** | Checkpoint before acting, re-read the real 115 state on uncertainty, and stay idempotent so retries never double-submit. eD2k lands in 115 cloud, not your host. |
-| 🗂️ **Automatic organizing** | Categories, naming templates, previews and duplicate handling; `S01E08` and `[tmdbid=…]` names scrape cleanly in Jellyfin / Emby. |
+| 🗂️ **Automatic organizing** | Categories, naming templates, previews and duplicate handling; `S01E08` / `[tmdbid=…]` naming plus paired external subtitles (`.ass`, `.srt`, `.sup`, etc.) transferred and language-tagged for Jellyfin / Emby. |
 | 🧩 **Local library index** | Built-in plugin read-only indexes a local disk or STRM + NFO folders and merges them with the 115 library for dedup, collection cleanup and completion. |
-| 📱 **Every entry point** | Web console, Telegram control bot, MCP and plugins — approve and query from your phone too. |
+| 📱 **Every entry point** | Web console, Telegram control bot, MCP and plugins — all three support manually submitting 115 shares or ed2k links (with bare-link metadata backfill), so you can submit, approve and query from your phone too. |
 | 🐳 **Easy to run** | MIT licensed, Python 3.12+, Docker images for `amd64 / arm64`, with paste-in Compose for fnOS / Synology / UGREEN / ZSpace. |
 
 ---

@@ -27,7 +27,16 @@ import urllib.parse
 from typing import Any
 
 from . import link_text
-from .media import CN_NUMBER, RESOLUTION_TOKEN, resolution_name, season_of
+from .media import (
+    CN_NUMBER,
+    RESOLUTION_TOKEN,
+    episode_of,
+    is_video,
+    resolution_label,
+    resolution_name,
+    season_of,
+    strip_ext,
+)
 
 FIELDS = ("title", "year", "season", "episodes", "resolution", "size")
 LABELS = {"title": "片名", "year": "年份", "season": "季", "episodes": "集", "resolution": "分辨率", "size": "大小"}
@@ -267,6 +276,8 @@ def keyword_filter_reason(ctx, *, has_115_share: bool = False) -> str | None:
 
     「消息里有没有可转存的链接」由解析器按存储 Provider 判断，不在这里。
     """
+    if getattr(ctx.raw, "source", None) == "manual":
+        return None
     filters = (ctx.source_rule or {}).get("filters", {}) or {}
     text = ctx.raw.text or ""
     must = filters.get("must_have") or []
@@ -277,3 +288,82 @@ def keyword_filter_reason(ctx, *, has_115_share: bool = False) -> str | None:
     if any(keyword in text for keyword in filters.get("block_keywords") or []):
         return "命中黑名单关键词"
     return None
+
+
+_TEXT_URL_RE = re.compile(
+    r"https?://[^\s<>\"'\]）】》]+|ed2k://\|file\|[^|\r\n]+\|\d{1,15}\|[0-9A-Fa-f]{32}\|[^\s<>\"']*",
+    re.I,
+)
+_NAME_YEAR_RE = re.compile(r"(?<![0-9])(19[0-9]{2}|20[0-9]{2})(?![0-9])")
+_NAME_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_NAME_CUT_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:S\d{1,2}[ ._-]*E\d{1,4}|S\d{1,2}|E\d{1,4}|19\d{2}|20\d{2}|"
+    r"2160p|1080p|720p|4k)(?![A-Za-z0-9])|第\s*\d+\s*[集话話季]"
+)
+
+
+def extract_urls(text: str | None, extra_urls: list[str] | None = None) -> list[str]:
+    """从正文及附加链接中提取并去重所有 http(s) / ed2k / 裸 115 分享链接，供解析器统一识别。"""
+    found: list[str] = []
+    for item in extra_urls or ():
+        if isinstance(item, str) and item.strip():
+            found.append(item.strip())
+    body = text or ""
+    for match in _TEXT_URL_RE.finditer(body):
+        url = match.group().rstrip(".,;!")
+        if url:
+            found.append(url)
+    for url, _, _ in link_text.shares(body):
+        if url:
+            found.append(url)
+    return list(dict.fromkeys(found))
+
+
+def _name_stem(name: str) -> str:
+    """去掉视频文件扩展名；对目录名保留末尾年份（如「电影.2023」不被误切）。"""
+    text = (name or "").strip()
+    if not text:
+        return ""
+    if is_video(text):
+        return strip_ext(text)
+    if re.search(r"\.(?:19|20)\d{2}$", text):
+        return text
+    return strip_ext(text)
+
+
+def _guess_title_from_stem(stem: str) -> str:
+    bracket = re.match(r"^\s*[\[【]([^\]】]+)[\]】]", stem)
+    rest_raw = stem[bracket.end():] if bracket else stem
+    cut = _NAME_CUT_RE.search(rest_raw)
+    rest = re.sub(r"[._]+", " ", rest_raw[:cut.start()] if cut else rest_raw).strip(" -[]【】")
+    if bracket and _NAME_CJK_RE.search(bracket.group(1)) and not _NAME_CJK_RE.search(rest):
+        return bracket.group(1).strip()
+    return rest
+
+
+def guess_from_filenames(names: list[str]) -> dict[str, Any]:
+    """从视频文件名或目录名猜测片名、年份、媒体类型、季与集、清晰度（不依赖插件层）。"""
+    cleaned = [n.strip() for n in names if isinstance(n, str) and n.strip()]
+    if not cleaned:
+        return {
+            "title": "",
+            "year": None,
+            "media_type": None,
+            "season": None,
+            "episodes": [],
+            "resolution": None,
+        }
+    stem = _name_stem(cleaned[0])
+    year = _NAME_YEAR_RE.search(re.sub(r"(?i)\d{3,4}[pi]", "", stem))
+    pairs = [episode_of(name) for name in cleaned]
+    episodes = sorted({ep for _, ep in pairs if ep is not None})
+    seasons = {season for season, ep in pairs if ep is not None and season is not None}
+    resolution = next((resolution_label(name) for name in cleaned if resolution_label(name)), None)
+    return {
+        "title": _guess_title_from_stem(stem),
+        "year": int(year.group(1)) if year else None,
+        "media_type": "tv" if episodes else "movie",
+        "season": seasons.pop() if len(seasons) == 1 else (1 if episodes and not seasons else None),
+        "episodes": episodes,
+        "resolution": resolution,
+    }

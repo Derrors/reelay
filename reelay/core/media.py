@@ -4,11 +4,26 @@ import re
 
 VIDEO_EXT = {'.mp4', '.mkv', '.ts', '.avi', '.mov', '.flv', '.wmv', '.webm',
              '.m2ts', '.mpg', '.mpeg', '.rmvb', '.iso'}
+SUBTITLE_EXT = {'.ass', '.ssa', '.srt', '.sup', '.vtt', '.sub', '.idx'}
 _EXT_RE = re.compile(r'\.[A-Za-z0-9]{1,5}$')
 
 
 def is_video(name: str) -> bool:
     return any((name or '').lower().endswith(ext) for ext in VIDEO_EXT)
+
+
+def is_subtitle(name: str) -> bool:
+    return any((name or '').lower().endswith(ext) for ext in SUBTITLE_EXT)
+
+
+def is_subtitle_entry(entry: dict | None) -> bool:
+    """判断清单、落地或整理计划条目是否为外挂字幕。"""
+    if not isinstance(entry, dict):
+        return False
+    if entry.get('kind') == 'subtitle':
+        return True
+    name = entry.get('name') or entry.get('src_name') or entry.get('target_name') or ''
+    return is_subtitle(str(name))
 
 
 def size_text(size: int) -> str:
@@ -421,8 +436,8 @@ _VDI_RANK = {5: 4, 4: 3}  # 与 RESOLUTION_LABELS 对齐：4=2160p，3=1080p
 
 
 def file_resolution_rank(item: dict | None) -> int:
-    """从单个分享/清单文件条目提取清晰度等级（优先文件名，其次 115 vdi）。"""
-    if not isinstance(item, dict):
+    """从单个分享/清单文件条目提取清晰度等级（优先文件名，其次 115 vdi）；外挂字幕不参与画质判定。"""
+    if not isinstance(item, dict) or is_subtitle_entry(item):
         return 0
     rank = resolution_rank(item.get("name"))
     if rank > 0:
@@ -452,6 +467,8 @@ def incoming_pair_rank(
         return resolution_rank(ctx.parsed.resolution) if ctx.parsed else 0
     manifest = (ctx.meta.get("storage") or {}).get("manifest") or {}
     for f in manifest.get("files") or ():
+        if is_subtitle_entry(f):
+            continue
         if f.get("season") == season and f.get("episode") == ep:
             rank = file_resolution_rank(f)
             if rank > 0 or strict_file:
@@ -487,7 +504,7 @@ def incoming_movie_rank(ctx, *, strict_file: bool = False) -> int:
     """电影清晰度等级：优先已选中正片文件名/vdi；``strict_file=True`` 时仅认实际选中文件，绝不回退消息文案。
     非严格模式下仅在确认整份分享只有 1 个正片视频（无子目录且非仅花絮）时才回落到 share.resolution。"""
     manifest = (ctx.meta.get("storage") or {}).get("manifest") or {}
-    files = manifest.get("files") or []
+    files = [f for f in (manifest.get("files") or []) if not is_subtitle_entry(f)]
     if len(files) == 1:
         rank = file_resolution_rank(files[0])
         if rank > 0 or strict_file:

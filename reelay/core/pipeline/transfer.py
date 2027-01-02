@@ -21,7 +21,7 @@ from ..contracts import (
     TransferUncertain,
     UpgradeReview,
 )
-from ..media import is_episodic, pairs_label
+from ..media import is_episodic, is_subtitle_entry, pairs_label
 from .hooks import _DeliveryMixin
 from .inventory import InventoryGate, OrganizeCheckpoint, StorageCheckpoint
 
@@ -295,7 +295,11 @@ class _TransferMixin(_DeliveryMixin):
         manifest["missing"] = missing
         manifest["files"] = [f for f in manifest["files"] if f["name"] in arrived]
         if manifest.get("episodes"):
-            pairs = sorted({(f.get("season"), f["episode"]) for f in manifest["files"] if type(f.get("episode")) is int})
+            pairs = sorted({
+                (f.get("season"), f["episode"])
+                for f in manifest["files"]
+                if not is_subtitle_entry(f) and type(f.get("episode")) is int
+            })
             seasons = {season for season, _ in pairs}
             manifest["episodes"] = sorted({ep for _, ep in pairs})
             manifest["season"] = seasons.pop() if len(seasons) == 1 else None

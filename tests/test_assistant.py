@@ -145,6 +145,22 @@ class TestAssistantTools(ServiceCase):
         self.assertEqual(self.store.subscriptions(), [])
         self.assertTrue((await tools.call("reparse", {"task_ids": [task.task_id]}))["ok"])
 
+    async def test_submit_task_plan_hides_share_url_and_executes(self):
+        share = "https://115cdn.com/s/swchat888?password=z9y8"
+        assistant = Assistant(self.service)
+        self.parser._client = FakeToolAI(
+            {"tools": [("submit_task", {"text": f"帮我转存 {share}", "save_dir_alias": "动漫"})]},
+            {"text": "我已准备好投递，请确认。"},
+        )
+        reply = await assistant.handle(f"帮我投递 {share} 到动漫")
+        self.assertTrue(reply.plan_id)
+        self.assertIn("手动投递资源（存到「动漫」）", reply.text)
+        self.assertNotIn("swchat888", reply.text)
+        self.assertNotIn("z9y8", reply.text)
+        outcome = await assistant.execute(reply.plan_id)
+        self.assertIn("✅ 已投递资源（任务 ", outcome)
+        self.assertEqual(len(self.store.list_by_state(TaskState.RECEIVED, 10)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

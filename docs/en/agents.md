@@ -23,6 +23,12 @@ Under “设置 → Telegram” (Settings → Telegram), enter the control Bot t
 - Approval digests and downtime-backfill notifications include a “查看待审批” (View pending approvals) button. Episode-tracking reminders have a mute button for each series: mark the currently missing episodes as no longer needed, or stop reminders for that series; both actions can be undone. When a subscription ends automatically, you can resume it with one click.
 - Library-addition notifications and failure alerts are also sent here.
 
+**Manual submission** (no AI required):
+
+- Use `/submit <link or message>`, or send/forward a message containing a 115 share or ed2k link (including links attached to message buttons) directly in private chat with the control Bot as the owner (`owner_id`). Reelay automatically queues it for identification and sends an approval card.
+- Works even when the AI conversation assistant is not configured, and does not interfere with reply-based “修正” (Correct) mode when you are replying to an approval card.
+- When you send only a bare 115 share or ed2k link without a title, Reelay automatically infers the title, year, season, episodes, and resolution from the video filenames and triggers TMDB enrichment. Manual submissions are not silently dropped by source blocklists, `subscriptions_only`, or “不再接收” (Stop receiving).
+
 **Natural-language conversation** (requires an AI service):
 
 - “待审批里有什么” — What is awaiting approval? “哪些任务失败了，为什么” — Which tasks failed, and why?
@@ -35,6 +41,7 @@ Queries return answers directly. Natural-language requests to approve, ignore, r
 
 | Command | Purpose |
 | --- | --- |
+| `/submit <link or message>` | Manually submit a resource message or bare 115 share / ed2k link into the identification and approval queue (no AI required; bare links backfill metadata automatically) |
 | `/pending` | Pending approvals and tasks needing manual intervention, each with a button to open its card; approve all or ignore all in one action, with confirmation first |
 | `/failed` | Failed tasks; open a task to correct, retry, or ignore it |
 | `/subs` | Series subscriptions: episodes already in the library and episodes still missing. `/subs 片名` (optionally with a season, such as `/subs 嫁金钗 第二季`) finds the series on TMDB; select a season to subscribe. If matching tasks are already awaiting approval, you can save them at the same time. You can cancel subscriptions. Series that have finished airing and ended automatically are not listed; use the completion notification to resume them. Subscription suggestions are also listed, with options to subscribe or choose “不用了” (No thanks) |
@@ -87,7 +94,8 @@ Set the environment variable `REELAY_MCP_READONLY=1` to expose query tools only.
 | `unignore` | Resume receiving a title | Write |
 | `correct` | Correct identification for tasks awaiting approval, needing manual intervention, or failed: title, year, media type, season, episodes, or resolution | Write |
 | `reparse` | Re-identify without the cache; unavailable for tasks that already have a transfer checkpoint | Write |
+| `submit_task` | Manually submit a resource message or bare 115 share / ed2k link (`text` required, `save_dir_alias` optional) into the identification and approval queue; bare links backfill metadata automatically, and both the return payload and pending confirmation summary redact share URLs and access codes | Write |
 
-`approve`, `reject`, `retry`, and `reparse` accept arrays of task IDs, with 1–100 IDs per call. They return a result for each task and flag tasks that were handled in the meantime. Approval and retry only change task state; the running main process performs the actual 115 transfers and organization, which cannot be undone through MCP. Tools that can cause real transfers carry a `destructiveHint` annotation. Clients may use it to ask for confirmation on each call, but the annotation itself does not force them to ask.
+`approve`, `reject`, `retry`, and `reparse` accept arrays of task IDs, with 1–100 IDs per call. They return a result for each task and flag tasks that were handled in the meantime. `submit_task` accepts one resource message or bare link per call, enqueues it for identification (entering pending approval rather than starting an immediate 115 transfer), and redacts share URLs and access codes in both its return value and natural-language confirmation summaries. Approval and retry only change task state; the running main process performs the actual 115 transfers and organization, which cannot be undone through MCP. Tools that can cause real transfers carry a `destructiveHint` annotation. Clients may use it to ask for confirmation on each call, but the annotation itself does not force them to ask.
 
 Read-only means these write operations are unavailable, not that there are no external requests: title searches and similar queries may still access TMDB or call the configured AI. The current MCP tools do not cover every web-console feature. For example, scanning the QR code again, changing settings, verifying transfers, continuing with partial results, reorganizing, and overwriting conflicts still require the web console or the corresponding Bot buttons.
