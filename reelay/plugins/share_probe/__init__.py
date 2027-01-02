@@ -133,12 +133,10 @@ class ShareProbe:
         result: dict[str, Any],
     ) -> bool:
         """从候选视频名或根目录名回填 ctx.parsed 缺失字段（只填空缺，不覆盖已有值）。"""
-        from ..organizer import guess_from_names
-
         p = ctx.parsed
         if not p:
             return False
-        guessed = guess_from_names(video_names) if video_names else {}
+        guessed = parse_rules.guess_from_filenames(video_names) if video_names else {}
         fallback_guess = parse_rules.guess_from_filenames(fallback_names) if fallback_names else {}
 
         title = (guessed.get("title") or "").strip() or (fallback_guess.get("title") or "").strip()
@@ -248,6 +246,8 @@ class ShareProbe:
         if storage is None:
             return None
         result = await self._read_share(storage, ctx, describe=True)
+        result.pop("sample_videos", None)
+        result.pop("root_dirs", None)
         if result.get("size"):
             result["size_text"] = size_text(result["size"])
         result.update(probed_at=time.time(), version=PROBE_VERSION, basis=self._basis(ctx))

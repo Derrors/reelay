@@ -591,9 +591,9 @@ class P115Storage(ShareStorage):
         try:
             landed = verified_files(expected, actual)
         except TransferUncertain as uncertain:
-            # 只有空目录或严格匹配的部分文件才能按下载进度等待；名称、大小等不符时
-            # 保留原始核验原因，不能误报成「还在下载」，更不能据任务消失判定可以重发。
-            if actual and not getattr(uncertain, 'partial', None):
+            # 只有空目录或严格匹配的部分文件（含仅外挂字幕先落地时的合法子集）才能按下载进度等待；
+            # 名称、大小等不符时保留原始核验原因，不能误报成「还在下载」，更不能据任务消失判定可以重发。
+            if actual and not (getattr(uncertain, 'valid_subset', False) or getattr(uncertain, 'partial', None)):
                 raise
             names = {x['name'] for x in actual}
             missing = [f for f in expected if f['name'] not in names]
@@ -630,6 +630,7 @@ class P115Storage(ShareStorage):
                 parts.append(f'{len(absent)} 个在云下载里找不到')
             status = '等待文件核验' if completed or settling else '还没完成'
             error = TransferUncertain(f'115 云下载{status}：{"，".join(parts)}')
+            error.valid_subset = getattr(uncertain, 'valid_subset', False)
             error.partial = getattr(uncertain, 'partial', None)
             raise error from None
         try:

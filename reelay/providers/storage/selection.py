@@ -342,7 +342,7 @@ def _video_pair_of(video: dict) -> tuple[int | None, int | None]:
     return episode_of(video.get('name', ''))
 
 
-def _build_subtitle_manifest_entry(sub: dict, video: dict) -> dict:
+def _build_subtitle_manifest_entry(sub: dict, video: dict, *, vobsub_partner: str | None = None) -> dict:
     entry: dict[str, Any] = {
         'id': str(sub['id']),
         'name': sub.get('name', ''),
@@ -354,6 +354,8 @@ def _build_subtitle_manifest_entry(sub: dict, video: dict) -> dict:
     }
     if video.get('id') is not None:
         entry['paired_video_id'] = str(video['id'])
+    if vobsub_partner:
+        entry['vobsub_partner'] = vobsub_partner
     if sub.get('url'):
         entry['url'] = sub['url']
     return entry
@@ -534,8 +536,8 @@ def pair_subtitles(
                 continue
             occupied_names.add(cf_a)
             occupied_names.add(cf_b)
-            accepted_by_pos[pos] = _build_subtitle_manifest_entry(sub, video)
-            accepted_by_pos[other_pos] = _build_subtitle_manifest_entry(other_sub, other_video)
+            accepted_by_pos[pos] = _build_subtitle_manifest_entry(sub, video, vobsub_partner=name_b)
+            accepted_by_pos[other_pos] = _build_subtitle_manifest_entry(other_sub, other_video, vobsub_partner=name_a)
             continue
 
         handled.add(pos)
@@ -686,7 +688,7 @@ def describe_ed2k(parsed, *, tmdb_ns: dict | None = None) -> dict[str, Any]:
 
 
 def _enrich_landed(expected: list[dict], by_name: dict[str, dict]) -> list[dict]:
-    """按清单顺序组装已核验的落地文件记录，并把伴随字幕的 kind 与配对视频信息同步到落地条目。"""
+    """按清单顺序组装已核验的落地文件记录，并把伴随字幕的 kind 与配对视频/VobSub 伴侣信息同步到落地条目。"""
     landed: list[dict] = []
     for source in expected:
         name = source['name']
@@ -701,8 +703,12 @@ def _enrich_landed(expected: list[dict], by_name: dict[str, dict]) -> list[dict]
                 paired_landed = by_name.get(paired_video)
                 if paired_landed is not None and paired_landed.get('id') is not None:
                     item['paired_video_id'] = str(paired_landed['id'])
-                elif source.get('paired_video_id') is not None:
-                    item['paired_video_id'] = str(source['paired_video_id'])
+                else:
+                    item.pop('paired_video_id', None)
+            elif source.get('paired_video_id') is not None:
+                item['paired_video_id'] = str(source['paired_video_id'])
+            if source.get('vobsub_partner'):
+                item['vobsub_partner'] = source['vobsub_partner']
         landed.append(item)
     return landed
 
@@ -727,15 +733,17 @@ def _landing_progress(expected: list[dict], actual: list[dict]) -> dict | None:
 def verified_files(expected: list[dict], actual: list[dict]) -> list[dict]:
     """独占目录中必须恰好出现清单全部文件，数量、名称、大小和可用 SHA1 一致。
 
-    只到了一部分（到的都对得上）时，异常带上 ``partial``（已到几个、缺哪些），管理台据此提供
-    「按已到的文件继续」。
+    只到了一部分（到的都对得上）时，异常带上 ``valid_subset = True``；仅当至少已有 1 个正片视频落地时，
+    才额外带上 ``partial``（已到几个、缺哪些），管理台据此提供「按已到的文件继续」。
     """
     progress = _landing_progress(expected, actual) if len(actual) < len(expected) else None
     if progress and progress['missing']:
         missing = progress['missing']
         error = TransferUncertain(f'暂存目录已到 {len(actual)}/{len(expected)} 个文件，还差 {len(missing)} 个：'
                                   f'{"、".join(missing[:2])}{" 等" if len(missing) > 2 else ""}，请核验')
-        error.partial = {'landed': len(actual), 'expected': len(expected), 'missing': missing}
+        error.valid_subset = True
+        if any(not is_subtitle_entry(x) for x in progress['landed']):
+            error.partial = {'landed': len(actual), 'expected': len(expected), 'missing': missing}
         raise error
     if not expected or len(expected) != len(actual) or any(x['is_dir'] for x in actual):
         dirs = sum(x['is_dir'] for x in actual)
@@ -825,11 +833,13 @@ class ShareStorage(ai.UsesAI):  # 转人工前的 AI 兜底
         return self._receipt(manifest, verified_files(manifest['files'], staged))
 
     def _partial_receipt(self, manifest: dict, staged: list[dict]) -> dict[str, Any]:
-        """人工选了「按已到的文件继续」：暂存目录里的文件都与清单对得上就按这些文件出回执，
-        回执的 missing 是没到的文件名（都到了时为空）；有对不上的文件或目录时抛 TransferUncertain。"""
+        """人工选了「按已到的文件继续」：暂存目录里的文件都与清单对得上且至少有 1 个正片视频时出回执，
+        回执的 missing 是没到的文件名（都到了时为空）；有对不上的文件、目录或仅有伴随字幕时抛 TransferUncertain。"""
         progress = _landing_progress(manifest['files'], staged)
         if not progress:
             raise TransferUncertain('暂存目录里的文件与转存清单对不上，不能按已到的文件继续，请核验')
+        if not any(not is_subtitle_entry(x) for x in progress['landed']):
+            raise TransferUncertain('暂存目录中尚未有正片视频落地（仅有伴随字幕），不能按已到的文件继续')
         return {**self._receipt(manifest, progress['landed']), 'missing': progress['missing']}
 
 

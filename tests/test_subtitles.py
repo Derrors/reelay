@@ -1051,5 +1051,218 @@ class TestP115StorageSubtitles(unittest.TestCase):
             self.assertEqual([f["name"] for f in manifest_off["files"]], ["Film.2024.2160p.mkv"])
 
 
+class TestPartialLandingWithSubtitles(unittest.TestCase):
+    """部分落地（accept_partial）与外挂字幕的边界防护（漏洞 1A & 1B）。"""
+
+    def test_subtitle_only_landing_marks_valid_subset_but_never_exposes_or_accepts_partial(self):
+        from unittest.mock import patch
+
+        from reelay.core.contracts import TransferUncertain
+        from reelay.providers.storage import p115 as p115_mod
+        from reelay.providers.storage.p115 import P115Storage
+
+        expected = [
+            {"id": "h-vid", "name": "Movie.2024.2160p.mkv", "size": 20 << 30, "sha1": None, "is_dir": False},
+            {"id": "h-sub", "name": "Movie.2024.2160p.chs.srt", "size": 50_000, "sha1": None, "is_dir": False,
+             "kind": "subtitle", "paired_video": "Movie.2024.2160p.mkv", "paired_video_id": "h-vid"},
+        ]
+        actual_sub_only = [
+            {"id": "902", "name": "Movie.2024.2160p.chs.srt", "size": 50_000, "sha1": None, "is_dir": False},
+        ]
+
+        # 1) verified_files：仅字幕落地时设 valid_subset=True，但不设 partial（禁止开放 accept_partial）
+        with self.assertRaises(TransferUncertain) as cm:
+            verified_files(expected, actual_sub_only)
+        self.assertTrue(getattr(cm.exception, "valid_subset", False))
+        self.assertIsNone(getattr(cm.exception, "partial", None))
+
+        # 2) _partial_receipt：硬拒绝 0 视频部分接收
+        manifest = {"to_cid": 1, "staging_cid": 99, "files": expected}
+        with self.assertRaisesRegex(TransferUncertain, "尚未有正片视频落地"):
+            ShareStorage()._partial_receipt(manifest, actual_sub_only)
+
+        # 3) _cloud_verify_sync：电驴字幕先到而正片仍在下载时正常查询并汇报下载进度，且绝不暴露 partial
+        storage = P115Storage()
+        with patch.object(storage, "_require_client", return_value=object()), \
+                patch.object(storage, "_staged", return_value=actual_sub_only), \
+                patch.object(
+                    p115_mod, "cloud_tasks",
+                    return_value={"h-vid": {"status": 1, "percentDone": 25.0, "display_status": "downloading"}},
+                ):
+            with self.assertRaises(TransferUncertain) as cloud_cm:
+                storage._cloud_verify_sync(manifest)
+        self.assertIn("115 云下载还没完成", str(cloud_cm.exception))
+        self.assertIn("已到 1/2 个文件", str(cloud_cm.exception))
+        self.assertIn("进度 25%", str(cloud_cm.exception))
+        self.assertTrue(getattr(cloud_cm.exception, "valid_subset", False))
+        self.assertIsNone(getattr(cloud_cm.exception, "partial", None))
+
+        # 4) Pipeline._accept_partial 同样硬防第三方存储返回 0 视频回执
+        with fast_store_pragmas():
+            store = Store(":memory:")
+            reg = discover()
+            pl = Pipeline(reg, store, normalize_config(MANUAL_REGEX))
+            ctx = _make_ctx(ParsedResource(is_media=True, media_type="movie", title="Movie", year=2024))
+            ctx.ns("storage")["manifest"] = manifest
+            with self.assertRaisesRegex(TransferUncertain, "尚未有正片视频落地"):
+                pl._accept_partial(ctx, {
+                    "landed": [actual_sub_only[0] | {"kind": "subtitle", "paired_video": "Movie.2024.2160p.mkv"}],
+                    "missing": ["Movie.2024.2160p.mkv"],
+                })
+            store.close()
+
+    def test_verified_files_and_enrich_landed_handle_partial_video_and_clear_unlanded_paired_id(self):
+        from reelay.core.contracts import TransferUncertain
+
+        # 剧集 2 集 + 2 字幕 + 1 对 .idx/.sub：pair_subtitles 应写明 vobsub_partner
+        v_list = [
+            {"id": "10", "name": "Show.S01E01.1080p.mkv", "season": 1, "episode": 1, "parent_id": 0},
+            {"id": "20", "name": "Show.S01E02.1080p.mkv", "season": 1, "episode": 2, "parent_id": 0},
+        ]
+        s_list = [
+            {"id": "11", "name": "Show.S01E01.1080p.chs.srt", "size": 500, "parent_id": 0},
+            {"id": "12", "name": "Show.S01E01.1080p.chs.idx", "size": 200, "parent_id": 0},
+            {"id": "13", "name": "Show.S01E01.1080p.chs.sub", "size": 800, "parent_id": 0},
+            {"id": "21", "name": "Show.S01E02.1080p.chs.srt", "size": 520, "parent_id": 0},
+        ]
+        parsed = ParsedResource(is_media=True, media_type="tv", title="Show", season=1, episodes=[1, 2])
+        paired = pair_subtitles(v_list, s_list, parsed=parsed)
+        by_name = {s["name"]: s for s in paired}
+        self.assertEqual(by_name["Show.S01E01.1080p.chs.idx"]["vobsub_partner"], "Show.S01E01.1080p.chs.sub")
+        self.assertEqual(by_name["Show.S01E01.1080p.chs.sub"]["vobsub_partner"], "Show.S01E01.1080p.chs.idx")
+        self.assertNotIn("vobsub_partner", by_name["Show.S01E01.1080p.chs.srt"])
+
+        expected = [
+            {"id": "10", "name": "Show.S01E01.1080p.mkv", "size": 10_000, "sha1": None, "is_dir": False, "season": 1, "episode": 1},
+            {"id": "20", "name": "Show.S01E02.1080p.mkv", "size": 10_000, "sha1": None, "is_dir": False, "season": 1, "episode": 2},
+            *paired,
+        ]
+        # 故意让落地后的 E01.mkv 网盘 ID 碰巧等于分享里 E02.mkv 的旧 ID ("20")，验证 E02.srt 绝不发生 ID 撞车误绑
+        actual_partial = [
+            {"id": "20", "name": "Show.S01E01.1080p.mkv", "size": 10_000, "sha1": None, "is_dir": False},
+            {"id": "101", "name": "Show.S01E01.1080p.chs.srt", "size": 500, "sha1": None, "is_dir": False},
+            {"id": "102", "name": "Show.S01E01.1080p.chs.idx", "size": 200, "sha1": None, "is_dir": False},
+            {"id": "103", "name": "Show.S01E02.1080p.chs.srt", "size": 520, "sha1": None, "is_dir": False},
+        ]
+        with self.assertRaises(TransferUncertain) as cm:
+            verified_files(expected, actual_partial)
+        self.assertTrue(getattr(cm.exception, "valid_subset", False))
+        self.assertEqual(
+            cm.exception.partial,
+            {"landed": 4, "expected": 6, "missing": ["Show.S01E02.1080p.mkv", "Show.S01E01.1080p.chs.sub"]},
+        )
+
+        receipt = ShareStorage()._partial_receipt({"to_cid": 1, "staging_cid": 50, "files": expected}, actual_partial)
+        landed_by_name = {x["name"]: x for x in receipt["landed"]}
+        self.assertEqual(landed_by_name["Show.S01E01.1080p.chs.srt"]["paired_video_id"], "20")
+        self.assertEqual(landed_by_name["Show.S01E01.1080p.chs.idx"]["vobsub_partner"], "Show.S01E01.1080p.chs.sub")
+        self.assertNotIn("paired_video_id", landed_by_name["Show.S01E02.1080p.chs.srt"])
+        self.assertEqual(landed_by_name["Show.S01E02.1080p.chs.srt"]["paired_video"], "Show.S01E02.1080p.mkv")
+
+    def test_build_plan_drops_explicit_orphan_and_incomplete_vobsub_without_rebind(self):
+        # 1) 单电影场景：显式绑定到未落地电影的字幕绝不回退绑到已落地电影；孤立 .idx 或缺伴侣的 .sub 均不入计划；独立 MicroDVD .sub 照常保留
+        movie = ParsedResource(is_media=True, media_type="movie", title="沙丘", year=2024, resolution="2160p")
+        landed = [
+            {"id": "1", "name": "Dune.2024.2160p.mkv", "size": 10_000},
+            {"id": "2", "name": "OtherMovie.2024.chs.srt", "size": 300,
+             "kind": "subtitle", "paired_video": "OtherMovie.2024.mkv"},
+            {"id": "3", "name": "Dune.2024.2160p.chs.idx", "size": 200,
+             "kind": "subtitle", "paired_video": "Dune.2024.2160p.mkv", "paired_video_id": "1",
+             "vobsub_partner": "Dune.2024.2160p.chs.sub"},
+            {"id": "4", "name": "Dune.2024.2160p.cht.sub", "size": 600,
+             "kind": "subtitle", "paired_video": "Dune.2024.2160p.mkv", "paired_video_id": "1",
+             "vobsub_partner": "Dune.2024.2160p.cht.idx"},
+            {"id": "5", "name": "Dune.2024.2160p.lonely.idx", "size": 150,
+             "kind": "subtitle", "paired_video": "Dune.2024.2160p.mkv", "paired_video_id": "1"},
+            {"id": "6", "name": "Dune.2024.2160p.eng.sub", "size": 400,
+             "kind": "subtitle", "paired_video": "Dune.2024.2160p.mkv", "paired_video_id": "1"},
+            {"id": "7", "name": "Dune.2024.2160p.zh-Hans.ass", "size": 450,
+             "kind": "subtitle", "paired_video": "Dune.2024.2160p.mkv", "paired_video_id": "1"},
+        ]
+        plan = build_plan(movie, landed)
+        self.assertEqual([item["src_id"] for item in plan], ["1", "6", "7"])
+
+    def test_accept_partial_organizer_cleans_orphan_and_incomplete_vobsub_and_removes_staging_dir(self):
+        # 端到端：清单含 E01/E02 视频 + E01/E02 字幕 + E01 的 .idx/.sub 对，
+        # 仅落地 E01.mkv + E01.srt + E02.srt(孤立) + E01.idx(残缺)，accept_partial 整理后：
+        # - 媒体库目录仅落盘 E01.mkv 与 E01.srt（绝不混入 E02.srt 或残缺 E01.idx）
+        # - 孤立 E02.srt 与残缺 E01.idx 从暂存目录安全清理并写入 skipped_ids
+        # - 空暂存目录被 _cleanup 正常删除
+        drive = TrackingDrive()
+        stage_cid = drive.mkdir(1, ".reelay-partial-sub")
+        vid1_id = drive.add(stage_cid, "Show.S01E01.2160p.mkv", size=10_000)
+        sub1_id = drive.add(stage_cid, "Show.S01E01.2160p.chs.srt", size=500)
+        orphan_sub2_id = drive.add(stage_cid, "Show.S01E02.2160p.chs.srt", size=520)
+        broken_idx_id = drive.add(stage_cid, "Show.S01E01.2160p.cht.idx", size=200)
+
+        manifest_files = [
+            {"id": "10", "name": "Show.S01E01.2160p.mkv", "size": 10_000, "sha1": None, "is_dir": False, "season": 1, "episode": 1},
+            {"id": "20", "name": "Show.S01E02.2160p.mkv", "size": 10_000, "sha1": None, "is_dir": False, "season": 1, "episode": 2},
+            {"id": "11", "name": "Show.S01E01.2160p.chs.srt", "size": 500, "sha1": None, "is_dir": False,
+             "kind": "subtitle", "paired_video": "Show.S01E01.2160p.mkv", "paired_video_id": "10"},
+            {"id": "21", "name": "Show.S01E02.2160p.chs.srt", "size": 520, "sha1": None, "is_dir": False,
+             "kind": "subtitle", "paired_video": "Show.S01E02.2160p.mkv", "paired_video_id": "20"},
+            {"id": "12", "name": "Show.S01E01.2160p.cht.idx", "size": 200, "sha1": None, "is_dir": False,
+             "kind": "subtitle", "paired_video": "Show.S01E01.2160p.mkv", "paired_video_id": "10",
+             "vobsub_partner": "Show.S01E01.2160p.cht.sub"},
+            {"id": "13", "name": "Show.S01E01.2160p.cht.sub", "size": 800, "sha1": None, "is_dir": False,
+             "kind": "subtitle", "paired_video": "Show.S01E01.2160p.mkv", "paired_video_id": "10",
+             "vobsub_partner": "Show.S01E01.2160p.cht.idx"},
+        ]
+        manifest = {
+            "to_cid": 1, "staging_cid": stage_cid,
+            "season": 1, "episodes": [1, 2], "pairs": [[1, 1], [1, 2]],
+            "files": manifest_files,
+        }
+        staged = [
+            {"id": str(x["id"]), "name": x["name"], "size": x["size"], "sha1": x.get("sha1"), "is_dir": False}
+            for x in drive.iterdir(stage_cid)
+        ]
+        receipt = ShareStorage()._partial_receipt(manifest, staged)
+
+        with fast_store_pragmas():
+            store = Store(":memory:")
+            reg = discover()
+            cfg = normalize_config({
+                **MANUAL_REGEX,
+                "plugins": {"organizer": {
+                    "layout": "none",
+                    "naming": {
+                        "movie": "{{ title }} ({{ year }})/{{ title }} ({{ year }}) - {{ videoFormat }}{{ fileExt }}",
+                        "tv": "{{ title }} ({{ year }})/Season {{ season|pad2 }}/{{ title }} - {{ season_episode }} - {{ videoFormat }}{{ fileExt }}",
+                    },
+                    "conflict": "manual",
+                }},
+            })
+            pl = Pipeline(reg, store, cfg)
+            parsed = ParsedResource(is_media=True, media_type="tv", title="三体", year=2023,
+                                    season=1, episodes=[1, 2], resolution="2160p")
+            ctx = _make_ctx(parsed, save_dir_cid="1", task_id="partial-sub")
+            ctx.ns("storage")["manifest"] = manifest
+            pl._accept_partial(ctx, receipt)
+            ctx.ns("storage")["landed"] = receipt["landed"]
+            ctx.result = receipt
+
+            with runtime.scope(cfg, services=_DummyServices(drive)):
+                asyncio.run(Organizer().run(ctx))
+
+            self.assertTrue(ctx.ns("organize")["applied"])
+            # 媒体库目录仅含 E01 正片与合法配对字幕
+            tree_text = "\n".join(drive.tree(1))
+            self.assertIn("三体 - S01E01 - 2160p.mkv", tree_text)
+            self.assertIn("三体 - S01E01 - 2160p.chs.srt", tree_text)
+            self.assertNotIn("S01E02", tree_text)
+            self.assertNotIn(".idx", tree_text)
+            # 孤立 E02.srt 与残缺 E01.idx 已被删除并记录到 skipped_ids，空暂存目录被回收
+            self.assertIn(orphan_sub2_id, drive.deleted_ids)
+            self.assertIn(broken_idx_id, drive.deleted_ids)
+            self.assertIn(stage_cid, drive.deleted_ids)
+            self.assertFalse(any(x["id"] == stage_cid for x in drive.iterdir(1)))
+            self.assertEqual(set(ctx.ns("organize")["skipped_ids"]), {str(orphan_sub2_id), str(broken_idx_id)})
+            self.assertNotIn(vid1_id, drive.deleted_ids)
+            self.assertNotIn(sub1_id, drive.deleted_ids)
+            store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

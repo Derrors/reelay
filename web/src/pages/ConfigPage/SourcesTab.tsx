@@ -74,6 +74,7 @@ function SourceCard({ index, source, defaults, aliases, catalog, collapsible, ex
   const showAutoNotice = Boolean(insight?.suggest_auto && mode === 'manual');
   const advancedSlots = ADVANCED_SLOTS.filter(k => multiple(catalog, k) || source[k] !== undefined);
   const overrides = advancedSlots.filter(k => source[k] !== undefined).length
+    + Number(source.include_subtitles !== undefined)
     + Number(strings(filters.must_have).length > 0) + Number(strings(filters.block_keywords).length > 0)
     + Number(Boolean(text(source.preferences)));
   const setFilter = (key: string, list: string[]) => {
@@ -219,13 +220,12 @@ function SourceCard({ index, source, defaults, aliases, catalog, collapsible, ex
               <SlidersHorizontal className="size-4 shrink-0 text-primary-ink" />
               <span className="shrink-0">高级设置</span>
               <span className="min-w-0 truncate text-xs font-normal text-muted-foreground">
-                {overrides ? `已单独设置 ${overrides} 项` : `${advancedSlots.length ? '网盘、' : ''}关键词过滤、收藏偏好`}
+                {overrides ? `已单独设置 ${overrides} 项` : `${advancedSlots.length ? '网盘、' : ''}伴随外挂字幕、关键词过滤、收藏偏好`}
               </span>
               <ChevronDown className={cn('ml-auto size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} />
             </button>
             {open ? (
               <div className="mt-3 space-y-4">
-                {advancedSlots.length ? (
                 <div className="grid gap-4 md:grid-cols-3">
                   {advancedSlots.map(slot => (
                     <Field key={slot} label={SLOT_LABELS[slot]}>
@@ -237,8 +237,15 @@ function SourceCard({ index, source, defaults, aliases, catalog, collapsible, ex
                       />
                     </Field>
                   ))}
+                  <Field label="伴随外挂字幕" hint="留空则沿用默认处理方式；开启后伴随转存配对外挂字幕。">
+                    <Select
+                      value={booleanValue(source.include_subtitles)}
+                      onValueChange={v => onChange({ include_subtitles: v ? v === 'on' : undefined })}
+                      placeholder="未设置" fallback={{ value: defaults.include_subtitles === false ? 'off' : 'on' }}
+                      options={BOOLEAN_OPTIONS}
+                    />
+                  </Field>
                 </div>
-                ) : null}
                 <div className="grid gap-4 md:grid-cols-2">
                   <Field label="消息必须包含" hint="每行一个词；消息或链接里至少包含其中一个才会处理。">
                     <LinesField value={strings(filters.must_have)} onChange={list => setFilter('must_have', list)} placeholder="如：115" />

@@ -128,6 +128,7 @@ class TestAssistant(ServiceCase):
         self.parser._client = None
         text, buttons = await bot.chat("在吗")
         self.assertIn("未配置 AI", text)
+        self.assertIn("/submit", text)
         self.assertIsNone(buttons)
 
 

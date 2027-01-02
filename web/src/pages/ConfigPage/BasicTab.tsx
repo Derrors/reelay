@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils';
 import { obj, rows, text, type Obj } from '@/lib/values';
 import { RadioCards, SwitchRow } from './fields';
 import { RuleComposer } from './RuleComposer';
-import { APPROVAL_HINTS, APPROVAL_OPTIONS, providerLabel, SUBSCRIPTIONS_ONLY_HINT, type Catalog } from './shared';
+import { APPROVAL_HINTS, APPROVAL_OPTIONS, INCLUDE_SUBTITLES_HINT, providerLabel, SUBSCRIPTIONS_ONLY_HINT, type Catalog } from './shared';
 
 const FORWARD_TOKENS: Array<[string, string]> = [
   ['{title}', '片名'], ['{year}', '年份'], ['{resolution}', '清晰度'], ['{size}', '大小'], ['{link}', '链接'],
@@ -198,6 +198,14 @@ export function BasicTab({ config, catalog, update, setField, dirNames, remember
                 : '通过控制 Bot 推送审批卡片（可直接在 Telegram 确认）与入库通知'}
               checked={defaults.bot_notify !== false}
               onCheckedChange={v => setField('defaults', 'bot_notify', v)}
+            />
+            <SwitchRow
+              title="伴随外挂字幕"
+              description={defaults.include_subtitles === false
+                ? '仅转存与整理正片视频，忽略分享或电驴链接里的外挂字幕'
+                : INCLUDE_SUBTITLES_HINT}
+              checked={defaults.include_subtitles !== false}
+              onCheckedChange={v => setField('defaults', 'include_subtitles', v)}
             />
             <Field label="默认保存到">
               <Select

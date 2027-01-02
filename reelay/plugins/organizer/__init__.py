@@ -162,6 +162,16 @@ def _manifest_subtitle_pairs(ctx: PipelineContext) -> dict[str, str]:
     }
 
 
+def _manifest_subtitle_partners(ctx: PipelineContext) -> dict[str, str]:
+    """转存清单里成对 .idx/.sub 图形字幕文件名 → 另一半文件名的映射。"""
+    manifest = ctx.ns("storage").get("manifest") or {}
+    return {
+        f["name"]: f["vobsub_partner"]
+        for f in manifest.get("files", [])
+        if is_subtitle_entry(f) and f.get("name") and f.get("vobsub_partner")
+    }
+
+
 _SUB_STEM_BOUNDARY = frozenset({".", "_", "-", " ", "[", "("})
 _SUB_MULTIPART_RE = re.compile(
     r"(?i)(?<![a-z0-9])(cd|disc|disk|part|pt)[ ._\-]*0*(\d+)(?![0-9])|([上下][部集])"
@@ -301,17 +311,22 @@ def _match_subtitle_to_video(
     mapping: dict[str, tuple],
     subtitle_pairs: dict[str, str],
 ) -> dict | None:
-    """将落地字幕关联到同批已规划的主视频（显式 paired_video 优先，其次按 stem / 集号 / 单文件电影回退）。"""
+    """将落地字幕关联到同批已规划的主视频（显式 paired_video 优先；显式配对主视频未落地时绝不回退乱绑）。"""
+    has_explicit_pair = False
     if sub.get("paired_video_id") is not None:
+        has_explicit_pair = True
         hit = by_src_id.get(str(sub["paired_video_id"]))
         if hit is not None:
             return hit
     sub_name = sub.get("name", "")
     paired_name = sub.get("paired_video") or subtitle_pairs.get(sub_name)
     if paired_name:
+        has_explicit_pair = True
         hit = by_src_name.get(paired_name) or by_src_name_cf.get(paired_name.casefold())
         if hit is not None:
             return hit
+    if has_explicit_pair:
+        return None
 
     # 回退 1：stem 前缀精确匹配（取最长匹配视频 stem）
     best_stem: tuple[int, dict, str] | None = None
@@ -365,10 +380,12 @@ def _match_subtitle_to_video(
 
 def build_plan(p, landed: list[dict], category_path: str = "",
                mapping: dict[str, tuple] | None = None,
-               subtitle_pairs: dict[str, str] | None = None) -> list[dict]:
+               subtitle_pairs: dict[str, str] | None = None,
+               subtitle_partners: dict[str, str] | None = None) -> list[dict]:
     """按命名模板生成整理计划：每个落地正片视频及其伴随外挂字幕的目标目录与文件名（相对保存目录）。
 
     伴随字幕遵循 Jellyfin/Emby 规范紧随配对主视频输出，确保执行时主视频优先处理、字幕可协同跟进冲突结果。
+    配对主视频缺失或成对 .idx/.sub 图形字幕残缺的孤立字幕不进入媒体库整理计划。
     """
     template, label = _template(p)
     effective_mapping = mapping or {}
@@ -395,6 +412,7 @@ def build_plan(p, landed: list[dict], category_path: str = "",
     by_src_name = {v["src_name"]: v for v in video_plan}
     by_src_name_cf = {v["src_name"].casefold(): v for v in video_plan}
     effective_sub_pairs = subtitle_pairs or {}
+    effective_sub_partners = subtitle_partners or {}
 
     subs_by_video: dict[str, list[dict]] = {str(v["src_id"]): [] for v in video_plan}
     for sub in subtitles:
@@ -410,7 +428,27 @@ def build_plan(p, landed: list[dict], category_path: str = "",
     for v in video_plan:
         plan.append(v)
         v_id_str = str(v["src_id"])
-        vid_subs = sorted(subs_by_video.get(v_id_str) or (), key=lambda x: x.get("name", ""))
+        raw_vid_subs = sorted(subs_by_video.get(v_id_str) or (), key=lambda x: x.get("name", ""))
+        if not raw_vid_subs:
+            continue
+        sub_names_cf = {str(s.get("name") or "").casefold() for s in raw_vid_subs}
+        sub_stems_by_ext: dict[str, set[str]] = {"idx": set(), "sub": set()}
+        for s in raw_vid_subs:
+            ext = _ext_of(s.get("name", ""), default="").lower()
+            if ext in sub_stems_by_ext:
+                sub_stems_by_ext[ext].add(strip_ext(s.get("name", "")).casefold())
+        vid_subs: list[dict] = []
+        for s in raw_vid_subs:
+            s_name = s.get("name", "")
+            partner = s.get("vobsub_partner") or effective_sub_partners.get(s_name)
+            if partner and partner.casefold() not in sub_names_cf:
+                continue  # 成对接收的 .idx/.sub 缺失另一半，不移入媒体库
+            if (
+                _ext_of(s_name, default="").lower() == "idx"
+                and strip_ext(s_name).casefold() not in sub_stems_by_ext["sub"]
+            ):
+                continue  # 孤立 .idx 索引文件无配套 .sub，不移入媒体库
+            vid_subs.append(s)
         if not vid_subs:
             continue
         target_dir = v["target_dir"]
@@ -748,6 +786,7 @@ class Organizer(_MediaLibrary):
         ns["plan"] = build_plan(
             ctx.parsed, landed, relative_category, _manifest_mapping(ctx),
             subtitle_pairs=_manifest_subtitle_pairs(ctx),
+            subtitle_partners=_manifest_subtitle_partners(ctx),
         )
         ns["base_cid"] = ctx.save_dir_cid
         ns["relative_category"] = relative_category
@@ -1368,12 +1407,58 @@ class Organizer(_MediaLibrary):
             }
             _enqueue_move_and_verify(source_id, current, target_cid, target_name)
 
+        def cleanup_orphan_subtitles() -> None:
+            """清理未进入整理计划的孤立/残缺落地字幕（如部分接收后配对主视频或 VobSub 另一半未落地），
+            确保既不污染媒体库，也不会滞留暂存目录阻碍空目录回收。"""
+            planned_ids = {str(item["src_id"]) for item in plan}
+            landed_list = ctx.ns("storage").get("landed") or []
+            for sub in landed_list:
+                if (
+                    not isinstance(sub, dict)
+                    or sub.get("is_dir")
+                    or not is_subtitle_entry(sub)
+                    or sub.get("id") is None
+                    or str(sub["id"]) in planned_ids
+                ):
+                    continue
+                source_id = _drive_id(sub["id"])
+                if staging_cid is not None:
+                    if source_id not in staging_entries:
+                        skipped_ids = organize.setdefault("skipped_ids", [])
+                        if str(source_id) not in skipped_ids:
+                            skipped_ids.append(str(source_id))
+                        continue
+                    parent_id = staging_cid
+                else:
+                    try:
+                        current = drive.get_attr(source_id)
+                    except FileNotFoundError:
+                        skipped_ids = organize.setdefault("skipped_ids", [])
+                        if str(source_id) not in skipped_ids:
+                            skipped_ids.append(str(source_id))
+                        continue
+                    parent_id = _drive_id(current["parent_id"])
+                skipped_ids = organize.setdefault("skipped_ids", [])
+                if str(source_id) not in skipped_ids:
+                    skipped_ids.append(str(source_id))
+                organize.setdefault("skipped", {})[str(source_id)] = {
+                    "kept": "", "name": sub.get("name", ""), "parent": parent_id, "orphan": True,
+                }
+                ctx.log(f"清理未配对或残缺的落地字幕「{sub.get('name', '')}」")
+                runtime.services().save_task(ctx)
+                try:
+                    self._remove(drive, source_id, parent_id, "未配对或残缺的落地字幕")
+                except FileNotFoundError:
+                    pass  # 孤立字幕或暂存目录已不存在，幂等视为已清理
+                staging_entries.pop(source_id, None)
+
         for attempt in range(2):
             try:
                 for item in plan:
                     prepare_item(item)
                 for target_cid in list(pending_moves):
                     flush_moves(target_cid)
+                cleanup_orphan_subtitles()
                 break
             except FileNotFoundError as exc:
                 if attempt:

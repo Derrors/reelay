@@ -580,6 +580,46 @@ class TestBareLinkShareProbe(PipelineCase):
         self.assertEqual(ctx.meta["share"]["status"], "ok")
         self.assertEqual(ctx.meta["share"]["pairs"], [[1, 1], [1, 2]])
 
+    async def test_describe_strips_temporary_sample_fields_and_no_organizer_import(self):
+        import ast
+        from pathlib import Path
+        from reelay.plugins.share_probe import ShareProbe
+        import reelay.plugins.share_probe as sp_mod
+
+        # 确认 share_probe 不再跨插件导入 organizer
+        tree = ast.parse(Path(sp_mod.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and "organizer" in node.module:
+                self.fail(f"share_probe 不应跨插件导入 {node.module}")
+
+        storage = types.SimpleNamespace(
+            name="p115",
+            ready=lambda: True,
+            inspect_share=lambda parsed, describe: {
+                "status": "ok",
+                "videos": 1,
+                "size": 1 << 30,
+                "season": 1,
+                "episodes": [1],
+                "pairs": [[1, 1]],
+                "sample_videos": ["Show.S01E01.mkv"],
+                "root_dirs": ["Show"],
+            },
+        )
+        registry = Registry()
+        registry.add_provider("storage", storage)
+        ctx = message("https://115cdn.com/s/swdesc1", urls=("https://115cdn.com/s/swdesc1",))
+        ctx.parsed = ParsedResource(is_media=True, title="Show", media_type="tv", share_code="swdesc1")
+
+        with runtime.scope({"defaults": {"storage": "p115"}}, runtime.Services(self.store, lambda: [], registry)):
+            described = await ShareProbe().describe(ctx)
+
+        self.assertIsNotNone(described)
+        self.assertNotIn("sample_videos", described)
+        self.assertNotIn("root_dirs", described)
+        self.assertNotIn("sample_videos", ctx.meta["share"])
+        self.assertNotIn("root_dirs", ctx.meta["share"])
+
 
 if __name__ == "__main__":
     unittest.main()

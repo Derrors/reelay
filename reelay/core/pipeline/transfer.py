@@ -285,6 +285,8 @@ class _TransferMixin(_DeliveryMixin):
 
     def _accept_partial(self, ctx: PipelineContext, receipt: dict) -> None:
         """按已到的文件继续：清单只留到了的文件，集数、去重身份随之缩小，没到的集不记为已入库。"""
+        if not any(not is_subtitle_entry(x) for x in receipt.get("landed") or ()):
+            raise TransferUncertain("暂存目录中尚未有正片视频落地（仅有伴随字幕），不能按已到的文件继续")
         cp = StorageCheckpoint(ctx)
         missing = receipt.get("missing") or []
         cp.clear_partial_flags()
