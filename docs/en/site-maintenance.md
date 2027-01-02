@@ -15,9 +15,9 @@ npm ci --prefix docs --ignore-scripts
 npm run dev --prefix docs
 ```
 
-Open the address printed in the terminal, usually `http://127.0.0.1:5173/reelay/`, and select English or append `en/`. The development server listens on localhost by default, not on the LAN or the internet.
+Open the address printed in the terminal (for example `http://127.0.0.1:5173/reelay/introduction.html` or `/reelay/en/`; the Chinese root home page is assembled from `landing/index.html` during the production build). The development server listens on localhost by default, not on the LAN or the internet.
 
-Check the production build:
+Check the production build (including the assembled Chinese landing page and full link checks):
 
 ```bash
 npm test --prefix docs
@@ -33,7 +33,9 @@ Documentation dependencies are installed only in `docs/`; they do not change the
 
 | What to change | Files |
 | --- | --- |
-| Home page and feature links | `docs/index.md` and `docs/en/index.md` |
+| Chinese product landing page (site root `/`) | `landing/index.html` (assembled into `dist/index.html` by `docs/.vitepress/assemble-landing.mjs`) |
+| English documentation home page (`/en/`) | `docs/en/index.md` |
+| Canonical static images and icons shared by docs and landing page | `docs/assets/` and `web/public/icon-512.png` (copied into `dist/assets/` by `assemble-landing.mjs`) |
 | Languages, navigation, sidebar, search and interface text | `docs/.vitepress/config.mts` |
 | Colors, fonts and layout | `docs/.vitepress/theme/custom.css` |
 | Quick start, user guide, FAQ and other page content | `docs/*.md` and the matching `docs/en/*.md` |
@@ -48,6 +50,7 @@ Documentation dependencies are installed only in `docs/`; they do not change the
 - Keep relative paths to configuration, code and contribution files outside the documentation directory. The build converts these to GitHub links instead of treating repository files as site pages.
 - Heading anchors follow GitHub rules, including Chinese headings, underscores and headings that start with numbers.
 - Root READMEs contain only an introduction, key features, short setup instructions and links to the documentation. Maintain the full introduction in `docs/introduction.md` and its English counterpart rather than including README content. Detailed feature and scope links should point directly to the introduction page.
+- The Chinese site root is maintained independently in `landing/index.html`; the repository no longer keeps a redundant `docs/index.md` or duplicate images under `landing/assets/`. Production builds run in the order `vitepress build` → `node .vitepress/assemble-landing.mjs` → `node .vitepress/check-links.mjs`: `assemble-landing.mjs` copies the explicit manifest of assets from their canonical sources (`docs/assets/` for screenshots, `logo.svg`, and `social-preview.png`, plus `web/public/icon-512.png`) into `dist/assets/` and fails immediately if any source file is missing; `check-links.mjs` then validates the assembled `dist/index.html` for its `lang` attribute, internal links, page anchors, and static assets alongside every VitePress page.
 - Keep architecture diagrams in `mermaid` fences. The site renders them in the current theme and retains expandable source code.
 - After adding a page, update the sidebar and [documentation index](README.md), then run tests and a build. Do not bypass broken links with `ignoreDeadLinks`.
 
@@ -55,13 +58,13 @@ Full-text search runs locally in the browser against a prebuilt documentation in
 
 ### Keep Chinese and English in sync
 
-- Chinese pages stay in `docs/`, served under `/reelay/`. English pages use the same filenames in `docs/en/`, served under `/reelay/en/`. Every documentation page needs an English counterpart, not just the home page.
-- Keep the same number, levels and order of Markdown headings in both languages. During the build, `translations.mjs` pairs headings and adds anchor aliases from the other language, allowing the language menu to preserve the current page and section. Anchor collisions or missing sections fail the build. After changing headings during development, restart `npm run dev --prefix docs` to regenerate aliases; production builds always regenerate them.
+- Chinese pages stay in `docs/`, served under `/reelay/` (with the root `/` assembled from `landing/index.html`). English pages use the same filenames in `docs/en/`, served under `/reelay/en/`, and keep a dedicated English home page in `docs/en/index.md`. Beyond the home page, every Chinese documentation page needs a matching English counterpart.
+- Apart from the independently maintained home pages, keep the same number, levels and order of Markdown headings in both languages. During the build, `translations.mjs` pairs headings and adds anchor aliases from the other language, allowing the language menu to preserve the current page and section. Anchor collisions or missing sections fail the build. After changing headings during development, restart `npm run dev --prefix docs` to regenerate aliases; production builds always regenerate them.
 - Translate headings naturally and use the current language's anchors for links within the content. Do not translate configuration keys, commands, protocol fields or template placeholders. Keep paragraphs, tables and warnings in sync too: matching headings alone is not a translation review.
 - Use `../../` for links from English pages to repository-root files, such as `../../config.example.yaml`. Continue using relative links such as `user-guide.md` between English pages.
 - Search indexes are separated by language: Chinese search finds Chinese content, and English search finds English content. Navigation, search prompts, the page outline, the home-page tagline and diagram prompts also follow the selected language.
 - Bilingual documentation does not mean the web console or Telegram bot supports English. Retain necessary Chinese interface labels in English instructions. External repository pages such as the contribution guide and changelog may still be in Chinese; label those links accordingly.
-- Test language switching on desktop and mobile, refreshing a section URL, search in both languages, diagrams and both themes. The build checker verifies complete page pairs, language attributes and all internal links.
+- Test language switching on desktop and mobile, refreshing a section URL, search in both languages, diagrams and both themes. The build checker (`check-links.mjs`) verifies paired documentation pages, language attributes on both the assembled Chinese home page and the English home page, and all internal links and static assets.
 
 ## Enable GitHub Pages for the first time
 
@@ -78,8 +81,8 @@ The documentation workflow does not change the repository's Pages settings. Depl
 ## Updates and checks
 
 - **Pull requests:** run Markdown tests and a production build without publishing.
-- **Documentation, root README or workflow changes on `main`:** publish after the checks pass.
+- **Documentation, landing page, root README or workflow changes on `main`:** publish after the checks pass.
 - **Manual redeployment:** run the **文档站** workflow in Actions with `main` selected. Other branches build but do not publish.
-- **Troubleshooting:** check the build log for broken links or Markdown compilation errors first. Then confirm that Pages uses GitHub Actions and whether the `github-pages` environment requires manual approval.
+- **Troubleshooting:** check the build log for missing static assets, broken links or Markdown compilation errors first. Then confirm that Pages uses GitHub Actions and whether the `github-pages` environment requires manual approval.
 
 The site uses the `/reelay/` base path and `.html` page URLs, so readers can open, refresh and bookmark specific sections directly. If you move to a custom domain or rename the repository, update both `base` in `site.mjs` and the sitemap hostname in the configuration; changing only the home-page link is not enough.

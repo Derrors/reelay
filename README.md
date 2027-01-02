@@ -71,7 +71,7 @@ Reelay 是一个**自托管的 Telegram → 115 资源整理工具**，为 NAS /
 | 能力 | 说明 |
 | --- | --- |
 | 🎯 **识别与筛选** | AI / 规则双引擎抽取片名、年份、季集、版本；TMDB 匹配海报与元数据；按来源设置过滤，广告噪音进队列前拦截。 |
-| ✅ **审批可控** | 逐条或批量确认，可信来源按规则自动放行；识别有误可修正字段或一键重新识别。 |
+| ✅ **审批可控** | 逐条或批量确认，可信来源按规则自动放行；识别有误可修正字段，或在批量待审批页一键批量重新识别。 |
 | 📺 **按季追剧** | 订阅后新集自动放行，进度轨追踪缺集并提醒；支持「不再接收」整部作品且可恢复。**v1.5.0 起支持仅处理订阅模式**。 |
 | 🛡️ **转存核验** | 先记录检查点再动作，结果不明先读回 115 实际状态；幂等设计避免重复提交。电驴交由 115 云下载，不写入宿主机。 |
 | 🗂️ **自动整理** | 分类、命名模板、整理预览与重复版本处理；`S01E08`、`[tmdbid=…]` 命名贴合 Jellyfin / Emby 刮削习惯。 |
@@ -93,22 +93,25 @@ Reelay 是一个**自托管的 Telegram → 115 资源整理工具**，为 NAS /
 
 准备一台可持续运行的设备、Docker Compose **v2.24+**、Telegram 个人账号与 API ID / API Hash、115 账号。AI、TMDB 与控制 Bot 的配置要求见 [完整准备清单](https://derrors.github.io/reelay/quickstart.html#开始前的准备)。
 
-**1. 启动管理台**
+**1. 启动服务**
 
 ```bash
 mkdir reelay && cd reelay
 curl -fsSLO https://raw.githubusercontent.com/Derrors/reelay/main/compose.yaml
 docker compose pull
-docker compose up -d web
+docker compose up -d
 ```
 
-**2.** 打开 [http://127.0.0.1:28080](http://127.0.0.1:28080) 设置管理台密码，并在「设置」中配置网络、Telegram、AI / TMDB 与 115。默认仅监听本机；NAS / 局域网访问见 [打开管理台](https://derrors.github.io/reelay/quickstart.html#2-打开管理台)，**不要直接暴露到公网**。
+**2.** 打开 [http://127.0.0.1:28080](http://127.0.0.1:28080) 设置管理台密码，并在「设置」中配置网络代理（按需）、AI / TMDB 与 115 扫码。默认仅监听本机；NAS / 局域网访问见 [打开管理台](https://derrors.github.io/reelay/quickstart.html#2-打开管理台)，**不要直接暴露到公网**。
 
-**3. 登录 Telegram 并启动后台**
+**3. 网页登录 Telegram 个人账号**
+
+在管理台「设置 → Telegram」填入 API ID / API Hash 并保存，然后直接点**扫码登录**或**手机号验证码登录**（支持两步验证）。登录成功后监听会自动热切换生效，若机主 ID（`owner_id`）为空还会自动回填，无需重启容器。
+
+如需命令行登录，也可作为备选执行：
 
 ```bash
 docker compose run --rm --no-deps -it worker python -m reelay.login
-docker compose up -d
 ```
 
 **4.** 配置保存目录与监听来源，先用「人工确认 + 规则判断」测试一条你有权保存的消息，确认入库符合预期后再放开自动规则。

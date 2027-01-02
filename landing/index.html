@@ -11,9 +11,6 @@
 <meta property="og:description" content="把 Telegram 消息里的影视资源，转存成 115 网盘中整理好的媒体库。MIT 开源，Docker 一键部署。">
 <meta property="og:image" content="assets/social-preview.png">
 <link rel="icon" type="image/png" href="assets/icon-512.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;600;700;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
 :root{
   --bg:#0e0f11; --bg-deep:#090a0c; --queue:#15171b; --stage:#1a1d22; --stage-2:#21252c;
@@ -113,12 +110,16 @@ section{position:relative}
 .brand-name{font-family:var(--serif); font-weight:900; font-size:21px; color:var(--ivory); letter-spacing:.06em}
 .brand-sub{font-family:var(--mono); font-size:8.5px; letter-spacing:.34em; color:var(--muted); margin-top:3px}
 .nav-links{display:flex; align-items:center; gap:4px; margin-left:auto}
-.nav-links a.nl{padding:8px 14px; font-size:14.5px; color:var(--ivory-2); border-radius:var(--r); position:relative; transition:color .2s,background .2s}
+.nav-links a.nl{padding:8px 11px; font-size:14px; color:var(--ivory-2); border-radius:var(--r); position:relative; transition:color .2s,background .2s; white-space:nowrap}
 .nav-links a.nl:hover{color:var(--ivory); background:rgba(243,239,230,.05)}
 .nav-links a.nl.active{color:var(--amber-hi)}
-.nav-links a.nl.active::after{content:""; position:absolute; left:14px; right:14px; bottom:2px; height:2px; border-radius:2px;
+.nav-links a.nl.active::after{content:""; position:absolute; left:11px; right:11px; bottom:2px; height:2px; border-radius:2px;
   background:linear-gradient(90deg,var(--amber),var(--amber-lo))}
-.nav-gh{display:inline-flex; align-items:center; gap:8px; margin-left:10px; padding:9px 16px; border-radius:var(--r);
+.nav-sep{width:1px; height:16px; background:var(--line-2); margin:0 6px; flex:none}
+.nav-lang{display:inline-flex; align-items:center; padding:6px 11px; border-radius:var(--r); border:1px solid var(--line);
+  font-family:var(--mono); font-size:12px; color:var(--ivory-2); letter-spacing:.04em; transition:.2s; white-space:nowrap; margin-left:4px}
+.nav-lang:hover{border-color:var(--line-amber); color:var(--amber-hi); background:rgba(229,169,60,.06)}
+.nav-gh{display:inline-flex; align-items:center; gap:8px; margin-left:8px; padding:8px 14px; border-radius:var(--r);
   border:1px solid var(--line-2); color:var(--ivory); font-size:13.5px; font-weight:600; transition:.25s; white-space:nowrap}
 .nav-gh svg{width:17px; height:17px}
 .nav-gh:hover{border-color:var(--amber); color:var(--amber-hi); background:rgba(229,169,60,.07)}
@@ -132,7 +133,7 @@ section{position:relative}
 .mobile-menu a{display:flex; align-items:center; justify-content:space-between; padding:14px 6px; font-size:16px; color:var(--ivory-2); border-bottom:1px solid var(--line)}
 .mobile-menu a:last-child{border-bottom:0}
 .mobile-menu .mm-gh{margin-top:14px; justify-content:center; gap:9px; background:var(--amber); color:var(--amber-ink); font-weight:700; border-radius:var(--r); border:0}
-@media(max-width:900px){
+@media(max-width:1024px){
   .nav-links{display:none}
   .nav-toggle{display:inline-flex}
 }
@@ -542,6 +543,9 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
       <a class="nl" href="#gallery">界面</a>
       <a class="nl" href="#deploy">部署</a>
       <a class="nl" href="#faq">FAQ</a>
+      <span class="nav-sep" aria-hidden="true"></span>
+      <a class="nl" href="introduction.html">在线文档</a>
+      <a class="nav-lang" href="en/introduction.html" lang="en" hreflang="en">English</a>
       <a class="nav-gh" href="https://github.com/Derrors/reelay" target="_blank" rel="noopener noreferrer">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.7 18.3 5 18.3 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5Z"/></svg>
         GitHub
@@ -557,6 +561,8 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
     <a href="#gallery">界面 <span aria-hidden="true">→</span></a>
     <a href="#deploy">部署 <span aria-hidden="true">→</span></a>
     <a href="#faq">FAQ <span aria-hidden="true">→</span></a>
+    <a href="introduction.html">在线文档 <span aria-hidden="true">→</span></a>
+    <a href="en/introduction.html" lang="en" hreflang="en">English <span aria-hidden="true">→</span></a>
     <a class="mm-gh" href="https://github.com/Derrors/reelay" target="_blank" rel="noopener noreferrer">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.7 18.3 5 18.3 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5Z"/></svg>
       在 GitHub 上查看
@@ -574,7 +580,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
     <div class="hero-copy">
       <div class="hero-badge reveal">
         <span class="live"></span>
-        <b>v1.6.5</b><span class="slash">/</span>MIT 开源<span class="slash">/</span>Docker 一键部署
+        <b data-reelay-version>v1.7.4</b><span class="slash">/</span>MIT 开源<span class="slash">/</span>Docker 一键部署
       </div>
       <h1 class="reveal" style="--rd:80ms">把 Telegram 里的影视，<br>接力成 <span class="accent">115 媒体库<svg viewBox="0 0 220 12" preserveAspectRatio="none" aria-hidden="true"><path d="M3 9C60 3 160 3 217 8" fill="none" stroke="#e5a93c" stroke-width="3.5" stroke-linecap="round" opacity=".75"/></svg></span>。</h1>
       <p class="hero-lead reveal" style="--rd:160ms">Reelay 是自托管的 <strong>Telegram → 115</strong> 资源整理工具：AI 与规则识别片名、季集和版本，人工或按规则审批后转存核验，再按 <strong>Jellyfin / Emby</strong> 习惯归档入库。它是 NAS 与家用服务器上的一座胶片检片台。</p>
@@ -583,7 +589,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>
           立即部署
         </a>
-        <a class="btn btn-ghost" href="https://derrors.github.io/reelay/quickstart.html" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-ghost" href="quickstart.html">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>
           查看快速开始
         </a>
@@ -609,7 +615,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <span class="u-host">127.0.0.1:28080</span><span class="u-path">/screening-desk</span>
           </span>
-          <span class="browser-ver">v1.6.5</span>
+          <span class="browser-ver" data-reelay-version>v1.7.4</span>
         </div>
         <img src="assets/desk-dark.webp" alt="Reelay 检片台深色界面：待确认队列、AI 判定建议、TMDB 匹配详情与底部胶片接力轨" width="1920" height="1050" fetchpriority="high">
       </div>
@@ -635,7 +641,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
       </div>
       <a class="trust-item" href="https://github.com/Derrors/reelay/releases" target="_blank" rel="noopener noreferrer">
         <span class="t-k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 8v13H3V8M1 3h22v5H1zM10 12h4"/></svg>Version</span>
-        <span class="t-v">v1.6.5 <small>最新 Release ↗</small></span>
+        <span class="t-v"><span data-reelay-version>v1.7.4</span> <small>最新 Release ↗</small></span>
       </a>
       <div class="trust-item">
         <span class="t-k"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>Runtime</span>
@@ -674,7 +680,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
               <span class="frame-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.4M12 12h.01"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.4M19.1 4.9C23 8.8 23 15.2 19.1 19.1"/></svg></span>
             </div>
             <h3>监听来源</h3>
-            <p>常驻监听 Telegram 频道与 Bot 消息，捕获 115 分享链接（含 <b>115cdn.com</b> 短链）与 <b>ed2k://</b> 电驴链接。</p>
+            <p>常驻监听 Telegram 频道与 Bot 消息，捕获 115 分享链接（含 <b>115cdn.com / 115cdn.cn</b> 短链）与 <b>ed2k://</b> 电驴链接。</p>
             <div class="frame-code"><b>INPUT</b> · TELEGRAM / 115 / ED2K</div>
           </li>
           <li class="frame">
@@ -748,7 +754,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
           <span class="feat-no">F-02</span>
         </div>
         <h3>审批可控</h3>
-        <p>待确认与待人工分栏，支持逐条或批量确认；<code style="font-family:var(--mono);font-size:12px;color:var(--amber-hi)">J/K</code> 切换条目、<code style="font-family:var(--mono);font-size:12px;color:var(--amber-hi)">Enter</code> 转存，键盘流检片。规则可自动放行可信来源，识别有误可修正或重新识别。</p>
+        <p>待确认与待人工分栏，支持逐条或批量确认、批量重新识别；<code style="font-family:var(--mono);font-size:12px;color:var(--amber-hi)">J/K</code> 切换条目、<code style="font-family:var(--mono);font-size:12px;color:var(--amber-hi)">Enter</code> 转存，键盘流检片。规则可自动放行可信来源，识别有误可随时修正。</p>
         <div class="feat-tags"><span>批量审批</span><span>快捷键 J/K · Enter</span></div>
       </article>
       <article class="feat reveal" style="--rd:160ms">
@@ -802,7 +808,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
         </div>
         <div class="lib-foot">
           <code>:ro 只读挂载到 worker 与 web</code>
-          <a class="btn btn-ghost" style="padding:9px 16px;font-size:13px" href="https://derrors.github.io/reelay/deployment.html" target="_blank" rel="noopener noreferrer">查看挂载与配置文档
+          <a class="btn btn-ghost" style="padding:9px 16px;font-size:13px" href="deployment.html#挂载本地影视库目录可选">查看挂载与配置文档
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="M7 17 17 7M7 7h10v10"/></svg>
           </a>
         </div>
@@ -837,7 +843,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
       <p>以下均为真实管理台截图。切换页签查看不同工作面，点击截图可放大审阅。</p>
     </header>
 
-    <div class="gallery reveal" id="gallery">
+    <div class="gallery reveal">
       <div class="g-tabs" role="tablist" aria-label="界面截图切换">
         <button class="g-tab" role="tab" id="tab-0" aria-controls="panel-0" aria-selected="true" tabindex="0" data-index="0"><span class="tn">01</span>检片台</button>
         <button class="g-tab" role="tab" id="tab-1" aria-controls="panel-1" aria-selected="false" tabindex="-1" data-index="1"><span class="tn">02</span>修正详情</button>
@@ -933,11 +939,10 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
 <pre class="code-pre"><code id="deployCode"><span class="c-cmd">mkdir</span> reelay &amp;&amp; <span class="c-cmd">cd</span> reelay
 <span class="c-cmd">curl</span> -fsSLO <span class="c-url">https://raw.githubusercontent.com/Derrors/reelay/main/compose.yaml</span>
 <span class="c-cmd">docker</span> compose pull
-<span class="c-cmd">docker</span> compose up -d web
+<span class="c-cmd">docker</span> compose up -d
 <span class="c-com"># 打开 http://127.0.0.1:28080 设置管理台密码</span>
-<span class="c-com"># 登录 Telegram 个人账号并启动后台：</span>
-<span class="c-cmd">docker</span> compose run --rm --no-deps -it worker python -m reelay.login
-<span class="c-cmd">docker</span> compose up -d</code></pre>
+<span class="c-com"># 在「设置 → Telegram」网页扫码或验证码登录（自动热切换并回填机主 ID）</span>
+<span class="c-com"># 命令行备选：docker compose run --rm --no-deps -it worker python -m reelay.login</span></code></pre>
         <div class="code-foot"><span class="live"></span>compose.yaml · 官方仓库 main 分支 · 镜像 ghcr.io/derrors/reelay</div>
       </div>
 
@@ -953,8 +958,8 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
           <li class="gstep">
             <span class="gstep-num">2</span>
             <div>
-              <h3>拉取 Compose 并启动 Web</h3>
-              <p>按左侧命令下载 <code>compose.yaml</code>，先 <code>pull</code> 再 <code>up -d web</code>。也可以直接把 Compose 内容粘贴进 NAS 面板。</p>
+              <h3>拉取 Compose 并启动服务</h3>
+              <p>按左侧命令下载 <code>compose.yaml</code>，执行 <code>docker compose pull</code> 与 <code>docker compose up -d</code> 一次拉起管理台与后台；也可直接粘贴进 NAS 面板。</p>
             </div>
           </li>
           <li class="gstep">
@@ -967,8 +972,8 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
           <li class="gstep">
             <span class="gstep-num">4</span>
             <div>
-              <h3>登录 Telegram 并启动全量服务</h3>
-              <p>运行 <code>python -m reelay.login</code> 完成 Telegram 个人账号登录，随后 <code>docker compose up -d</code> 启动 worker 与全部后台。</p>
+              <h3>网页登录 Telegram 与 115</h3>
+              <p>在「设置 → Telegram」填好 API ID / Hash 后直接网页扫码或验证码登录（自动热切换并自动回填 <code>owner_id</code>，无需重启）；也可使用命令行 <code>python -m reelay.login</code> 备选。随后在「设置 → 115 网盘」扫码授权即可。</p>
             </div>
           </li>
         </ol>
@@ -1048,14 +1053,14 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
           <span class="fq-text">使用 Reelay 需要自己的 115 和 Telegram 账号吗？</span>
           <span style="display:flex;align-items:center;gap:14px"><span class="fq-idx">Q1</span><span class="faq-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></span>
         </button>
-        <div class="faq-a"><div class="faq-a-inner"><p>需要。Reelay 本身不提供账号、资源或下载额度，它是一套运行在你自己设备上的工具：转存目标是你自己的 <strong>115 账号</strong>，消息来源是你登录的 <strong>Telegram 个人账号</strong>（通过 <code>python -m reelay.login</code> 完成登录）。请只转存和处理你有权使用的内容。</p></div></div>
+        <div class="faq-a"><div class="faq-a-inner"><p>需要。Reelay 本身不提供账号、资源或下载额度，它是一套运行在你自己设备上的工具：转存目标是你自己的 <strong>115 账号</strong>，消息来源是你登录的 <strong>Telegram 个人账号</strong>（在管理台「设置 → Telegram」网页扫码或验证码登录，也支持命令行 <code>python -m reelay.login</code>）。请只转存和处理你有权使用的内容。</p></div></div>
       </div>
       <div class="faq-item reveal">
         <button class="faq-q" type="button" aria-expanded="false">
           <span class="fq-text">支持磁力链接（magnet）吗？</span>
           <span style="display:flex;align-items:center;gap:14px"><span class="fq-idx">Q2</span><span class="faq-chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></span>
         </button>
-        <div class="faq-a"><div class="faq-a-inner"><p><strong>不支持 magnet 磁力链接。</strong>目前支持 <strong>115 分享链接</strong>（包含 <code>115cdn.com</code> 短链）与 <strong><code>ed2k://</code> 电驴链接</strong>。其中 ed2k 由 115 云端下载，不会把资源下载到你的宿主机。</p></div></div>
+        <div class="faq-a"><div class="faq-a-inner"><p><strong>不支持 magnet 磁力链接。</strong>目前支持 <strong>115 分享链接</strong>（包含 <code>115cdn.com</code> / <code>115cdn.cn</code> 短链）与 <strong><code>ed2k://</code> 电驴链接</strong>。其中 ed2k 由 115 云端下载，不会把资源下载到你的宿主机。</p></div></div>
       </div>
       <div class="faq-item reveal">
         <button class="faq-q" type="button" aria-expanded="false">
@@ -1115,11 +1120,11 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.2.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.7 18.3 5 18.3 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5Z"/></svg>
         Star on GitHub
       </a>
-      <a class="btn btn-ghost" href="https://derrors.github.io/reelay/quickstart.html" target="_blank" rel="noopener noreferrer">阅读快速开始
+      <a class="btn btn-ghost" href="quickstart.html">阅读快速开始
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </a>
     </div>
-    <div class="finale-mono">docker compose up -d web &nbsp;·&nbsp; <b>http://127.0.0.1:28080</b></div>
+    <div class="finale-mono">docker compose up -d &nbsp;·&nbsp; <b>http://127.0.0.1:28080</b></div>
   </div>
   <div class="perf finale-perf" aria-hidden="true"></div>
 </section>
@@ -1138,7 +1143,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
         </a>
         <p>自托管的 Telegram → 115 资源整理工具。把消息里的影视，接力成整理好的媒体库。</p>
         <div class="foot-badges">
-          <span>MIT License</span><span>v1.6.5</span><span>Python 3.12+</span><span>amd64 / arm64</span>
+          <span>MIT License</span><span data-reelay-version>v1.7.4</span><span>Python 3.12+</span><span>amd64 / arm64</span>
         </div>
       </div>
       <nav class="foot-col" aria-label="项目链接">
@@ -1150,8 +1155,9 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
       </nav>
       <nav class="foot-col" aria-label="文档链接">
         <h4>文档</h4>
-        <a href="https://derrors.github.io/reelay/" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>在线文档</a>
-        <a href="https://derrors.github.io/reelay/quickstart.html" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>快速开始</a>
+        <a href="introduction.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>在线文档</a>
+        <a href="quickstart.html"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>快速开始</a>
+        <a href="en/introduction.html" lang="en" hreflang="en"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>English Docs</a>
         <a href="https://github.com/Derrors/reelay/discussions" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>社区讨论</a>
       </nav>
       <div class="foot-col">
@@ -1239,7 +1245,7 @@ a.trust-item:hover .t-v{color:var(--amber-hi)}
   }
 
   /* ---------- scrollspy ---------- */
-  var spyLinks = Array.prototype.slice.call(document.querySelectorAll('.nav-links a.nl'));
+  var spyLinks = Array.prototype.slice.call(document.querySelectorAll('.nav-links a.nl[href^="#"]'));
   var spyMap = {};
   spyLinks.forEach(function(a){ var id = a.getAttribute('href').slice(1); spyMap[id] = a; });
   var spySections = Object.keys(spyMap).map(function(id){ return document.getElementById(id); }).filter(Boolean);
