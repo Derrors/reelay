@@ -239,13 +239,25 @@ class Services:
 
     def external_library_groups(self) -> list[dict[str, Any]]:
         """外部影视库中开启了「合并展示到媒体库」的作品分组列表。"""
+        return self.external_library_groups_with_signature()[1]
+
+    def external_library_groups_with_signature(self) -> tuple[tuple[Any, ...], list[dict[str, Any]]]:
+        """返回 ``(版本签名, 开启合并展示的外部库分组列表)``，供媒体库聚合缓存精确失效。"""
+        sig: list[Any] = []
         out: list[dict[str, Any]] = []
         for snap in self.external_libraries():
             policy = snap.get("policy") or {}
             if not policy.get("merge_into_library", True):
                 continue
-            out.extend(snap.get("groups") or ())
-        return out
+            groups = snap.get("groups") or ()
+            ver = snap.get("version")
+            sig.append((
+                snap.get("plugin"),
+                snap.get("config_fp"),
+                ver if ver is not None else (id(groups), len(groups)),
+            ))
+            out.extend(groups)
+        return tuple(sig), out
 
     def external_artwork(self, token: str) -> tuple[Path, tuple[str, ...], str] | None:
         """通过扩展提供的 ``external_artwork`` 能力按白名单 token 解析 ``(可信根路径, 相对路径段, 固定 MIME)``。"""

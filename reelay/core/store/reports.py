@@ -1,9 +1,9 @@
 """只读统计：日报、媒体库、来源质量、统计页与追更用到的汇总查询。"""
 from __future__ import annotations
 
-import json
 from typing import Any
 
+from .. import jsonlib
 from ..contracts import TaskState
 from ..media import planned_pairs
 from .base import _load_ctx, _locked
@@ -44,7 +44,7 @@ class ReportRepository(TaskRepository):
             "json_extract(snapshot,'$.meta.organize.skipped_ids') skipped_ids, "
             f"json_extract(snapshot,'$.meta.external_library.movie_force_approved') movie_force_approved FROM tasks WHERE {where} ORDER BY updated_at DESC", args)
         def load(text: str | None) -> Any:
-            return json.loads(text) if text else None
+            return jsonlib.loads(text) if text else None
 
         out = []
         for r in rows:
@@ -72,14 +72,86 @@ class ReportRepository(TaskRepository):
         return {"daily": daily, "top_titles": top, "done_sizes": list(sizes)}
 
     @_locked
-    def snapshots_since(self, since: float, limit: int = 20000) -> list[dict[str, Any]]:
-        """时间窗口内新收任务的快照与当前状态（来源质量统计用）。"""
-        out = []
-        for r in self._conn.execute(
-                "SELECT state, source, snapshot FROM tasks WHERE created_at>=? AND task_id NOT LIKE 'daily-%' "
-                "ORDER BY created_at DESC LIMIT ?", (since, limit)):
-            snap = json.loads(r["snapshot"])
-            snap["state"], snap["source"] = r["state"], r["source"]
+    def snapshots_since(self, since: float, limit: int = 20000, *, include_raw: bool = False) -> list[dict[str, Any]]:
+        """时间窗口内新收任务的轻量快照与当前状态（来源质量统计与建议用）。
+
+        在 SQLite 侧通过 ``json_extract`` 只投影 ``library.source_quality`` 实际用到的字段，避免反序列化整份大快照；
+        仅当旧快照缺失结构化 ``skip_reason`` 且 ``state='skipped'`` 时，用 ``json_each`` 兜底检查 ``trail``
+        （自动解码历史上可能以 ``\\uXXXX`` 转义存储的中文）。``include_raw=True`` 时额外为被拒/跳过任务投影 ``raw.text``。
+        """
+        raw_col = (
+            ", CASE WHEN state IN ('rejected','skipped') THEN json_extract(snapshot,'$.raw.text') END AS raw_text"
+            if include_raw else ""
+        )
+        sql = (
+            "SELECT state, source, "
+            "json_extract(snapshot,'$.parsed.is_ad') AS is_ad, "
+            "json_extract(snapshot,'$.parsed.is_media') AS is_media, "
+            "json_extract(snapshot,'$.parsed.resolution') AS resolution, "
+            "json_extract(snapshot,'$.meta.task.skip_reason') AS skip_reason, "
+            "json_extract(snapshot,'$.meta.parse.prefilter') AS prefilter, "
+            "json_extract(snapshot,'$.meta.parse.fallback') AS fallback, "
+            "json_extract(snapshot,'$.meta.share.status') AS share_status, "
+            "json_type(snapshot,'$.meta.tmdb.matched') IS NOT NULL AS tmdb_has_matched, "
+            "json_extract(snapshot,'$.meta.tmdb.matched') AS tmdb_matched, "
+            "json_extract(snapshot,'$.meta.tmdb.note') AS tmdb_note, "
+            "json_extract(snapshot,'$.meta.tmdb.error') AS tmdb_error, "
+            "CASE WHEN state='skipped' AND json_extract(snapshot,'$.meta.task.skip_reason') IS NULL "
+            "  AND json_type(snapshot,'$.trail')='array' "
+            "  THEN EXISTS(SELECT 1 FROM json_each(snapshot,'$.trail') WHERE instr(CAST(value AS TEXT),'去重命中')>0) "
+            "  ELSE 0 END AS legacy_dup, "
+            "CASE WHEN state='skipped' AND json_extract(snapshot,'$.meta.task.skip_reason') IS NULL "
+            "  AND json_type(snapshot,'$.trail')='array' "
+            "  THEN EXISTS(SELECT 1 FROM json_each(snapshot,'$.trail') WHERE instr(CAST(value AS TEXT),'过滤：')>0) "
+            "  ELSE 0 END AS legacy_filtered"
+            f"{raw_col} "
+            "FROM tasks WHERE created_at>=? AND task_id NOT LIKE 'daily-%' "
+            "ORDER BY created_at DESC LIMIT ?"
+        )
+        out: list[dict[str, Any]] = []
+        for r in self._conn.execute(sql, (since, limit)):
+            parsed: dict[str, Any] = {}
+            if r["is_ad"]:
+                parsed["is_ad"] = True
+            if r["is_media"]:
+                parsed["is_media"] = True
+            if r["resolution"] is not None:
+                parsed["resolution"] = r["resolution"]
+            meta: dict[str, Any] = {}
+            if r["skip_reason"] is not None:
+                meta["task"] = {"skip_reason": r["skip_reason"]}
+            parse_ns: dict[str, Any] = {}
+            if r["prefilter"]:
+                parse_ns["prefilter"] = r["prefilter"]
+            if r["fallback"]:
+                parse_ns["fallback"] = bool(r["fallback"])
+            if parse_ns:
+                meta["parse"] = parse_ns
+            if r["share_status"] is not None:
+                meta["share"] = {"status": r["share_status"]}
+            tmdb_ns: dict[str, Any] = {}
+            if r["tmdb_has_matched"]:
+                tmdb_ns["matched"] = bool(r["tmdb_matched"])
+            if r["tmdb_note"]:
+                tmdb_ns["note"] = r["tmdb_note"]
+            if r["tmdb_error"]:
+                tmdb_ns["error"] = r["tmdb_error"]
+            if tmdb_ns:
+                meta["tmdb"] = tmdb_ns
+            trail: list[str] = []
+            if r["legacy_dup"]:
+                trail.append("去重命中")
+            elif r["legacy_filtered"]:
+                trail.append("过滤：")
+            snap: dict[str, Any] = {
+                "state": r["state"],
+                "source": r["source"],
+                "parsed": parsed,
+                "meta": meta,
+                "trail": trail,
+            }
+            if include_raw and r["raw_text"] is not None:
+                snap["raw"] = {"text": r["raw_text"]}
             out.append(snap)
         return out
 
@@ -142,7 +214,7 @@ class ReportRepository(TaskRepository):
         row = self._conn.execute(
             f"SELECT json_extract(snapshot,'$.parsed.genre_ids') g, json_extract(snapshot,'$.parsed.media_type') m "
             f"FROM tasks WHERE {where} ORDER BY updated_at DESC LIMIT 1", args).fetchone()
-        return (json.loads(row["g"] or "[]"), row["m"]) if row else None
+        return (jsonlib.loads(row["g"] or "[]"), row["m"]) if row else None
 
 
     @_locked
@@ -190,7 +262,7 @@ class ReportRepository(TaskRepository):
                 if row["title"]:
                     entry["titles"].add(row["title"])
                 if entry["genres"] is None:
-                    entry["genres"] = (json.loads(row["g"] or "[]"), row["m"])
+                    entry["genres"] = (jsonlib.loads(row["g"] or "[]"), row["m"])
                 if entry["poster_path"] is None and row["poster_path"] is not None:
                     entry["poster_path"] = row["poster_path"]
                     entry["backdrop_path"] = row["backdrop_path"]
@@ -206,7 +278,7 @@ class ReportRepository(TaskRepository):
             ).fetchall()
             for row in rows:
                 if row["title"] not in by_title:
-                    by_title[row["title"]] = (json.loads(row["g"] or "[]"), row["m"])
+                    by_title[row["title"]] = (jsonlib.loads(row["g"] or "[]"), row["m"])
         return {"by_tmdbid": by_tmdbid, "by_title": by_title}
 
     @_locked
@@ -218,7 +290,7 @@ class ReportRepository(TaskRepository):
         for r in self._conn.execute(
                 "SELECT task_id, title, source, snapshot FROM tasks WHERE state=? AND updated_at>=? "
                 "ORDER BY updated_at DESC LIMIT 20", (TaskState.DONE.value, since)):
-            ctx = _load_ctx(json.loads(r["snapshot"]))
+            ctx = _load_ctx(jsonlib.loads(r["snapshot"]))
             done.append({"task_id": r["task_id"], "title": r["title"], "source": r["source"],
                          "media_type": ctx.parsed.media_type if ctx.parsed else None,
                          "pairs": [list(pair) for pair in planned_pairs(ctx)]})

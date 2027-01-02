@@ -5,11 +5,10 @@
 """
 from __future__ import annotations
 
-import json
 import re
 import time
 
-from .. import works
+from .. import jsonlib, works
 from ..contracts import PipelineContext
 from ..media import episode_of, file_resolution_rank, resolution_rank
 from .base import DEDUP_EPISODE, DEDUP_MESSAGE, DEDUP_SHARE, _locked
@@ -135,7 +134,7 @@ def _task_rank_index(snapshot_json: str | None) -> tuple[dict[tuple[int, int], i
     if not snapshot_json:
         return {}, 0
     try:
-        data = json.loads(snapshot_json)
+        data = jsonlib.loads(snapshot_json)
     except ValueError:
         return {}, 0
     meta = data.get("meta") or {}
@@ -359,7 +358,7 @@ class DedupRepository(TaskRepository):
         ):
             if work is not None or (season is not None and ep is not None):
                 try:
-                    data = json.loads(row["snapshot"] or "{}")
+                    data = jsonlib.loads(row["snapshot"] or "{}")
                 except ValueError:
                     continue
                 if work is not None:
@@ -395,7 +394,7 @@ class DedupRepository(TaskRepository):
         if not row or not row["snapshot"]:
             return True, None
         try:
-            data = json.loads(row["snapshot"])
+            data = jsonlib.loads(row["snapshot"])
         except ValueError:
             return True, None
         meta = data.get("meta") or {}
@@ -611,7 +610,7 @@ class DedupRepository(TaskRepository):
                             if not tid or tid == ctx.task_id:
                                 continue
                             try:
-                                d_data = json.loads(r["snapshot"] or "{}")
+                                d_data = jsonlib.loads(r["snapshot"] or "{}")
                             except ValueError:
                                 d_data = {}
                             d_work = _snapshot_work(d_data)

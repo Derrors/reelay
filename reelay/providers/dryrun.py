@@ -109,6 +109,15 @@ class MemoryDrive:
         with self._lock:
             self._items[int(fid)]["parent_id"] = self._dir(cid)
 
+    def move_many(self, fids: list[int], cid: int) -> None:
+        ids = list(dict.fromkeys(int(x) for x in fids))
+        if not ids:
+            return
+        with self._lock:
+            target = self._dir(cid)
+            for fid in ids:
+                self._items[fid]["parent_id"] = target
+
     def delete(self, ids: list[int]) -> None:
         with self._lock:
             pending = [int(x) for x in ids]

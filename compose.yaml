@@ -19,7 +19,7 @@ services:
       # - /path/to/media:/media:ro
     healthcheck:
       test: ["CMD", "python", "-m", "reelay.core.health", "worker"]
-      interval: 15s
+      interval: 30s
       timeout: 5s
       retries: 3
       start_period: 60s
@@ -45,7 +45,7 @@ services:
       - "127.0.0.1:28080:28080"
     healthcheck:
       test: ["CMD", "python", "-m", "reelay.core.health", "web"]
-      interval: 15s
+      interval: 30s
       timeout: 5s
       retries: 3
       start_period: 60s

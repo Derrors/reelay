@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, ClassVar
 
-from ...core import filelock, health, runtime
+from ...core import filelock, health, jsonlib, runtime
 from ...core.contracts import PipelineContext
 from ...core.registry import register
 from . import scanner, settings
@@ -87,8 +87,9 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     tmp = Path(tmp_name)
     replaced = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False)
+        payload = jsonlib.dumps_bytes(data)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
         tmp.replace(path)
@@ -109,7 +110,7 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         if not path.is_file():
             return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return jsonlib.loads(path.read_bytes())
     except (OSError, ValueError):
         return None
 

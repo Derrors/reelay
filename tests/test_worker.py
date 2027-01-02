@@ -476,7 +476,7 @@ class TestMonitorWatchdog(PipelineCase):
         self.store.heartbeat("worker", status="running", monitor_stalled=True)
         third = self.store._conn.execute(
             "SELECT payload FROM runtime_health WHERE component='worker'").fetchone()[0]
-        self.assertIn('"monitor_stalled": true', third)
+        self.assertTrue(json.loads(third)["monitor_stalled"])
 
 
 if __name__ == "__main__":

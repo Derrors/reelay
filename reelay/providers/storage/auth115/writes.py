@@ -24,6 +24,7 @@ log = logging.getLogger("reelay.115auth")
 
 DIR_EXISTS = 20004  # 115 的「该目录名称已存在」：同一目录下不允许同名目录
 _ID_KEYS = ("file_id", "cid", "id", "category_id")  # 建目录回应里新目录 ID 可能在的字段
+MOVE_BATCH_SIZE = 1000  # 单次批量移动上限，避免 HTTP 请求体过大（115 接口上限 5 万）
 
 
 class WriteRejected(RuntimeError):
@@ -187,6 +188,23 @@ class _WritesMixin:
         done, _ = self._open_write("移动", lambda c: c.fs_move_open({"file_ids": int(fid), "to_cid": int(pid)}))
         if not done:
             self._cookie_write("移动", lambda c: c.fs_move(int(fid), pid=int(pid)))
+
+    def move_many(self, fids: list[int], pid: int) -> None:
+        """批量移动多个文件/目录到同一目标目录：去重保序、空列表直接返回、超过上限按批发送。
+
+        每批严格遵守与 ``move`` 相同的混合鉴权铁律：OAuth 优先，确认未发/鉴权失败才回退 Cookie，
+        结果不明异常原样抛出，绝不换通道重发。
+        """
+        ids = list(dict.fromkeys(int(x) for x in fids))
+        if not ids:
+            return
+        to_cid = int(pid)
+        for i in range(0, len(ids), MOVE_BATCH_SIZE):
+            chunk = ids[i:i + MOVE_BATCH_SIZE]
+            file_ids = ",".join(str(x) for x in chunk)
+            done, _ = self._open_write("移动", lambda c, f=file_ids: c.fs_move_open({"file_ids": f, "to_cid": to_cid}))
+            if not done:
+                self._cookie_write("移动", lambda c, ch=chunk: c.fs_move(ch, pid=to_cid))
 
     def delete(self, fids: list[int]) -> None:
         ids = [int(x) for x in fids]

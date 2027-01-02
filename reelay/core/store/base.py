@@ -258,6 +258,11 @@ class Database:
             self._conn.close()  # 初始化失败（如库版本比程序新）：不留下打开的连接
             raise
 
+    @_locked
+    def library_generation(self) -> int:
+        """媒体库相关数据的单调递增代次（跨进程一致，供上层聚合缓存失效判定）。"""
+        return int(self._conn.execute("SELECT value FROM generations WHERE name='library'").fetchone()[0])
+
     def _cached(self, key: Any, build: Callable[[], Any]) -> Any:
         """媒体库相关的全表汇总（已入库的集、媒体库、被替换的文件）的结果缓存：这部分数据没变就直接复用。须持锁调用。
 

@@ -1,11 +1,11 @@
 """AI 调用记录与人工裁决样本：供调用统计、提示词示例、偏好参考、通过率统计与本地评测。"""
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from typing import Any
 
+from .. import jsonlib
 from .base import Database, _locked
 
 
@@ -54,8 +54,8 @@ class FeedbackRepository(Database):
             cur = self._conn.execute(
                 "INSERT INTO feedback (task_id, source, kind, text, parsed, label, advice, created_at) "
                 "VALUES (?,?,?,?,?,?,?,?)",
-                (task_id, source, kind, text, json.dumps(parsed, ensure_ascii=False) if parsed is not None else None,
-                 json.dumps(label, ensure_ascii=False), advice, time.time()))
+                (task_id, source, kind, text, jsonlib.dumps(parsed) if parsed is not None else None,
+                 jsonlib.dumps(label), advice, time.time()))
             return int(cur.lastrowid)
 
     @_locked
@@ -120,6 +120,6 @@ class FeedbackRepository(Database):
 
 def _feedback_row(row: sqlite3.Row) -> dict[str, Any]:
     item = dict(row)
-    item["parsed"] = json.loads(item["parsed"]) if item["parsed"] else None
-    item["label"] = json.loads(item["label"])
+    item["parsed"] = jsonlib.loads(item["parsed"]) if item["parsed"] else None
+    item["label"] = jsonlib.loads(item["label"])
     return item

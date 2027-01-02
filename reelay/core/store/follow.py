@@ -4,18 +4,18 @@
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from typing import Any
 
+from .. import jsonlib
 from .base import Database, _locked
 
 
 def _subscription(row: sqlite3.Row) -> dict[str, Any]:
     return {"id": row["id"], "title": row["title"], "season": row["season"], "total": row["total"],
             "tmdbid": row["tmdbid"], "auto": bool(row["auto"]),
-            "finished": json.loads(row["finished"]) if row["finished"] else None}
+            "finished": jsonlib.loads(row["finished"]) if row["finished"] else None}
 
 
 def _work(row: sqlite3.Row) -> dict[str, Any]:
@@ -53,11 +53,11 @@ class FollowRepository(Database):
 
     def set_subscription_finished(self, subscription_id: int, record: dict[str, Any] | None) -> bool:
         """标记一季已播完且全部入库（record 为 {"date", "episodes"}），或传 None 继续订阅。返回是否有变化。"""
+        encoded = jsonlib.dumps(record) if record else None
         with self._lock, self._conn:
             return bool(self._conn.execute(
                 "UPDATE subscriptions SET finished=? WHERE id=? AND finished IS NOT ?",
-                (json.dumps(record, ensure_ascii=False) if record else None, subscription_id,
-                 json.dumps(record, ensure_ascii=False) if record else None)).rowcount)
+                (encoded, subscription_id, encoded)).rowcount)
 
     # -- 不再接收 --------------------------------------------------------- #
     @_locked

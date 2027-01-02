@@ -113,35 +113,77 @@ def inspect_root(path_str: str) -> dict[str, Any]:
     return info
 
 
-def _classify_media_file(entry: os.DirEntry[str], *, include_strm: bool, include_video: bool) -> tuple[str | None, bool]:
+def _stat_entry(entry: os.DirEntry[str], stat_cache: dict[str, os.stat_result] | None = None) -> os.stat_result:
+    """复用同轮扫描内已获取的 ``DirEntry.stat(follow_symlinks=False)``；失败时不缓存以便如实传播错误。"""
+    if stat_cache is not None:
+        cached = stat_cache.get(entry.path)
+        if cached is not None:
+            return cached
+    st = entry.stat(follow_symlinks=False)
+    if stat_cache is not None:
+        stat_cache[entry.path] = st
+    return st
+
+
+def _stat_dir(path: Path, dir_entry: os.DirEntry[str] | None = None,
+              stat_cache: dict[str, os.stat_result] | None = None) -> os.stat_result:
+    if dir_entry is not None:
+        return _stat_entry(dir_entry, stat_cache)
+    key = str(path)
+    if stat_cache is not None:
+        cached = stat_cache.get(key)
+        if cached is not None:
+            return cached
+    st = path.stat(follow_symlinks=False)
+    if stat_cache is not None:
+        stat_cache[key] = st
+    return st
+
+
+def _classify_media_file(
+    entry: os.DirEntry[str],
+    *,
+    include_strm: bool,
+    include_video: bool,
+    stat_cache: dict[str, os.stat_result] | None = None,
+    classify_cache: dict[str, tuple[str | None, bool]] | None = None,
+) -> tuple[str | None, bool]:
     """判定是否为待收录的媒体文件，返回 ``(kind, stat_error)``（kind 为 ``'strm'`` / ``'video'`` / ``None``）。
 
     实体视频 ``stat`` 失败（如 ESTALE / EACCES）时不静默丢弃，而是返回 ``(None, True)`` 让调用方走错误传播路径。
     """
+    if classify_cache is not None:
+        hit = classify_cache.get(entry.path)
+        if hit is not None:
+            return hit
     name = entry.name
-    if name.startswith(".") or media.is_extra(name):
-        return None, False
-    lower = name.lower()
-    if lower.endswith(".strm"):
-        if not include_strm:
-            return None, False
-        try:
-            if entry.stat(follow_symlinks=False).st_size <= 0:
-                return None, False
-        except OSError:
-            return None, True
-        return "strm", False
-    if include_video and media.is_video(name):
-        try:
-            if entry.stat(follow_symlinks=False).st_size < MIN_VIDEO_BYTES:
-                return None, False
-        except OSError:
-            return None, True
-        return "video", False
-    return None, False
+    result: tuple[str | None, bool] = (None, False)
+    if not (name.startswith(".") or media.is_extra(name)):
+        lower = name.lower()
+        if lower.endswith(".strm"):
+            if include_strm:
+                try:
+                    result = ("strm", False) if _stat_entry(entry, stat_cache).st_size > 0 else (None, False)
+                except OSError:
+                    result = (None, True)
+        elif include_video and media.is_video(name):
+            try:
+                result = ("video", False) if _stat_entry(entry, stat_cache).st_size >= MIN_VIDEO_BYTES else (None, False)
+            except OSError:
+                result = (None, True)
+    if classify_cache is not None:
+        classify_cache[entry.path] = result
+    return result
 
 
-def _pick_artwork(dir_path: Path, filenames_lower: dict[str, str], stem: str | None = None) -> tuple[str | None, str | None, dict[str, str]]:
+def _pick_artwork(
+    dir_path: Path,
+    filenames_lower: dict[str, str],
+    stem: str | None = None,
+    *,
+    file_entries_lower: dict[str, os.DirEntry[str]] | None = None,
+    stat_cache: dict[str, os.stat_result] | None = None,
+) -> tuple[str | None, str | None, dict[str, str]]:
     """查找作品目录的本地海报与背景图（仅限白名单光栅图、拒绝软链），返回 (poster_url, backdrop_url, {token: abs_path})。"""
     art_map: dict[str, str] = {}
     poster_url = None
@@ -155,10 +197,15 @@ def _pick_artwork(dir_path: Path, filenames_lower: dict[str, str], stem: str | N
             art = dir_path / actual
             if art.suffix.lower() not in ALLOWED_ARTWORK_MIME:
                 continue
+            entry = file_entries_lower.get(cand) if file_entries_lower is not None else None
             try:
-                if art.is_symlink():
-                    continue
-                st = art.stat(follow_symlinks=False)
+                if entry is not None:
+                    # 来自 _scan_dir_entries 的条目已排除软链，直接复用同轮 stat 缓存
+                    st = _stat_entry(entry, stat_cache)
+                else:
+                    if art.is_symlink():
+                        continue
+                    st = art.stat(follow_symlinks=False)
             except OSError:
                 continue
             tok = _artwork_token(art, st)
@@ -210,31 +257,71 @@ def _scan_dir_entries(path: Path) -> tuple[list[os.DirEntry[str]], list[os.DirEn
 _BDMV_STREAM_EXT = {".m2ts", ".ssif", ".mts", ".ts"}
 
 
-def _has_bdmv(subdirs: list[os.DirEntry[str]]) -> os.DirEntry[str] | None:
-    """检测 BDMV 目录；若 BDMV 目录本身不可读（OSError），同样返回该项以交由 _bdmv_fingerprint 如实上报错误。"""
+def _probe_bdmv(subdirs: list[os.DirEntry[str]]) -> tuple[os.DirEntry[str] | None, os.DirEntry[str] | None, bool]:
+    """单次扫描 BDMV 目录，同时确认 ``index.bdmv`` 与 ``STREAM`` 子目录，返回 ``(bdmv_entry, stream_entry, had_error)``。
+
+    若 BDMV 目录本身或其中目录项不可读（OSError），同样返回该 BDMV 项并置 ``had_error=True``，
+    以交由 ``_bdmv_fingerprint_and_scan`` 如实上报错误。
+    """
     for entry in subdirs:
         if entry.name.upper() == "BDMV":
             bdmv_path = Path(entry.path)
+            has_index = False
+            stream_entry: os.DirEntry[str] | None = None
+            had_error = False
             try:
                 with os.scandir(bdmv_path) as it:
                     for sub in it:
                         try:
-                            if sub.name.lower() in ("index.bdmv", "index.bdm") and sub.is_file(follow_symlinks=False):
-                                return entry
+                            if sub.is_symlink():
+                                continue
+                            name_lower = sub.name.lower()
+                            if name_lower in ("index.bdmv", "index.bdm") and sub.is_file(follow_symlinks=False):
+                                has_index = True
+                            elif name_lower == "stream" and sub.is_dir(follow_symlinks=False):
+                                stream_entry = sub
                         except OSError:
-                            return entry
+                            had_error = True
             except OSError:
-                return entry
-    return None
+                return entry, None, True
+            if has_index or had_error:
+                return entry, stream_entry, had_error
+    return None, None, False
 
 
-def _inspect_bdmv(bdmv_dir: Path) -> tuple[bool, int, bool]:
+def _has_bdmv(subdirs: list[os.DirEntry[str]]) -> os.DirEntry[str] | None:
+    """检测 BDMV 目录；若 BDMV 目录本身不可读（OSError），同样返回该项以交由 _bdmv_fingerprint 如实上报错误。"""
+    return _probe_bdmv(subdirs)[0]
+
+
+def _inspect_bdmv(
+    bdmv_dir: Path,
+    *,
+    pre_scanned_stream: list[os.DirEntry[str]] | None = None,
+    stream_missing: bool = False,
+    stat_cache: dict[str, os.stat_result] | None = None,
+) -> tuple[bool, int, bool]:
     """核验 BDMV 目录是否包含真实可读的 STREAM 视频流，返回 ``(has_playable_stream, total_bytes, had_error)``。
 
     仅有 ``index.bdmv`` 而无 ``STREAM`` 视频流文件（或字节数为 0）时不视为可播放电影，避免在 ``skip_all`` 下压制正片；
     读取 ``BDMV`` / ``STREAM`` 或流文件属性遇 ``OSError`` 时如实返回 ``had_error=True``。
     """
     had_error = False
+    if stream_missing:
+        return False, 0, False
+    if pre_scanned_stream is not None:
+        total = 0
+        stream_files = 0
+        for entry in pre_scanned_stream:
+            try:
+                if Path(entry.name).suffix.lower() in _BDMV_STREAM_EXT:
+                    st = _stat_entry(entry, stat_cache)
+                    if st.st_size > 0:
+                        stream_files += 1
+                        total += st.st_size
+            except OSError:
+                had_error = True
+        return (stream_files > 0 and total > 0), total, had_error
     stream_dir: Path | None = None
     try:
         with os.scandir(bdmv_dir) as it:
@@ -260,10 +347,11 @@ def _inspect_bdmv(bdmv_dir: Path) -> tuple[bool, int, bool]:
                     if entry.is_symlink():
                         continue
                     if entry.is_file(follow_symlinks=False):
-                        st = entry.stat(follow_symlinks=False)
-                        if Path(entry.name).suffix.lower() in _BDMV_STREAM_EXT and st.st_size > 0:
-                            stream_files += 1
-                            total += st.st_size
+                        if Path(entry.name).suffix.lower() in _BDMV_STREAM_EXT:
+                            st = _stat_entry(entry, stat_cache)
+                            if st.st_size > 0:
+                                stream_files += 1
+                                total += st.st_size
                 except OSError:
                     had_error = True
     except OSError:
@@ -271,42 +359,67 @@ def _inspect_bdmv(bdmv_dir: Path) -> tuple[bool, int, bool]:
     return (stream_files > 0 and total > 0), total, had_error
 
 
-def _bdmv_fingerprint(work_dir: Path, files: list[os.DirEntry[str]], bdmv_dir: Path) -> tuple[str, bool]:
-    """蓝光原盘目录增量指纹：除作品根与 NFO/海报外，还覆盖 BDMV 与 BDMV/STREAM 内流文件属性与错误传播。"""
-    base_fp, had_error = _movie_fingerprint(work_dir, files)
+def _bdmv_fingerprint_and_scan(
+    work_dir: Path,
+    files: list[os.DirEntry[str]],
+    bdmv_dir: Path,
+    *,
+    dir_entry: os.DirEntry[str] | None = None,
+    bdmv_entry: os.DirEntry[str] | None = None,
+    stream_entry: os.DirEntry[str] | None = None,
+    probed: bool = False,
+    probe_err: bool = False,
+    stat_cache: dict[str, os.stat_result] | None = None,
+) -> tuple[str, bool, list[os.DirEntry[str]] | None, bool]:
+    """蓝光原盘目录增量指纹并顺带返回已扫到的 ``STREAM`` 文件列表，避免解析阶段二次 ``scandir``。"""
+    base_fp, had_error = _movie_fingerprint(work_dir, files, dir_entry=dir_entry, stat_cache=stat_cache)
+    if probe_err:
+        had_error = True
     h = hashlib.sha256()
     h.update(f"base:{base_fp}\n".encode("utf-8"))
     try:
-        st_b = bdmv_dir.stat(follow_symlinks=False)
+        st_b = _stat_dir(bdmv_dir, bdmv_entry, stat_cache)
         h.update(f"bdmv:{st_b.st_mtime_ns}\n".encode("utf-8"))
     except OSError:
-        return "", True
-    stream_dir: Path | None = None
-    try:
-        with os.scandir(bdmv_dir) as it:
-            for entry in it:
-                try:
-                    if entry.is_symlink():
-                        continue
-                    if entry.name.upper() == "STREAM" and entry.is_dir(follow_symlinks=False):
-                        stream_dir = Path(entry.path)
-                        break
-                except OSError:
-                    had_error = True
-    except OSError:
-        return "", True
+        return "", True, None, False
+    stream_dir: Path | None = Path(stream_entry.path) if stream_entry is not None else None
+    if not probed:
+        try:
+            with os.scandir(bdmv_dir) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.name.upper() == "STREAM" and entry.is_dir(follow_symlinks=False):
+                            stream_entry = entry
+                            stream_dir = Path(entry.path)
+                            break
+                    except OSError:
+                        had_error = True
+        except OSError:
+            return "", True, None, False
+    stream_files: list[os.DirEntry[str]] | None = None
+    stream_missing = stream_dir is None
     if stream_dir is not None:
         try:
-            st_s = stream_dir.stat(follow_symlinks=False)
+            st_s = _stat_dir(stream_dir, stream_entry, stat_cache)
             h.update(f"stream:{st_s.st_mtime_ns}\n".encode("utf-8"))
         except OSError:
-            return "", True
+            return "", True, None, False
         _, s_files, s_err, s_failed = _scan_dir_entries(stream_dir)
         if s_err or s_failed:
             had_error = True
-        if not s_err and _hash_file_stamps(h, "STREAM", s_files, include_all_media=True):
-            had_error = True
-    return h.hexdigest()[:32], had_error
+        if not s_err:
+            stream_files = s_files
+            if _hash_file_stamps(h, "STREAM", s_files, include_all_media=True, stat_cache=stat_cache):
+                had_error = True
+    return h.hexdigest()[:32], had_error, stream_files, stream_missing
+
+
+def _bdmv_fingerprint(work_dir: Path, files: list[os.DirEntry[str]], bdmv_dir: Path) -> tuple[str, bool]:
+    """蓝光原盘目录增量指纹：除作品根与 NFO/海报外，还覆盖 BDMV 与 BDMV/STREAM 内流文件属性与错误传播。"""
+    fp, had_error, _, _ = _bdmv_fingerprint_and_scan(work_dir, files, bdmv_dir)
+    return fp, had_error
 
 
 def _is_relevant_meta_file(name: str) -> bool:
@@ -314,17 +427,105 @@ def _is_relevant_meta_file(name: str) -> bool:
     return lower.endswith(".nfo") or lower in _POSTER_NAMES or lower in _BACKDROP_NAMES or lower.endswith(("-poster.jpg", "-poster.png", "-fanart.jpg", "-backdrop.jpg"))
 
 
-def _hash_file_stamps(h: "hashlib._Hash", prefix: str, entries: list[os.DirEntry[str]], *, include_all_media: bool = False) -> bool:
+def _is_relevant_scan_file(name: str) -> bool:
+    """增量指纹需要追踪原地变更的文件：视频、STRM、NFO 与白名单海报/背景图。
+
+    无关杂文件（如 .srt/.ass/.txt）增删会改变父目录 mtime 仍会被检出，原地修改不影响索引，无需额外 stat。
+    """
+    lower = name.lower()
+    return lower.endswith(".strm") or _is_relevant_meta_file(name) or media.is_video(name)
+
+
+def _hash_file_stamps(
+    h: "hashlib._Hash",
+    prefix: str,
+    entries: list[os.DirEntry[str]],
+    *,
+    include_all_media: bool = False,
+    relevant_only: bool = False,
+    stat_cache: dict[str, os.stat_result] | None = None,
+) -> bool:
     had_error = False
     for f in sorted(entries, key=lambda x: x.name):
-        if not include_all_media and not _is_relevant_meta_file(f.name):
+        if relevant_only:
+            if not _is_relevant_scan_file(f.name):
+                continue
+        elif not include_all_media and not _is_relevant_meta_file(f.name):
             continue
         try:
-            st = f.stat(follow_symlinks=False)
+            st = _stat_entry(f, stat_cache)
             h.update(f"{prefix}/{f.name}:{st.st_mtime_ns}:{st.st_size}\n".encode("utf-8", errors="replace"))
         except OSError:
             had_error = True
     return had_error
+
+
+_PreScannedSubdir = tuple[
+    os.DirEntry[str],
+    list[os.DirEntry[str]],
+    list[os.DirEntry[str]],
+    list[tuple[os.DirEntry[str], list[os.DirEntry[str]]]],
+]
+
+
+def _tv_fingerprint_and_scan(
+    show_dir: Path,
+    files: list[os.DirEntry[str]],
+    subdirs: list[os.DirEntry[str]],
+    exclude_lower: set[str],
+    *,
+    dir_entry: os.DirEntry[str] | None = None,
+    stat_cache: dict[str, os.stat_result] | None = None,
+) -> tuple[str, bool, list[_PreScannedSubdir]]:
+    """计算剧集目录增量指纹并顺带保存已扫描的子目录项，缓存未命中时交给 ``_parse_tv_show`` 复用，消除二次 ``scandir``。"""
+    h = hashlib.sha256()
+    had_error = False
+    scanned_subdirs: list[_PreScannedSubdir] = []
+    try:
+        st_root = _stat_dir(show_dir, dir_entry, stat_cache)
+        h.update(f"root:{st_root.st_mtime_ns}\n".encode("utf-8"))
+    except OSError:
+        return "", True, scanned_subdirs
+    if _hash_file_stamps(h, "", files, relevant_only=True, stat_cache=stat_cache):
+        had_error = True
+
+    for d in sorted(subdirs, key=lambda x: x.name):
+        if d.name.startswith(".") or d.name.lower() in exclude_lower:
+            continue
+        try:
+            st_d = _stat_entry(d, stat_cache)
+            h.update(f"d:{d.name}:{st_d.st_mtime_ns}\n".encode("utf-8", errors="replace"))
+        except OSError:
+            had_error = True
+            continue
+        nested_dirs, sub_files, err, failed_sub = _scan_dir_entries(Path(d.path))
+        if err or failed_sub:
+            had_error = True
+            if err:
+                continue
+        if _hash_file_stamps(h, d.name, sub_files, relevant_only=True, stat_cache=stat_cache):
+            had_error = True
+        nested_scanned: list[tuple[os.DirEntry[str], list[os.DirEntry[str]]]] = []
+        for nd in sorted(nested_dirs, key=lambda x: x.name):
+            if nd.name.startswith(".") or nd.name.lower() in exclude_lower:
+                continue
+            try:
+                st_nd = _stat_entry(nd, stat_cache)
+                h.update(f"nd:{d.name}/{nd.name}:{st_nd.st_mtime_ns}\n".encode("utf-8", errors="replace"))
+            except OSError:
+                had_error = True
+                continue
+            _, nd_files, nd_err, failed_nd = _scan_dir_entries(Path(nd.path))
+            if nd_err or failed_nd:
+                had_error = True
+                if nd_err:
+                    continue
+            if _hash_file_stamps(h, f"{d.name}/{nd.name}", nd_files, relevant_only=True, stat_cache=stat_cache):
+                had_error = True
+            nested_scanned.append((nd, nd_files))
+        scanned_subdirs.append((d, nested_dirs, sub_files, nested_scanned))
+
+    return h.hexdigest()[:32], had_error, scanned_subdirs
 
 
 def _tv_fingerprint(
@@ -337,61 +538,25 @@ def _tv_fingerprint(
 
     返回 ``(fingerprint_hex, had_error)``；任一子目录或目录项不可读时 ``had_error=True``，避免缓存半部剧。
     """
-    h = hashlib.sha256()
-    had_error = False
-    try:
-        st_root = show_dir.stat(follow_symlinks=False)
-        h.update(f"root:{st_root.st_mtime_ns}\n".encode("utf-8"))
-    except OSError:
-        return "", True
-    if _hash_file_stamps(h, "", files, include_all_media=True):
-        had_error = True
-
-    for d in sorted(subdirs, key=lambda x: x.name):
-        if d.name.startswith(".") or d.name.lower() in exclude_lower:
-            continue
-        try:
-            st_d = d.stat(follow_symlinks=False)
-            h.update(f"d:{d.name}:{st_d.st_mtime_ns}\n".encode("utf-8", errors="replace"))
-        except OSError:
-            had_error = True
-            continue
-        nested_dirs, sub_files, err, failed_sub = _scan_dir_entries(Path(d.path))
-        if err or failed_sub:
-            had_error = True
-            if err:
-                continue
-        if _hash_file_stamps(h, d.name, sub_files, include_all_media=True):
-            had_error = True
-        for nd in sorted(nested_dirs, key=lambda x: x.name):
-            if nd.name.startswith(".") or nd.name.lower() in exclude_lower:
-                continue
-            try:
-                st_nd = nd.stat(follow_symlinks=False)
-                h.update(f"nd:{d.name}/{nd.name}:{st_nd.st_mtime_ns}\n".encode("utf-8", errors="replace"))
-            except OSError:
-                had_error = True
-                continue
-            _, nd_files, nd_err, failed_nd = _scan_dir_entries(Path(nd.path))
-            if nd_err or failed_nd:
-                had_error = True
-                if nd_err:
-                    continue
-            if _hash_file_stamps(h, f"{d.name}/{nd.name}", nd_files, include_all_media=True):
-                had_error = True
-
-    return h.hexdigest()[:32], had_error
+    fp, had_error, _ = _tv_fingerprint_and_scan(show_dir, files, subdirs, exclude_lower)
+    return fp, had_error
 
 
-def _movie_fingerprint(work_dir: Path, files: list[os.DirEntry[str]]) -> tuple[str, bool]:
+def _movie_fingerprint(
+    work_dir: Path,
+    files: list[os.DirEntry[str]],
+    *,
+    dir_entry: os.DirEntry[str] | None = None,
+    stat_cache: dict[str, os.stat_result] | None = None,
+) -> tuple[str, bool]:
     """电影目录增量指纹：目录 mtime + NFO/海报/媒体文件 mtime 与大小，返回 ``(fingerprint_hex, had_error)``。"""
     h = hashlib.sha256()
     had_error = False
     try:
-        h.update(f"dir:{work_dir.stat(follow_symlinks=False).st_mtime_ns}\n".encode("utf-8"))
+        h.update(f"dir:{_stat_dir(work_dir, dir_entry, stat_cache).st_mtime_ns}\n".encode("utf-8"))
     except OSError:
         had_error = True
-    if _hash_file_stamps(h, "", files, include_all_media=True):
+    if _hash_file_stamps(h, "", files, relevant_only=True, stat_cache=stat_cache):
         had_error = True
     return h.hexdigest()[:32], had_error
 
@@ -405,6 +570,9 @@ def _parse_tv_show(
     include_strm: bool,
     include_video: bool,
     exclude_lower: set[str],
+    pre_scanned: list[_PreScannedSubdir] | None = None,
+    stat_cache: dict[str, os.stat_result] | None = None,
+    classify_cache: dict[str, tuple[str | None, bool]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, str], int, bool]:
     """解析一部剧集目录，返回 (series_entries, library_group, artwork_map, matched_files, had_error)。"""
     try:
@@ -413,6 +581,7 @@ def _parse_tv_show(
         rel_parts = ()
     ancestor_parts = rel_parts[:-1] if rel_parts else ()
     fn_lower = {f.name.lower(): f.name for f in files}
+    entries_lower = {f.name.lower(): f for f in files}
 
     tv_nfo, tv_nfo_err = nfo.parse_nfo_checked(show_dir / fn_lower["tvshow.nfo"]) if "tvshow.nfo" in fn_lower else (None, False)
     dir_title, dir_year = parser.parse_title_year(show_dir.name)
@@ -449,7 +618,10 @@ def _parse_tv_show(
         nonlocal matched_files, best_rank_overall, release_overall, total_bytes
         nonlocal has_strm_overall, has_video_overall, updated_overall, had_error
 
-        kind_file, stat_err = _classify_media_file(entry, include_strm=include_strm, include_video=include_video)
+        kind_file, stat_err = _classify_media_file(
+            entry, include_strm=include_strm, include_video=include_video,
+            stat_cache=stat_cache, classify_cache=classify_cache,
+        )
         if stat_err:
             had_error = True
             return
@@ -492,7 +664,7 @@ def _parse_tv_show(
                     rel_info["hdr"].append(h)
 
         try:
-            st = entry.stat(follow_symlinks=False)
+            st = _stat_entry(entry, stat_cache)
             fbytes = 0 if kind_file == "strm" else st.st_size
             mtime = st.st_mtime
         except OSError:
@@ -537,38 +709,54 @@ def _parse_tv_show(
     for f in files:
         process_file(f, None, top_nfos)
 
-    # 2) 各季子目录（兼容季目录下再嵌套一层如 1080p/2160p 子目录）
-    for d in subdirs:
-        if d.name.startswith(".") or d.name.lower() in exclude_lower:
-            continue
-        dir_season = parser.season_from_dirname(d.name)
-        sub_dirs, sub_files, err, failed_sub = _scan_dir_entries(Path(d.path))
-        if err or failed_sub:
-            had_error = True
-            if err:
+    # 2) 各季子目录（兼容季目录下再嵌套一层如 1080p/2160p 子目录）；优先复用指纹阶段已扫到的目录项避免二次 scandir
+    if pre_scanned is not None:
+        for d, _sub_dirs, sub_files, nested_list in pre_scanned:
+            dir_season = parser.season_from_dirname(d.name)
+            sub_nfos = {Path(f.name).stem.lower(): Path(f.path) for f in sub_files if f.name.lower().endswith(".nfo")}
+            for f in sub_files:
+                process_file(f, dir_season, sub_nfos)
+            for nested, nested_files in nested_list:
+                nested_season = parser.season_from_dirname(nested.name)
+                if nested_season is None:
+                    nested_season = dir_season
+                nested_nfos = {Path(f.name).stem.lower(): Path(f.path) for f in nested_files if f.name.lower().endswith(".nfo")}
+                for f in nested_files:
+                    process_file(f, nested_season, nested_nfos)
+    else:
+        for d in subdirs:
+            if d.name.startswith(".") or d.name.lower() in exclude_lower:
                 continue
-        sub_nfos = {Path(f.name).stem.lower(): Path(f.path) for f in sub_files if f.name.lower().endswith(".nfo")}
-        for f in sub_files:
-            process_file(f, dir_season, sub_nfos)
-        for nested in sub_dirs:
-            if nested.name.startswith(".") or nested.name.lower() in exclude_lower:
-                continue
-            nested_season = parser.season_from_dirname(nested.name)
-            if nested_season is None:
-                nested_season = dir_season
-            _, nested_files, nd_err, failed_nd = _scan_dir_entries(Path(nested.path))
-            if nd_err or failed_nd:
+            dir_season = parser.season_from_dirname(d.name)
+            sub_dirs, sub_files, err, failed_sub = _scan_dir_entries(Path(d.path))
+            if err or failed_sub:
                 had_error = True
-                if nd_err:
+                if err:
                     continue
-            nested_nfos = {Path(f.name).stem.lower(): Path(f.path) for f in nested_files if f.name.lower().endswith(".nfo")}
-            for f in nested_files:
-                process_file(f, nested_season, nested_nfos)
+            sub_nfos = {Path(f.name).stem.lower(): Path(f.path) for f in sub_files if f.name.lower().endswith(".nfo")}
+            for f in sub_files:
+                process_file(f, dir_season, sub_nfos)
+            for nested in sub_dirs:
+                if nested.name.startswith(".") or nested.name.lower() in exclude_lower:
+                    continue
+                nested_season = parser.season_from_dirname(nested.name)
+                if nested_season is None:
+                    nested_season = dir_season
+                _, nested_files, nd_err, failed_nd = _scan_dir_entries(Path(nested.path))
+                if nd_err or failed_nd:
+                    had_error = True
+                    if nd_err:
+                        continue
+                nested_nfos = {Path(f.name).stem.lower(): Path(f.path) for f in nested_files if f.name.lower().endswith(".nfo")}
+                for f in nested_files:
+                    process_file(f, nested_season, nested_nfos)
 
     if not seasons_eps:
         return [], None, {}, 0, had_error
 
-    poster_url, backdrop_url, art_map = _pick_artwork(show_dir, fn_lower)
+    poster_url, backdrop_url, art_map = _pick_artwork(
+        show_dir, fn_lower, file_entries_lower=entries_lower, stat_cache=stat_cache
+    )
 
     series_entries: list[dict[str, Any]] = []
     for season in sorted(seasons_eps):
@@ -632,6 +820,10 @@ def _parse_movie_dir(
     include_strm: bool,
     include_video: bool,
     bdmv_entry: os.DirEntry[str] | None = None,
+    pre_scanned_stream: list[os.DirEntry[str]] | None = None,
+    stream_missing: bool = False,
+    stat_cache: dict[str, os.stat_result] | None = None,
+    classify_cache: dict[str, tuple[str | None, bool]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str], int, bool]:
     """解析电影目录（支持单电影多版本同目录、平铺多电影目录与 BDMV 原盘），返回 (movies, groups, artwork, matched_files, had_error)。"""
     is_root = work_dir == root_path
@@ -641,6 +833,7 @@ def _parse_movie_dir(
         rel_parts = ()
     ancestor_parts = rel_parts[:-1] if (bdmv_entry or len(rel_parts) >= 2) else rel_parts
     fn_lower = {f.name.lower(): f.name for f in files}
+    entries_lower = {f.name.lower(): f for f in files}
     dir_movie_nfo, dir_nfo_err = nfo.parse_nfo_checked(work_dir / fn_lower["movie.nfo"]) if "movie.nfo" in fn_lower else (None, False)
     had_error = dir_nfo_err
     nfo_by_stem = {Path(f.name).stem.lower(): Path(f.path) for f in files if f.name.lower().endswith(".nfo")}
@@ -650,12 +843,17 @@ def _parse_movie_dir(
     media_entries: list[tuple[str, str, int, float, Path | None]] = []
     if bdmv_entry is not None:
         bdmv_path = Path(bdmv_entry.path)
-        has_stream, bdmv_bytes, bdmv_err = _inspect_bdmv(bdmv_path)
+        has_stream, bdmv_bytes, bdmv_err = _inspect_bdmv(
+            bdmv_path,
+            pre_scanned_stream=pre_scanned_stream,
+            stream_missing=stream_missing,
+            stat_cache=stat_cache,
+        )
         if bdmv_err:
             had_error = True
         if has_stream:
             try:
-                mtime = bdmv_entry.stat(follow_symlinks=False).st_mtime
+                mtime = _stat_entry(bdmv_entry, stat_cache).st_mtime
             except OSError:
                 had_error = True
                 mtime = 0.0
@@ -663,14 +861,17 @@ def _parse_movie_dir(
             media_entries.append((work_dir.name, "video", bdmv_bytes, mtime, nfo_cand))
     else:
         for f in files:
-            k, stat_err = _classify_media_file(f, include_strm=include_strm, include_video=include_video)
+            k, stat_err = _classify_media_file(
+                f, include_strm=include_strm, include_video=include_video,
+                stat_cache=stat_cache, classify_cache=classify_cache,
+            )
             if stat_err:
                 had_error = True
                 continue
             if k is None:
                 continue
             try:
-                st = f.stat(follow_symlinks=False)
+                st = _stat_entry(f, stat_cache)
                 fbytes = 0 if k == "strm" else st.st_size
                 mtime = st.st_mtime
             except OSError:
@@ -720,7 +921,9 @@ def _parse_movie_dir(
 
         item = grouped.get(gkey)
         if item is None:
-            poster_url, backdrop_url, a_map = _pick_artwork(work_dir, fn_lower, stem=stem)
+            poster_url, backdrop_url, a_map = _pick_artwork(
+                work_dir, fn_lower, stem=stem, file_entries_lower=entries_lower, stat_cache=stat_cache
+            )
             art_map.update(a_map)
             item = grouped[gkey] = {
                 "work": work,
@@ -817,6 +1020,8 @@ def _is_tv_work_dir(
     is_root: bool,
     include_strm: bool,
     include_video: bool,
+    stat_cache: dict[str, os.stat_result] | None = None,
+    classify_cache: dict[str, tuple[str | None, bool]] | None = None,
 ) -> bool:
     """判定当前目录是否为一部剧集的根目录。
 
@@ -835,11 +1040,22 @@ def _is_tv_work_dir(
     if root_type == "tv":
         return any(
             k is not None or err
-            for k, err in (_classify_media_file(f, include_strm=include_strm, include_video=include_video) for f in files)
+            for k, err in (
+                _classify_media_file(
+                    f, include_strm=include_strm, include_video=include_video,
+                    stat_cache=stat_cache, classify_cache=classify_cache,
+                )
+                for f in files
+            )
         )
     media_files = [
         f for f in files
-        if any(_classify_media_file(f, include_strm=include_strm, include_video=include_video))
+        if any(
+            _classify_media_file(
+                f, include_strm=include_strm, include_video=include_video,
+                stat_cache=stat_cache, classify_cache=classify_cache,
+            )
+        )
     ]
     return bool(media_files) and any(parser.episodes_from_filename(f.name) for f in media_files)
 
@@ -1146,9 +1362,10 @@ def scan_library(
         prev_unrecovered = _prev_root_unrecovered(prev_root, raw_path) if prev_same_opts else []
         root_unrecovered_paths: set[str] = set()
 
-        stack: list[tuple[Path, int]] = [(root_path, 0)]
+        stat_cache: dict[str, os.stat_result] = {}
+        stack: list[tuple[Path, int, os.DirEntry[str] | None]] = [(root_path, 0, None)]
         while stack:
-            cur, depth = stack.pop()
+            cur, depth, cur_entry = stack.pop()
             subdirs, files, denied, failed_paths = _scan_dir_entries(cur)
             if denied:
                 permission_errors += 1
@@ -1183,12 +1400,18 @@ def scan_library(
                     warnings.append(f"{fp_path}：目录项属性读取失败且无可用缓存，库存不完整")
 
             subdirs = [d for d in subdirs if not d.name.startswith(".") and d.name.lower() not in exclude_lower]
+            classify_cache: dict[str, tuple[str | None, bool]] = {}
 
-            # 1) BDMV 蓝光原盘目录
-            bdmv = _has_bdmv(subdirs)
+            # 1) BDMV 蓝光原盘目录（单次 scandir 同时探测 index.bdmv 与 STREAM，指纹与解析共用流文件列表）
+            bdmv, bdmv_stream_entry, bdmv_probe_err = _probe_bdmv(subdirs)
             if bdmv is not None and include_video:
                 c_key = f"bdmv:{raw_path}:{root_type}:{cur}"
-                fp, fp_err = _bdmv_fingerprint(cur, files, Path(bdmv.path))
+                fp, fp_err, stream_files, stream_missing = _bdmv_fingerprint_and_scan(
+                    cur, files, Path(bdmv.path),
+                    dir_entry=cur_entry, bdmv_entry=bdmv,
+                    stream_entry=bdmv_stream_entry, probed=True, probe_err=bdmv_probe_err,
+                    stat_cache=stat_cache,
+                )
                 cached = cache_dirs.get(c_key)
                 fb = fallback_dirs.get(c_key)
                 if fp_err:
@@ -1211,7 +1434,9 @@ def scan_library(
                 else:
                     dirs_scanned += 1
                     m_list, g_list, a_map, cnt, parse_err = _parse_movie_dir(
-                        cur, root_path, files, include_strm=include_strm, include_video=include_video, bdmv_entry=bdmv
+                        cur, root_path, files, include_strm=include_strm, include_video=include_video,
+                        bdmv_entry=bdmv, pre_scanned_stream=stream_files, stream_missing=stream_missing,
+                        stat_cache=stat_cache, classify_cache=classify_cache,
                     )
                 if parse_err:
                     permission_errors += 1
@@ -1241,10 +1466,13 @@ def scan_library(
             is_tv = _is_tv_work_dir(
                 root_type, files, subdirs, is_root=(cur == root_path),
                 include_strm=include_strm, include_video=include_video,
+                stat_cache=stat_cache, classify_cache=classify_cache,
             )
             if is_tv:
                 c_key = f"tv:{raw_path}:{root_type}:{cur}"
-                fp, fp_err = _tv_fingerprint(cur, files, subdirs, exclude_lower)
+                fp, fp_err, pre_scanned_tv = _tv_fingerprint_and_scan(
+                    cur, files, subdirs, exclude_lower, dir_entry=cur_entry, stat_cache=stat_cache,
+                )
                 cached = cache_dirs.get(c_key)
                 fb = fallback_dirs.get(c_key)
                 if fp_err:
@@ -1273,6 +1501,7 @@ def scan_library(
                     s_list, grp, a_map, cnt, parse_err = _parse_tv_show(
                         cur, root_path, files, subdirs,
                         include_strm=include_strm, include_video=include_video, exclude_lower=exclude_lower,
+                        pre_scanned=pre_scanned_tv, stat_cache=stat_cache, classify_cache=classify_cache,
                     )
                 if parse_err:
                     permission_errors += 1
@@ -1311,11 +1540,17 @@ def scan_library(
             # 3) 当前目录内有媒体文件（或视频 stat 失败）：按电影目录解析（同时也继续遍历普通子目录）
             has_media = any(
                 k is not None or err
-                for k, err in (_classify_media_file(f, include_strm=include_strm, include_video=include_video) for f in files)
+                for k, err in (
+                    _classify_media_file(
+                        f, include_strm=include_strm, include_video=include_video,
+                        stat_cache=stat_cache, classify_cache=classify_cache,
+                    )
+                    for f in files
+                )
             )
             if has_media and root_type != "tv":
                 c_key = f"movie:{raw_path}:{root_type}:{cur}"
-                fp, fp_err = _movie_fingerprint(cur, files)
+                fp, fp_err = _movie_fingerprint(cur, files, dir_entry=cur_entry, stat_cache=stat_cache)
                 cached = cache_dirs.get(c_key)
                 fb = fallback_dirs.get(c_key)
                 if fp_err:
@@ -1338,7 +1573,8 @@ def scan_library(
                     else:
                         dirs_scanned += 1
                         m_list, g_list, a_map, cnt, parse_err = _parse_movie_dir(
-                            cur, root_path, files, include_strm=include_strm, include_video=include_video
+                            cur, root_path, files, include_strm=include_strm, include_video=include_video,
+                            stat_cache=stat_cache, classify_cache=classify_cache,
                         )
                     if parse_err:
                         permission_errors += 1
@@ -1365,7 +1601,7 @@ def scan_library(
 
             if depth < MAX_DEPTH:
                 for d in reversed(sorted(subdirs, key=lambda x: x.name)):
-                    stack.append((Path(d.path), depth + 1))
+                    stack.append((Path(d.path), depth + 1, d))
 
         if root_perm_errors:
             warnings.append(f"{raw_path}：有 {root_perm_errors} 个子目录无读取权限或读取失败，已跳过/保留旧索引（请检查 NAS 目录权限或容器运行 UID）")

@@ -793,7 +793,7 @@ class TestRetention(unittest.TestCase):
         """保存失败时意图仍要保留，下一次保存才能把它写进 Outbox。"""
         ctx = message()
         ctx.ns("deliveries")["0:notify:saved:console:0"] = {"kind": "notify", "event": "saved", "target": "console"}
-        with patch("reelay.core.store.tasks.json.dumps", side_effect=RuntimeError("boom")):
+        with patch("reelay.core.store.tasks.jsonlib.dumps", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
                 self.store.save_task(ctx)
         self.store.save_task(ctx)
@@ -823,7 +823,8 @@ class TestRetention(unittest.TestCase):
     def test_saving_a_task_serializes_the_snapshot_once(self):
         ctx = message()
         ctx.ns("deliveries").update({str(i): {"kind": "notify", "event": "saved", "target": "console"} for i in range(5)})
-        with patch("reelay.core.store.tasks.json.dumps", wraps=json.dumps) as dumps:
+        from reelay.core import jsonlib
+        with patch("reelay.core.store.tasks.jsonlib.dumps", wraps=jsonlib.dumps) as dumps:
             self.store.save_task(ctx)
         self.assertEqual(dumps.call_count, 1)
 

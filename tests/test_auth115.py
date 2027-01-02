@@ -1263,6 +1263,71 @@ class TestRequestTimeouts(unittest.TestCase):
         for name, kw in calls:
             self.assertIs(kw["retries"], False, name)
 
+    def test_move_many_oauth_batch_dedup_chunk_and_empty_noop(self):
+        cookie, open_client = install_fake_p115(self.store)
+        self.store.set_cookies("UID=1;CID=2")
+        self.store.save_tokens("a", "r")
+
+        # 空列表不发任何请求（即使无凭证也不报错）
+        self.store.move_many([], 99)
+        self.assertEqual(FakeOpenClient.calls, [])
+        self.assertEqual(cookie.moves, [])
+
+        # 去重保序，走 OAuth 单次批量移动，file_ids 为逗号分隔
+        self.store.move_many([10, 20, 10, 30], 99)
+        self.assertEqual(FakeOpenClient.calls, [("move", {"file_ids": "10,20,30", "to_cid": 99})])
+        self.assertEqual(cookie.moves, [])
+
+        # 超过单批上限时按 MOVE_BATCH_SIZE 分批发送
+        FakeOpenClient.calls.clear()
+        with patch.object(auth115.writes, "MOVE_BATCH_SIZE", 2):
+            self.store.move_many([1, 2, 3, 4, 5], 88)
+        self.assertEqual(
+            FakeOpenClient.calls,
+            [
+                ("move", {"file_ids": "1,2", "to_cid": 88}),
+                ("move", {"file_ids": "3,4", "to_cid": 88}),
+                ("move", {"file_ids": "5", "to_cid": 88}),
+            ],
+        )
+
+    def test_move_many_unsent_fallbacks_to_cookie_but_uncertain_never_repeats(self):
+        cookie, open_client = install_fake_p115(self.store)
+        self.store.set_cookies("UID=1;CID=2")
+        self.store.save_tokens("a", "r")
+
+        # 确认未发（连接被拒）→ 安全回退 Cookie，批量传入 list[int]
+        FakeOpenClient.fail = connect_refused()
+        self.store.move_many([11, 12, 11], 77)
+        self.assertEqual(cookie.moves, [([11, 12], 77)])
+
+        # 结果不明（读超时）→ 原样抛出，绝不回退 Cookie 重发
+        cookie.moves.clear()
+        FakeOpenClient.fail = ReadTimeoutError(None, "/open/ufile/move", "timed out")
+        with self.assertRaises(ReadTimeoutError):
+            self.store.move_many([21, 22], 77)
+        self.assertEqual(cookie.moves, [])
+
+    def test_move_many_target_missing_and_storage_busy(self):
+        cookie, open_client = install_fake_p115(self.store)
+        self.store.set_cookies("UID=1;CID=2")
+        self.store.save_tokens("a", "r")
+
+        # 目标目录不存在 → WriteTargetMissing (FileNotFoundError)，不回退 Cookie
+        open_client.fs_move_open = lambda payload: {"state": 0, "errno": 20009, "error": "目标目录不存在"}
+        with self.assertRaises(WriteTargetMissing) as missing_cm:
+            self.store.move_many([1, 2], 404)
+        self.assertIsInstance(missing_cm.exception, FileNotFoundError)
+        self.assertEqual(cookie.moves, [])
+
+        # 115 仍在执行上一个操作 → StorageBusy，不回退 Cookie
+        open_client.fs_move_open = lambda payload: {
+            "state": 0, "errno": 990009, "error": "移动操作尚未执行完成，请稍后再试！",
+        }
+        with self.assertRaises(StorageBusy):
+            self.store.move_many([1, 2], 404)
+        self.assertEqual(cookie.moves, [])
+
 
 class TestQrErrorRedaction(unittest.IsolatedAsyncioTestCase):
     """扫码/换令牌的异常文本与 HTTP 502 detail 不得回显令牌、Cookie、签名（B2-5）。"""

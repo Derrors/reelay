@@ -52,6 +52,10 @@ class _ConfigMixin(_PipelineState):
         with self.scope():
             return self.services.external_library_groups()
 
+    def external_library_groups_with_signature(self) -> tuple[tuple[Any, ...], list[dict[str, Any]]]:
+        with self.scope():
+            return self.services.external_library_groups_with_signature()
+
     def external_artwork(self, token: str):
         with self.scope():
             return self.services.external_artwork(token)

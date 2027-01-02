@@ -510,5 +510,268 @@ class TestOrganizeOnDrive(unittest.IsolatedAsyncioTestCase):
                               DEFAULT_NAMING["tv"]))
 
 
+class CountingBatchDrive(FakeDrive):
+    """带批量 move_many 与方法调用计数的网盘替身，用于统计 50 集合集整理请求数与故障恢复测试。"""
+
+    def __init__(self, *, support_move_many: bool = True):
+        super().__init__()
+        self.counts: dict[str, int] = {
+            "iterdir": 0, "get_attr": 0, "mkdir": 0, "rename": 0, "move": 0, "move_many": 0, "delete": 0,
+        }
+        self.move_many_calls: list[tuple[list[int], int]] = []
+        self.on_move_many = None
+        if not support_move_many:
+            # 模拟未实现 move_many 的第三方存储 Drive
+            self.__dict__["__no_move_many__"] = True
+
+    def __getattribute__(self, name):
+        if name == "move_many" and super().__getattribute__("__dict__").get("__no_move_many__"):
+            raise AttributeError("move_many")
+        return super().__getattribute__(name)
+
+    def iterdir(self, cid):
+        self.counts["iterdir"] += 1
+        if cid not in self.items and cid != 0:
+            raise FileNotFoundError(f"目录不存在：{cid}")
+        return super().iterdir(cid)
+
+    def mkdir(self, parent, name):
+        self.counts["mkdir"] += 1
+        return super().mkdir(parent, name)
+
+    def get_attr(self, file_id):
+        self.counts["get_attr"] += 1
+        if file_id not in self.items:
+            raise FileNotFoundError(f"文件不存在：{file_id}")
+        return super().get_attr(file_id)
+
+    def rename(self, file_id, name):
+        self.counts["rename"] += 1
+        return super().rename(file_id, name)
+
+    def move(self, file_id, cid):
+        self.counts["move"] += 1
+        if cid not in self.items and cid != 0:
+            raise FileNotFoundError(f"目标目录不存在：{cid}")
+        return super().move(file_id, cid)
+
+    def move_many(self, fids, cid):
+        self.counts["move_many"] += 1
+        batch = list(fids)
+        self.move_many_calls.append((batch, cid))
+        if self.on_move_many:
+            self.on_move_many(batch, cid)
+        if cid not in self.items and cid != 0:
+            raise FileNotFoundError(f"目标目录不存在：{cid}")
+        for fid in batch:
+            self.items[fid]["parent_id"] = cid
+
+    def delete(self, ids):
+        self.counts["delete"] += 1
+        return super().delete(ids)
+
+    @property
+    def total_calls(self) -> int:
+        return sum(self.counts.values())
+
+
+class TestBatchOrganizeAndVerification(unittest.IsolatedAsyncioTestCase):
+    """批量移动、前置暂存目录预取与后置单次列目录核验：请求数与故障幂等恢复验证。"""
+
+    STAGE = 50
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from reelay.core.store import Store
+        from tests.fakes import fast_store_pragmas
+        self.enterContext(fast_store_pragmas())
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = Store(Path(temp.name) / "t.db")
+        self.addCleanup(self.store.close)
+
+    def _tv_ctx(self, drive: CountingBatchDrive, count: int, *, src_template: str = "Show.S01E{ep:02d}.mkv") -> PipelineContext:
+        ctx = PipelineContext(raw=RawMessage(source="@b", msg_id=f"batch-{count}", text="x"))
+        ctx.parsed = ParsedResource(
+            is_media=True, media_type="tv", title="长篇剧", year=2026, season=1, episodes=list(range(1, count + 1)),
+        )
+        ctx.save_dir_cid, ctx.result = 0, {"verified": True}
+        landed = []
+        manifest_files = []
+        for ep in range(1, count + 1):
+            name = src_template.format(ep=ep)
+            fid = drive.add(self.STAGE, name, size=1000 + ep)
+            landed.append({"id": fid, "name": name, "size": 1000 + ep})
+            manifest_files.append({"id": str(fid), "name": name, "size": 1000 + ep, "season": 1, "episode": ep})
+        ctx.ns("storage").update(
+            landed=landed,
+            manifest={"staging_cid": self.STAGE, "files": manifest_files, "pairs": [[1, ep] for ep in range(1, count + 1)]},
+        )
+        self.store.save_task(ctx)
+        return ctx
+
+    async def _run_organize(self, drive: CountingBatchDrive, ctx: PipelineContext, *,
+                            tv_template: str = "{{title}}/Season {{season|pad2}}/{{title}} - {{season_episode}}{{fileExt}}",
+                            conflict: str = "manual") -> dict:
+        import types
+        from reelay.core import runtime
+        from reelay.core.registry import Registry
+        from reelay.plugins.organizer import Organizer
+        registry = Registry()
+        registry.add_provider("storage", types.SimpleNamespace(name="fake", library=lambda: drive))
+        cfg = normalize_config({
+            "save_dirs": {"默认": "0"},
+            "defaults": {"storage": "fake"},
+            "plugins": {"organizer": {"conflict": conflict, "naming": {"tv": tv_template}}},
+        })
+        with runtime.scope(cfg, runtime.Services(self.store, lambda: [], registry)):
+            await Organizer().run(ctx)
+        return ctx.ns("organize")
+
+    async def test_50_episode_pack_request_count_with_and_without_renames(self):
+        # 1) 50 集需改名：1 次 staging iterdir + 目录建/查 + 50 次 rename + 1 次 move_many + 1 次后置核验，get_attr=0
+        drive = CountingBatchDrive()
+        drive.add(0, ".reelay-50", is_dir=True, file_id=self.STAGE)
+        show_dir = drive.add(0, "长篇剧", is_dir=True)
+        season_dir = drive.add(show_dir, "Season 01", is_dir=True)
+        ctx = self._tv_ctx(drive, 50)
+        org = await self._run_organize(drive, ctx)
+        self.assertTrue(org["applied"], org.get("error"))
+        self.assertEqual(drive.counts["get_attr"], 0)
+        self.assertEqual(drive.counts["rename"], 50)
+        self.assertEqual(drive.counts["move_many"], 1)
+        self.assertEqual(drive.counts["move"], 0)
+        self.assertEqual(len(drive.move_many_calls[0][0]), 50)
+        self.assertEqual(drive.move_many_calls[0][1], season_dir)
+        # 含清理空暂存目录在内总请求 <= 60（旧版需 ~204 次）
+        self.assertLessEqual(drive.total_calls, 60)
+        self.assertEqual(len(drive.iterdir(season_dir)), 50)
+
+        # 2) 50 集源名已符合目标名（无需改名，目标就在根目录）：仅 staging iterdir + target iterdir + move_many + 后置 iterdir + cleanup
+        drive_nr = CountingBatchDrive()
+        drive_nr.add(0, ".reelay-50-nr", is_dir=True, file_id=self.STAGE)
+        ctx_nr = self._tv_ctx(drive_nr, 50, src_template="长篇剧 - S01E{ep:02d}.mkv")
+        org_nr = await self._run_organize(drive_nr, ctx_nr, tv_template="{{title}} - {{season_episode}}{{fileExt}}")
+        self.assertTrue(org_nr["applied"], org_nr.get("error"))
+        self.assertEqual(drive_nr.counts["get_attr"], 0)
+        self.assertEqual(drive_nr.counts["rename"], 0)
+        self.assertEqual(drive_nr.counts["move_many"], 1)
+        self.assertEqual(drive_nr.counts["move"], 0)
+        # _apply_sync 本身仅 4 次（iterdir staging + iterdir target + move_many + 后置 iterdir target），加 cleanup 2 次共 6 次
+        self.assertEqual(drive_nr.total_calls, 6)
+
+    async def test_move_many_uncertain_failure_resumes_idempotently_via_readback(self):
+        # 场景 A：move_many 实际已生效但响应超时（结果不明）→ 续跑时 0 rename、0 move/move_many，读回核验通过
+        drive = CountingBatchDrive()
+        drive.add(0, ".reelay-uncertain", is_dir=True, file_id=self.STAGE)
+        ctx = self._tv_ctx(drive, 5)
+        tripped = [False]
+
+        def timeout_after_effect(batch, cid):
+            if not tripped[0]:
+                tripped[0] = True
+                for fid in batch:
+                    drive.items[fid]["parent_id"] = cid
+                raise TimeoutError("批量移动结果不明")
+
+        drive.on_move_many = timeout_after_effect
+        first = await self._run_organize(drive, ctx)
+        self.assertFalse(first["applied"])
+        self.assertIn("批量移动结果不明", first["error"])
+        self.assertEqual(drive.counts["rename"], 5)
+        self.assertEqual(drive.counts["move_many"], 1)
+
+        # 续跑：重置计数，验证不再重发 rename 或 move_many，直接回退 get_attr + 后置单次 iterdir 完成
+        for k in drive.counts:
+            drive.counts[k] = 0
+        drive.on_move_many = None
+        second = await self._run_organize(drive, ctx)
+        self.assertTrue(second["applied"], second.get("error"))
+        self.assertEqual(drive.counts["rename"], 0)
+        self.assertEqual(drive.counts["move_many"], 0)
+        self.assertEqual(drive.counts["move"], 0)
+        self.assertEqual(drive.counts["get_attr"], 5)  # 暂存目录已空，回退 5 次 get_attr 确认位置
+
+    async def test_move_many_target_missing_rebuilds_directory_without_re_renaming(self):
+        drive = CountingBatchDrive()
+        drive.add(0, ".reelay-missing", is_dir=True, file_id=self.STAGE)
+        ctx = self._tv_ctx(drive, 4)
+        deleted_once = [False]
+
+        def disappear_before_move(batch, cid):
+            if not deleted_once[0]:
+                deleted_once[0] = True
+                drive.items.pop(cid, None)
+
+        drive.on_move_many = disappear_before_move
+        org = await self._run_organize(drive, ctx)
+        self.assertTrue(org["applied"], org.get("error"))
+        # 4 个文件在首次尝试时已完成 rename，目录重建重试时绝不重复 rename
+        self.assertEqual(drive.counts["rename"], 4)
+        self.assertEqual(drive.counts["move_many"], 2)  # 首次遇 FileNotFoundError，重建后第二次成功
+        self.assertTrue(any("重新建目录" in line for line in ctx.trail))
+
+    async def test_fallback_to_single_move_for_third_party_drive_without_move_many(self):
+        drive = CountingBatchDrive(support_move_many=False)
+        drive.add(0, ".reelay-fallback", is_dir=True, file_id=self.STAGE)
+        ctx = self._tv_ctx(drive, 4)
+        org = await self._run_organize(drive, ctx)
+        self.assertTrue(org["applied"], org.get("error"))
+        self.assertEqual(drive.counts["move"], 4)
+        self.assertEqual(drive.counts["move_many"], 0)
+        self.assertEqual(drive.counts["get_attr"], 0)  # 前置预取与后置批量核验仍生效
+
+    async def test_skipped_files_are_excluded_from_batch_move_many(self):
+        drive = CountingBatchDrive()
+        drive.add(0, ".reelay-skip-mix", is_dir=True, file_id=self.STAGE)
+        show_dir = drive.add(0, "长篇剧", is_dir=True)
+        season_dir = drive.add(show_dir, "Season 01", is_dir=True)
+        existing_e2 = drive.add(season_dir, "长篇剧 - S01E02.mkv", size=9999)
+        ctx = self._tv_ctx(drive, 4)
+        skipped_src_id = ctx.ns("storage")["landed"][1]["id"]
+        org = await self._run_organize(drive, ctx, conflict="skip")
+        self.assertTrue(org["applied"], org.get("error"))
+        self.assertEqual(drive.counts["move_many"], 1)
+        moved_ids = drive.move_many_calls[0][0]
+        self.assertEqual(len(moved_ids), 3)
+        self.assertNotIn(skipped_src_id, moved_ids)
+        self.assertIn(existing_e2, drive.items)
+        self.assertNotIn(skipped_src_id, drive.items)
+
+    async def test_same_filename_across_seasons_flushes_before_rename_collision(self):
+        # 多季共用同一暂存目录，且两季模板产出相同文件名 "01.mkv"：移动前自动刷出前一批，避免同目录 rename 碰撞
+        drive = CountingBatchDrive()
+        drive.add(0, ".reelay-multi-season", is_dir=True, file_id=self.STAGE)
+        ctx = PipelineContext(raw=RawMessage(source="@b", msg_id="ms-1", text="x"))
+        ctx.parsed = ParsedResource(is_media=True, media_type="tv", title="跨季剧", year=2026, season=None, episodes=[1])
+        ctx.save_dir_cid, ctx.result = 0, {"verified": True}
+        f1 = drive.add(self.STAGE, "Show.S01E01.mkv", size=100)
+        f2 = drive.add(self.STAGE, "Show.S02E01.mkv", size=200)
+        ctx.ns("storage").update(
+            landed=[{"id": f1, "name": "Show.S01E01.mkv", "size": 100}, {"id": f2, "name": "Show.S02E01.mkv", "size": 200}],
+            manifest={"staging_cid": self.STAGE, "files": [
+                {"id": str(f1), "name": "Show.S01E01.mkv", "size": 100, "season": 1, "episode": 1},
+                {"id": str(f2), "name": "Show.S02E01.mkv", "size": 200, "season": 2, "episode": 1},
+            ], "pairs": [[1, 1], [2, 1]]},
+        )
+        self.store.save_task(ctx)
+        # 严格校验 rename 时同父目录下不得存在同名文件
+        orig_rename = drive.rename
+
+        def strict_rename(fid, name):
+            parent = drive.items[fid]["parent_id"]
+            if any(x["id"] != fid and x["parent_id"] == parent and x["name"] == name for x in drive.items.values()):
+                raise RuntimeError(f"同目录重名冲突：{name}")
+            return orig_rename(fid, name)
+
+        drive.rename = strict_rename  # type: ignore[method-assign]
+        org = await self._run_organize(drive, ctx, tv_template="{{title}}/Season {{season|pad2}}/{{episode|pad2}}{{fileExt}}")
+        self.assertTrue(org["applied"], org.get("error"))
+        self.assertEqual(drive.items[f1]["name"], "01.mkv")
+        self.assertEqual(drive.items[f2]["name"], "01.mkv")
+        self.assertNotEqual(drive.items[f1]["parent_id"], drive.items[f2]["parent_id"])
+
+
 if __name__ == "__main__":
     unittest.main()
