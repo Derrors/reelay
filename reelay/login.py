@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 
 from .core import paths, proxy, secret_store, telegram
 from .core.config import ensure_config, load_config
@@ -18,34 +20,57 @@ async def login() -> None:
     api_id, api_hash = store.get("telegram_api_id"), store.get("telegram_api_hash")
     if not api_id or not api_hash:
         raise SystemExit("请先在管理台「设置 → Telegram」中填写个人账号的 API ID 与 API Hash，再执行登录")
-    paths.USERBOT_SESSION.parent.mkdir(parents=True, exist_ok=True)
+    base_session = Path(paths.USERBOT_SESSION)
+    base_session.parent.mkdir(parents=True, exist_ok=True)
     via = proxy.telethon(load_config())
     client = None
     account = None
+    target: Path | None = None
+    activated = False
     try:
         for attempt in range(2):
-            client = TelegramClient(str(paths.USERBOT_SESSION), int(api_id), api_hash, proxy=via)
+            target = telegram.new_generation_session_path(base_session)
+            client = TelegramClient(str(target), int(api_id), api_hash, proxy=via)
             try:
                 await client.start()
                 account = await client.get_me()
             except Exception as exc:
                 if attempt == 0 and telegram.session_invalidated(exc):
                     print(f"旧监听会话已失效（{type(exc).__name__}），正在清理旧会话并重新登录…")
-                    deleted = await telegram.reset_session(client, paths.USERBOT_SESSION)
-                    client = None
+                    deleted = await telegram.reset_session(client, target)
+                    client, target = None, None
                     if deleted:
                         continue
                     raise SystemExit(
-                        f"旧监听会话已失效（{type(exc).__name__}），但无法删除 {paths.USERBOT_SESSION}，请手动删除后重试"
+                        f"旧监听会话已失效（{type(exc).__name__}），但无法删除 {base_session}，请手动清理后重试"
                     ) from None
                 raise
             break
         if not account or getattr(account, "bot", False):
-            raise SystemExit(f"这个会话登录的是 Bot，监听需要个人账号：删除 {paths.USERBOT_SESSION} 后重新执行登录")
+            await telegram.reset_session(client, target)
+            client, target = None, None
+            raise SystemExit("这个会话登录的是 Bot，监听需要个人账号：请使用个人账号重新执行登录")
+        session_file = getattr(getattr(client, "session", None), "filename", None)
+        actual = (
+            Path(session_file)
+            if isinstance(session_file, str) and session_file and session_file != ":memory:"
+            else target
+        )
+        await telegram.disconnect(client)
+        client = None
+        if actual is None or not actual.exists():
+            raise SystemExit("登录已完成，但会话文件缺失，请重新执行登录")
+        for suffix in ("-journal", "-wal", "-shm"):
+            Path(f"{actual}{suffix}").unlink(missing_ok=True)
+        os.chmod(actual, 0o600)
+        telegram.activate_session(base_session, actual)
+        activated = True
         name = f"@{account.username}" if getattr(account, "username", None) else str(account.id)
         print(f"个人 Telegram 会话已就绪（{name}），主进程会自动接上")
     finally:
         await telegram.disconnect(client)
+        if not activated and target is not None:
+            await telegram.reset_session(None, target)
 
 
 def main() -> None:

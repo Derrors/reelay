@@ -1,8 +1,9 @@
 """管理台网页登录个人 Telegram 账号：扫码（QR）与手机号验证码（含 2FA 两步验证）。
 
-每次登录都在独立临时 session 文件中进行，确认登录的是个人账号并断开客户端后再原子替换到 ``userbot.session``：
-既不会与正在运行的 Worker 争抢 SQLite 文件锁，也不会因为共用旧 auth_key 触发 ``AuthKeyDuplicatedError``。
-Worker 监测到 ``userbot.session`` 更新后会自动热切换到新会话，无需重启容器。
+每次登录都在独立临时 session 文件中进行，确认登录的是个人账号并断开客户端后，重命名为独立代次会话文件
+（``userbot.gen-<hex>.session``）再经 ``userbot.session.active`` 指针原子切换：
+既不会与正在运行的 Worker 争抢 SQLite 文件锁或把 ``-journal`` 写到新库，也不会因共用旧 auth_key
+触发 ``AuthKeyDuplicatedError``。Worker 监测到活跃指针切换后会先彻底释放旧句柄再清理旧代次并热切换。
 """
 from __future__ import annotations
 
@@ -27,6 +28,9 @@ FLOW_TTL = 300.0  # 单次登录流程最长保留 5 分钟，超时自动断开
 QR_REFRESH_DEFAULT = 25.0
 QR_REFRESH_MIN = 5.0
 QR_REFRESH_MAX = 60.0
+LOGOUT_WAIT_TIMEOUT = 4.0  # 等待在线 Worker 完成服务端登出的超时时间（秒）
+LOGOUT_POLL_INTERVAL = 0.1
+LOGOUT_REMOTE_TIMEOUT = 5.0  # Web 兜底临时连接执行服务端 log_out 的短超时（秒）
 _PHONE_RE = re.compile(r"^\+?[0-9]{6,20}$")
 
 
@@ -186,7 +190,7 @@ class TelegramAuthManager:
         connections = self.service.connection_status()
         health = self.service.store.health_status()
         source_obs = health.get("source") or {}
-        session_exists = self.session_path.is_file()
+        session_exists = telegram.active_session_path(self.session_path).is_file()
         live_account = source_obs.get("account") if not source_obs.get("stale", True) else None
         saved_account = self.service.store.state_get("telegram", "account") if session_exists else None
         account = live_account or saved_account
@@ -260,14 +264,19 @@ class TelegramAuthManager:
         actual = _session_file_of(client, flow.tmp_path)
         await telegram.disconnect(client)
         _remove_sidecars(actual)
-        _remove_sidecars(self.session_path)
         if not actual.exists():
             flow.status = "error"
             flow.error = "登录已完成，但临时会话文件缺失，请重新登录"
             flow.message = flow.error
             return
-        os.replace(actual, self.session_path)
+        os.chmod(actual, 0o600)
+        gen_path = telegram.new_generation_session_path(self.session_path)
+        os.replace(actual, gen_path)
         _remove_sidecars(actual)
+        telegram.activate_session(self.session_path, gen_path)
+        # 清理可能残留的旧登出握手标记，避免新登录完成后被误当作登出
+        self.service.store.state_delete("telegram", "logout_request")
+        self.service.store.state_delete("telegram", "logout_ack")
         if account:
             self.service.store.state_set("telegram", "account", account)
         owner_id_filled = False
@@ -279,7 +288,7 @@ class TelegramAuthManager:
                         lambda c: c["telegram"].__setitem__("owner_id", account["id"])
                     )
                     owner_id_filled = True
-            except Exception as exc:  # noqa: BLE001 - 回填失败不影响已完成登录
+            except Exception as exc:  # 回填失败不影响已完成登录
                 log.warning("Telegram 个人号登录成功，但自动填入机主 ID 失败：%s", exc)
         flow.account = account
         flow.owner_id_filled = owner_id_filled
@@ -343,7 +352,7 @@ class TelegramAuthManager:
                         break
                     try:
                         await asyncio.wait_for(flow.qr.recreate(), telegram.CONNECT_TIMEOUT)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         async with self._lock:
                             if self._flows.get(flow.flow_id) is not flow or flow.status != "waiting":
                                 return
@@ -366,7 +375,7 @@ class TelegramAuthManager:
                         flow.status = "need_password"
                         flow.message = "账号开启了两步验证，请输入云端密码完成登录"
                     return
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     async with self._lock:
                         if self._flows.get(flow.flow_id) is not flow or flow.status != "waiting":
                             return
@@ -524,9 +533,85 @@ class TelegramAuthManager:
         if flow is not None:
             await self._cleanup_flow(flow)
 
+    async def _fallback_remote_logout(self, active_path: Path) -> bool:
+        """Worker 未在线时由 Web 临时连接尝试注销远端设备授权，任何凭证/网络/会话错误均降级继续清理本地文件。"""
+        raw_id = (secret_store.get("telegram_api_id") or "").strip()
+        api_hash = (secret_store.get("telegram_api_hash") or "").strip()
+        if not raw_id.isdigit() or not api_hash or not active_path.is_file():
+            return False
+        client = None
+        try:
+            from telethon import TelegramClient  # 延迟导入
+            via = proxy.telethon(self.service.get_config())
+            client = TelegramClient(
+                str(active_path), int(raw_id), api_hash, proxy=via, **telegram.CLIENT_OPTIONS
+            )
+            await asyncio.wait_for(client.connect(), LOGOUT_REMOTE_TIMEOUT)
+            if await asyncio.wait_for(client.is_user_authorized(), LOGOUT_REMOTE_TIMEOUT):
+                return bool(await asyncio.wait_for(client.log_out(), LOGOUT_REMOTE_TIMEOUT))
+            return False
+        except Exception as exc:
+            log.warning("Web 兜底注销 Telegram 服务端会话失败（已降级清理本地会话）：%s", exc)
+            return False
+        finally:
+            with contextlib.suppress(Exception):
+                await telegram.disconnect(client)
+
     async def logout(self) -> dict[str, Any]:
-        """清除本地个人号会话文件与已记录的账号信息；Worker 察觉后会自动断开并等待重新登录。"""
+        """注销个人号会话：优先握手在线 Worker 执行服务端 log_out，超时则由 Web 兜底并清理本地会话与指针。"""
         await self.close_all()
-        await telegram.reset_session(None, self.session_path)
-        self.service.store.state_delete("telegram", "account")
-        return {"ok": True}
+        store = self.service.store
+        active = telegram.active_session_path(self.session_path)
+        server_logged_out = False
+        handled_by = "local"
+
+        if active.is_file():
+            nonce = secrets.token_hex(8)
+            store.state_set("telegram", "logout_request", {"nonce": nonce, "requested_at": time.time()})
+            deadline = time.monotonic() + LOGOUT_WAIT_TIMEOUT
+            extended = False
+            ack = None
+            while True:
+                candidate = store.state_get("telegram", "logout_ack")
+                if isinstance(candidate, dict) and candidate.get("nonce") == nonce:
+                    ack = candidate
+                    break
+                if not extended:
+                    req_state = store.state_get("telegram", "logout_request")
+                    if isinstance(req_state, dict) and req_state.get("nonce") == nonce and req_state.get("claimed_at"):
+                        deadline = max(deadline, time.monotonic() + LOGOUT_REMOTE_TIMEOUT + 2.0)
+                        extended = True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(LOGOUT_POLL_INTERVAL, remaining))
+
+            if ack is not None:
+                server_logged_out = bool(ack.get("server_logged_out"))
+                handled_by = "worker"
+            else:
+                store.state_delete("telegram", "logout_request")
+                # 兜底前再确认一次：避免超时边界 Worker 恰好完成
+                late_ack = store.state_get("telegram", "logout_ack")
+                if isinstance(late_ack, dict) and late_ack.get("nonce") == nonce:
+                    server_logged_out = bool(late_ack.get("server_logged_out"))
+                    handled_by = "worker"
+                else:
+                    current_active = telegram.active_session_path(self.session_path)
+                    if current_active.is_file():
+                        server_logged_out = await self._fallback_remote_logout(current_active)
+                        handled_by = "web"
+
+        if handled_by != "worker":
+            current_active = telegram.active_session_path(self.session_path)
+            await telegram.reset_session(None, current_active)
+            if current_active != self.session_path:
+                await telegram.reset_session(None, self.session_path)
+            telegram.clear_session_pointer(self.session_path)
+            telegram.cleanup_stale_sessions(self.session_path)
+            store.state_delete("telegram", "account")
+            store.state_delete("telegram", "logout_request")
+        else:
+            telegram.cleanup_stale_sessions(self.session_path)
+        store.state_delete("telegram", "logout_ack")
+        return {"ok": True, "server_logged_out": server_logged_out, "handled_by": handled_by}

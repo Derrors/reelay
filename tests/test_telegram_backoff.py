@@ -119,5 +119,63 @@ class TestSessionInvalidated(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(not p.exists() for p in sidecars))
 
 
+class TestSessionPointerProtocol(unittest.TestCase):
+    def test_pointer_activation_fingerprint_and_safe_fallback(self):
+        import stat
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root) / "userbot.session"
+            base.write_bytes(b"legacy")
+            self.assertEqual(telegram.active_session_path(base), base)
+
+            # 非法指针内容回退到传统 base_path
+            ptr = telegram.session_pointer(base)
+            for bad in ("", "../evil.session", "sub/a.session", "sub\\a.session", "a..b.session", ".hidden.session", "noext"):
+                ptr.write_text(f"{bad}\n", encoding="utf-8")
+                self.assertEqual(telegram.active_session_path(base), base, bad)
+
+            # 生成新代次并原子激活：不删除旧文件，指针权限 0o600
+            gen1 = telegram.new_generation_session_path(base)
+            gen1.write_bytes(b"gen-1")
+            telegram.activate_session(base, gen1)
+            self.assertEqual(telegram.active_session_path(base), gen1)
+            self.assertEqual(stat.S_IMODE(ptr.stat().st_mode), 0o600)
+            self.assertTrue(base.exists())  # 绝不在激活时删旧文件
+
+            fp1 = telegram.session_fingerprint(base)
+            self.assertEqual(fp1[0], str(gen1))
+            self.assertIsNotNone(fp1[1])
+
+            # 再切换一代次，并放置进行中的 web 临时文件与旧 sidecar
+            gen2 = telegram.new_generation_session_path(base)
+            gen2.write_bytes(b"gen-2")
+            Path(f"{gen1}-journal").write_bytes(b"j1")
+            Path(f"{base}-wal").write_bytes(b"w0")
+            web_tmp = Path(root) / "userbot.web-inprogress.session"
+            web_tmp.write_bytes(b"logging-in")
+            telegram.activate_session(base, gen2)
+            self.assertNotEqual(telegram.session_fingerprint(base), fp1)
+
+            # keep=gen1 时保留 gen1 与当前活跃 gen2，不碰 web 临时文件
+            removed = telegram.cleanup_stale_sessions(base, keep=gen1)
+            self.assertEqual(removed, 1)  # 仅清理不再活跃的传统 base
+            self.assertTrue(gen1.exists())
+            self.assertTrue(gen2.exists())
+            self.assertFalse(base.exists())
+            self.assertFalse(Path(f"{base}-wal").exists())
+            self.assertTrue(web_tmp.exists())
+
+            # 释放 gen1 后再次清理
+            removed2 = telegram.cleanup_stale_sessions(base)
+            self.assertEqual(removed2, 1)
+            self.assertFalse(gen1.exists())
+            self.assertFalse(Path(f"{gen1}-journal").exists())
+            self.assertTrue(gen2.exists())
+            self.assertTrue(web_tmp.exists())
+
+            telegram.clear_session_pointer(base)
+            self.assertFalse(ptr.exists())
+            self.assertEqual(telegram.active_session_path(base), base)
+
+
 if __name__ == "__main__":
     unittest.main()

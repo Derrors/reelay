@@ -125,6 +125,8 @@ async def _source_loop(pipeline: Pipeline, emit, *, poll_interval: float = 1) ->
             source.configure([bot for item in pipeline.cfg["sources"] for bot in source_bots(item)])
         if hasattr(source, "bind_watermark"):
             source.bind_watermark(pipeline.store.source_watermark)
+        if hasattr(source, "bind_store"):
+            source.bind_store(pipeline.store)
         listener = asyncio.create_task(source.listen(emit))
         fetches: set[asyncio.Task] = set()  # 管理台请求读取的最近消息，见 _serve_fetch
         status, error = "stopped", None

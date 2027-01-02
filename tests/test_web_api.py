@@ -47,6 +47,83 @@ class TestManagementApi(WebCase):
         self.assertFalse((root / "reelay.log.1").exists() or (root / "reelay.log.2").exists())
         self.assertTrue((root / "reelay.log.bak").exists())
 
+    def test_logs_utf8_chunk_boundary_large_limit_and_streaming_search(self):
+        log_path = self.root / "reelay.log"
+        # 构造 > 260 KiB 的多字节中文日志，确保初始 64 KiB 尾部读取落在一个中文字符的中间字节上
+        early_line = "2027-01-01 00:00:01 INFO reelay | EARLY_NEEDLE_Alpha 很早以前的关键日志"
+        # 单行约 81 字节（含 3 字节中文），3500 行约 283 KiB，跨越 64KB 与 200KB 边界
+        body_lines = [f"2027-01-01 00:00:{i % 60:02d} INFO reelay | 第{i:04d}行中文日志内容填充测试字符" for i in range(3500)]
+        content = "\n".join([early_line, *body_lines]) + "\n"
+        raw_bytes = content.encode("utf-8")
+        self.assertGreater(len(raw_bytes), 250_000)
+        # 微调末行长度使距文件尾 65536 字节的起始偏移精确落在多字节 UTF-8 字符的续字节（0x80..0xBF）
+        for pad in range(128):
+            candidate = [*body_lines[:-1], body_lines[-1] + ("x" * pad)]
+            raw_bytes = ("\n".join([early_line, *candidate]) + "\n").encode("utf-8")
+            if (raw_bytes[len(raw_bytes) - 65536] & 0xC0) == 0x80:
+                body_lines = candidate
+                break
+        self.assertEqual(raw_bytes[len(raw_bytes) - 65536] & 0xC0, 0x80)
+        log_path.write_bytes(raw_bytes)
+
+        # 1) 默认末尾读取：chunk 切在中文字符中间也不会在首行产生 U+FFFD 乱码
+        tail = self.client.get("/api/logs?limit=100").json()["lines"]
+        self.assertEqual(len(tail), 100)
+        self.assertTrue(all("\ufffd" not in line for line in tail))
+        self.assertEqual(tail[0], body_lines[-100])
+        self.assertEqual(tail[-1], body_lines[-1])
+
+        # 2) 超过 200KB 时 limit=5000 仍能按需翻倍读够全部 3501 行
+        full = self.client.get("/api/logs?limit=5000").json()["lines"]
+        self.assertEqual(len(full), 3501)
+        self.assertTrue(full[0].startswith(early_line))
+        self.assertEqual(full[-1], body_lines[-1])
+
+        # 3) 超过末尾 200KB 之前的日志通过 ?q= 流式检索准确命中（大小写不敏感）
+        found = self.client.get("/api/logs?q=early_needle_alpha&limit=10").json()["lines"]
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith(early_line))
+
+        # 4) ?q= 命中数超过 limit 时保留最新的 limit 条
+        limited = self.client.get("/api/logs?q=中文日志内容&limit=5").json()["lines"]
+        self.assertEqual(limited, body_lines[-5:])
+
+    def test_artwork_uses_dedicated_thread_pool_and_shuts_down_on_lifespan_exit(self):
+        import tempfile
+        import threading
+        from pathlib import Path
+        from reelay.web import create_app, library as web_library
+
+        art_dir = self.root / "art"
+        art_dir.mkdir()
+        fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 16
+        (art_dir / "poster.jpg").write_bytes(fake_jpeg)
+
+        seen_threads: list[str] = []
+        orig_resolve = web_library._resolve_and_read_artwork
+
+        def traced_resolve(service, token):
+            seen_threads.append(threading.current_thread().name)
+            return orig_resolve(service, token)
+
+        self.assertEqual(self.app.state.artwork_executor._max_workers, 2)
+        with patch.object(self.app.state.pipeline, "external_artwork", return_value=(art_dir, ("poster.jpg",), "image/jpeg")), \
+                patch.object(web_library, "_resolve_and_read_artwork", traced_resolve):
+            resp = self.client.get("/api/library/artwork/tok123")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.content, fake_jpeg)
+        self.assertEqual(len(seen_threads), 1)
+        self.assertTrue(seen_threads[0].startswith("reelay-artwork"), seen_threads[0])
+
+        # 验证独立应用退出 lifespan 时关闭海报线程池
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_app = create_app(data_dir=Path(tmp))
+            with TestClient(temp_app):
+                executor = temp_app.state.artwork_executor
+                self.assertEqual(executor._max_workers, 2)
+                self.assertFalse(executor._shutdown)
+            self.assertTrue(executor._shutdown)
+
     def test_organize_preview(self):
         response = self.client.post("/api/extensions/organizer/actions/preview_plan", json={
             "parsed": {

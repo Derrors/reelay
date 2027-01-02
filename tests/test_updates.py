@@ -226,7 +226,8 @@ class TestSourceUpgrade(PipelineCase):
     def test_failed_dependency_update_restores_the_code_and_does_not_restart(self):
         self.release({"pyproject.toml": "[project]\n"})
         before = self.head()
-        with patch.object(upgrade.sys, "executable", shutil.which("false")):
+        with patch.object(upgrade.importlib.util, "find_spec", return_value=object()), \
+                patch.object(upgrade.sys, "executable", shutil.which("false")):
             record = self.upgrade()
         self.assertEqual((record["status"], record["step"]), ("failed", "pip"))
         self.assertIn(f"代码已退回 v{__version__}", record["error"])
@@ -236,12 +237,60 @@ class TestSourceUpgrade(PipelineCase):
     def test_failed_build_after_dependency_update_says_so(self):
         self.release({"pyproject.toml": "[project]\n", "web/app.ts": "new\n"})
         before = self.head()
-        with patch.object(upgrade.sys, "executable", shutil.which("true")), \
+        with patch.object(upgrade.importlib.util, "find_spec", return_value=object()), \
+                patch.object(upgrade.sys, "executable", shutil.which("true")), \
                 patch.object(upgrade.shutil, "which", return_value=shutil.which("false")):
             record = self.upgrade()
         self.assertEqual((record["status"], record["step"]), ("failed", "npm"))
         self.assertIn("Python 依赖已是新版本", record["error"])
         self.assertEqual((self.head(), self.restarts), (before, []))
+
+    def test_pip_command_supports_pip_uv_fallback_and_missing_both(self):
+        # 1) 当前解释器有 pip
+        with patch.object(upgrade.importlib.util, "find_spec", return_value=object()), \
+                patch.object(upgrade.sys, "executable", "/opt/venv/bin/python"):
+            self.assertEqual(
+                upgrade._pip_command(),
+                ["/opt/venv/bin/python", "-m", "pip", "install", "-c", "constraints.txt", "-e", ".[all]"],
+            )
+
+        # 2) 无 pip 时回退 uv
+        with patch.object(upgrade.importlib.util, "find_spec", return_value=None), \
+                patch.object(upgrade.sys, "executable", "/opt/uv-venv/bin/python"), \
+                patch.object(upgrade.shutil, "which", side_effect=lambda name: "/usr/local/bin/uv" if name == "uv" else None):
+            self.assertEqual(
+                upgrade._pip_command(),
+                ["/usr/local/bin/uv", "pip", "install", "--python", "/opt/uv-venv/bin/python",
+                 "-c", "constraints.txt", "-e", ".[all]"],
+            )
+
+        # 3) pip 与 uv 均缺失时给出清晰中文错误
+        with patch.object(upgrade.importlib.util, "find_spec", return_value=None), \
+                patch.object(upgrade.shutil, "which", return_value=None), \
+                self.assertRaisesRegex(upgrade.UpgradeError, "既没有 pip 也没有 uv"):
+            upgrade._pip_command()
+
+    def test_upgrade_falls_back_to_uv_and_errors_when_both_pip_and_uv_missing(self):
+        self.release({"pyproject.toml": "[project]\n"})
+        before = self.head()
+        which = shutil.which
+
+        # 缺少 pip 与 uv：升级失败且不切换代码、不重启
+        with patch.object(upgrade.importlib.util, "find_spec", return_value=None), \
+                patch.object(upgrade.shutil, "which", side_effect=lambda name: None if name == "uv" else which(name)):
+            record = self.upgrade()
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("既没有 pip 也没有 uv", record["error"])
+        self.assertEqual((self.head(), self.restarts), (before, []))
+
+        # 缺少 pip 但有 uv：用 uv 命令完成依赖更新并进入重启
+        with patch.object(upgrade.importlib.util, "find_spec", return_value=None), \
+                patch.object(upgrade.shutil, "which", side_effect=lambda name: which("true") if name == "uv" else which(name)):
+            record = self.upgrade()
+        self.assertEqual((record["status"], record["step"], record["error"]), ("restarting", "restart", None))
+        log_text = (self.root / upgrade.LOG_NAME).read_text(encoding="utf-8")
+        self.assertIn("pip install --python", log_text)
+        self.assertEqual(self.restarts, [1])
 
     def test_web_changes_need_npm(self):
         self.release({"web/app.ts": "new\n"})

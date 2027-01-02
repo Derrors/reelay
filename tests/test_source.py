@@ -38,9 +38,9 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
     class FakeClient:
         """Telethon 客户端的替身：authorized / bot 决定会话状态，start 是交互登录，监听里不能调用。"""
 
-        def __init__(self, *, authorized=True, bot=False, on_connect=None):
-            self.authorized, self.bot, self.on_connect = authorized, bot, on_connect
-            self.handler, self.connected, self.disconnects, self.listened = None, False, 0, False
+        def __init__(self, *, authorized=True, bot=False, on_connect=None, on_logout=None):
+            self.authorized, self.bot, self.on_connect, self.on_logout = authorized, bot, on_connect, on_logout
+            self.handler, self.connected, self.disconnects, self.listened, self.log_outs = None, False, 0, False, 0
             self.gone = None
 
         def add_event_handler(self, handler, event):
@@ -78,6 +78,12 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             self.disconnects += 1
             if self.gone and not self.gone.done():
                 self.gone.set_result(None)
+
+        async def log_out(self):
+            self.log_outs += 1
+            if self.on_logout:
+                return await self.on_logout(self)
+            return True
 
     async def until(self, check, timeout=2):
         """等到 check() 为真，返回它的值。"""
@@ -408,6 +414,123 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(source.health()["account"]["username"], "user2")
                 listener.cancel()
                 await asyncio.gather(listener, return_exceptions=True)
+
+    async def test_connected_source_hotswaps_on_generation_pointer_and_cleans_old_session(self):
+        """通过 .active 指针切到新代次会话时，Worker 先彻底断开释放旧句柄，再清理旧代次与传统会话文件。"""
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as root:
+            base_file = Path(root) / "userbot.session"
+            base_file.write_bytes(b"legacy-account-1")
+            Path(f"{base_file}-journal").write_bytes(b"legacy-journal")
+            web_tmp = Path(root) / "userbot.web-inprogress.session"
+            web_tmp.write_bytes(b"other-web-flow")
+            opened_paths: list[str] = []
+            clients = []
+
+            def factory(session_path, *args, **kwargs):
+                opened_paths.append(session_path)
+                idx = len(clients) + 1
+                c = self.FakeClient()
+                c.get_me = lambda i=idx: asyncio.sleep(0, result=types.SimpleNamespace(
+                    id=i * 100, username=f"genuser{i}", first_name=f"Gen{i}", last_name="", bot=False
+                ))
+                clients.append(c)
+                return c
+
+            with self.fake_telethon(factory), \
+                    patch("reelay.core.telegram.RECONNECT_SEC", 30), \
+                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
+                    secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+                source = TelegramUserbotSource()
+                source._session = str(base_file)
+                listener = asyncio.create_task(source.listen(lambda raw: None))
+                await self.until(lambda: len(clients) == 1 and source.health()["status"] == "connected")
+                self.assertEqual(opened_paths[0], str(base_file))
+                self.assertTrue(base_file.exists())
+
+                # 切换到代次 1：激活时旧文件仍在；Worker 断开旧连接后再清理传统旧文件
+                gen1 = telegram.new_generation_session_path(base_file)
+                gen1.write_bytes(b"gen-1")
+                telegram.activate_session(base_file, gen1)
+
+                await self.until(lambda: len(clients) == 2 and source.health()["status"] == "connected", timeout=1)
+                self.assertEqual(clients[0].disconnects, 1)
+                self.assertEqual(opened_paths[1], str(gen1))
+                self.assertFalse(base_file.exists())
+                self.assertFalse(Path(f"{base_file}-journal").exists())
+                self.assertTrue(gen1.exists())
+                self.assertTrue(web_tmp.exists())  # 不误删进行中的 web 登录临时文件
+
+                # 再切换到代次 2：旧代次 1 及附属文件在释放后被清理
+                Path(f"{gen1}-wal").write_bytes(b"gen1-wal")
+                gen2 = telegram.new_generation_session_path(base_file)
+                gen2.write_bytes(b"gen-2")
+                telegram.activate_session(base_file, gen2)
+
+                await self.until(lambda: len(clients) == 3 and source.health()["status"] == "connected", timeout=1)
+                self.assertEqual(clients[1].disconnects, 1)
+                self.assertEqual(opened_paths[2], str(gen2))
+                self.assertFalse(gen1.exists())
+                self.assertFalse(Path(f"{gen1}-wal").exists())
+                self.assertTrue(gen2.exists())
+                self.assertTrue(web_tmp.exists())
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+
+    async def test_connected_source_handles_worker_logout_handshake(self):
+        """管理台发起登出时，在线 Worker 用当前连接执行服务端 log_out、清理本地文件并回写 ack 后进入未登录态。"""
+        import tempfile
+        from pathlib import Path
+        from reelay.core import telegram_auth
+        from reelay.core.store import Store
+        from reelay.core.telegram_auth import TelegramAuthManager
+
+        with tempfile.TemporaryDirectory() as root:
+            base_file = Path(root) / "userbot.session"
+            gen1 = telegram.new_generation_session_path(base_file)
+            gen1.write_bytes(b"active-gen")
+            telegram.activate_session(base_file, gen1)
+            store = Store(":memory:")
+            store.state_set("telegram", "account", {"id": "100", "username": "u1", "name": "U1"})
+            fake_service = types.SimpleNamespace(store=store, get_config=lambda: {})
+            manager = TelegramAuthManager(fake_service, session_path=base_file)
+
+            clients = []
+
+            def factory(session_path, *args, **kwargs):
+                # 首次连接已授权，登出后文件已删故后续连接返回未授权
+                authorized = Path(session_path).exists()
+                c = self.FakeClient(authorized=authorized)
+                clients.append(c)
+                return c
+
+            with self.fake_telethon(factory), \
+                    patch("reelay.core.telegram.SETTINGS_POLL_SEC", 0.01), \
+                    patch("reelay.providers.source.RETRY_SECONDS", 0.02), \
+                    patch.object(telegram_auth, "LOGOUT_WAIT_TIMEOUT", 2.0), \
+                    patch.object(telegram_auth, "LOGOUT_POLL_INTERVAL", 0.01), \
+                    secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
+                source = TelegramUserbotSource()
+                source._session = str(base_file)
+                source.bind_store(store)
+                listener = asyncio.create_task(source.listen(lambda raw: None))
+                try:
+                    await self.until(lambda: len(clients) == 1 and source.health()["status"] == "connected")
+                    result = await manager.logout()
+                    self.assertEqual(result, {"ok": True, "server_logged_out": True, "handled_by": "worker"})
+                    self.assertEqual(clients[0].log_outs, 1)
+                    self.assertEqual(clients[0].disconnects, 1)
+                    self.assertFalse(gen1.exists())
+                    self.assertFalse(telegram.session_pointer(base_file).exists())
+                    self.assertIsNone(store.state_get("telegram", "account"))
+                    self.assertIsNone(store.state_get("telegram", "logout_request"))
+                    await self.wait_for_status(source, "not_logged_in")
+                finally:
+                    listener.cancel()
+                    await asyncio.gather(listener, return_exceptions=True)
+                    store.close()
 
     async def test_unexpected_errors_after_connecting_reconnect_instead_of_exiting(self):
         """连上之后读水位等步骤意外出错：当作断开、稍后重新连接，监听不结束。"""

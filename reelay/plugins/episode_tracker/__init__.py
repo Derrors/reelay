@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from typing import Any, ClassVar
 
 from ...core import runtime, tmdb, works
 from ...core.contracts import PipelineContext
@@ -129,8 +130,8 @@ class _Base:
     name = "episode_tracker"
     ui_label = "缺集追更"
     ui_description = "记录剧集入库进度，每日巡检断档与 TMDB 已播未入库的新集并提醒；订阅的剧在「追剧订阅」中维护。"
-    provides = {"episode_report": "report", **{f"bot_action:{action}": "bot_action" for action in BOT_ACTIONS}}
-    ui_fields = [
+    provides: ClassVar[dict[str, str]] = {"episode_report": "report", **{f"bot_action:{action}": "bot_action" for action in BOT_ACTIONS}}
+    ui_fields: ClassVar[list[dict[str, Any]]] = [
         {'path': 'track_all', 'label': '自动跟踪所有在追剧集', 'type': 'boolean', 'default': True},
         {'path': 'lookback_days', 'label': '自动跟踪：最近 N 天有更新', 'type': 'number',
          'min': 1, 'max': 365, 'default': 30},
@@ -183,12 +184,98 @@ class EpisodeRecorder(_Base):
         if not p or not p.title:
             return
         state = runtime.services().state(self.name)
+        tmdbid = _as_int(p.raw_fields.get("tmdbid") or (ctx.meta.get("tmdb") or {}).get("tmdbid"))
+        year = _as_int(p.year)
         for season in sorted({season for season, _ in ctx.episode_pairs()}):  # 跨多季的合集每季各记一条
-            key = f"series:{p.title}|S{season:02d}"
+            key = _series_key(p.title, season, year=year, tmdbid=tmdbid)
             record = state.get(key, {})
-            record.update(title=p.title, season=season, updated_at=time.time(),
-                          tmdbid=p.raw_fields.get("tmdbid") or record.get("tmdbid"))
+            if not isinstance(record, dict):
+                record = {}
+            record.update(
+                title=p.title,
+                year=year or _as_int(record.get("year")),
+                season=season,
+                updated_at=time.time(),
+                tmdbid=tmdbid or _as_int(record.get("tmdbid")),
+            )
             state.set(key, record)
+
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _series_key(title: str, season: int, *, year: Any = None, tmdbid: Any = None) -> str:
+    """series: 状态键：优先使用 tmdbid，无 tmdbid 时使用规范片名 + 年份，避免同名翻拍互相覆盖。"""
+    tid = _as_int(tmdbid)
+    if tid:
+        return f"series:tmdb:{tid}|S{season:02d}"
+    yr = _as_int(year)
+    return f"series:title:{tmdb.normalize(title)}|{yr or ''}|S{season:02d}"
+
+
+def _parse_series_record(key: str, record: Any) -> dict[str, Any] | None:
+    """规整新旧格式（series:tmdb:... / series:title:... / 旧 series:<title>|Sxx）记录。"""
+    if not isinstance(record, dict):
+        return None
+    title = str(record.get("title") or "").strip()
+    season = _as_int(record.get("season"))
+    if not title or season is None:
+        raw = key[len("series:"):]
+        if not raw.startswith(("tmdb:", "title:")) and "|S" in raw:
+            k_title, _, k_season = raw.rpartition("|S")
+            title = title or k_title.strip()
+            season = season if season is not None else _as_int(k_season)
+    if not title or season is None:
+        return None
+    return {
+        "title": title,
+        "year": _as_int(record.get("year")),
+        "season": season,
+        "tmdbid": _as_int(record.get("tmdbid")),
+        "updated_at": float(record.get("updated_at") or 0),
+    }
+
+
+def _target_key(work: dict[str, Any], season: int) -> tuple:
+    if work.get("tmdb"):
+        return ("tmdb", work["tmdb"], season)
+    return ("title", work["title"], work.get("year"), season)
+
+
+def _display_keys(targets: list[tuple[tuple, dict[str, Any]]]) -> dict[tuple, str]:
+    """为巡检目标生成展示键：无同名同季冲突时保持 `title|Sxx`，存在翻拍冲突时附加年份或 tmdbid 区分。"""
+    counts: dict[tuple[str, int], int] = {}
+    for _, info in targets:
+        pair = (info["title"], info["season"])
+        counts[pair] = counts.get(pair, 0) + 1
+    year_counts: dict[tuple[str, int | None, int], int] = {}
+    for _, info in targets:
+        if counts[(info["title"], info["season"])] > 1:
+            yk = (info["title"], info.get("year"), info["season"])
+            year_counts[yk] = year_counts.get(yk, 0) + 1
+    out: dict[tuple, str] = {}
+    for tkey, info in targets:
+        title, season, year, tid = info["title"], info["season"], info.get("year"), info.get("tmdbid")
+        if counts[(title, season)] == 1:
+            out[tkey] = f"{title}|S{season:02d}"
+        elif year and year_counts[(title, year, season)] == 1:
+            out[tkey] = f"{title} ({year})|S{season:02d}"
+        elif year and tid:
+            out[tkey] = f"{title} ({year} #{tid})|S{season:02d}"
+        elif tid:
+            out[tkey] = f"{title} (#{tid})|S{season:02d}"
+        elif year:
+            out[tkey] = f"{title} ({year})|S{season:02d}"
+        else:
+            out[tkey] = f"{title}|S{season:02d}"
+    return out
 
 
 @register(kind="event", event="on_daily")
@@ -200,20 +287,107 @@ class EpisodeTracker(_Base):
         services = runtime.services()
         state = services.state(self.name)
         config = runtime.plugin_config(self.name)
+        now = time.time()
         everything = state.items()
         records = {key: value for key, value in everything.items() if key.startswith("series:")}
         muted = {key[len(MUTED):]: value for key, value in everything.items() if key.startswith(MUTED)}
+        parsed_records = [
+            (key, rec)
+            for key, value in records.items()
+            if (rec := _parse_series_record(key, value)) is not None
+        ]
         # 先显式刷新外部影视库再读取合并库存；完结判定使用 complete_only=True，
         # 确保读取到的外部库代次本身完整且可用（与刷新完整性一致），避免在降级/掉盘代次上永久结束订阅
         ext_fresh = await services.refresh_external_libraries(token=ctx.task_id)
         stored = services.known_series()
         completion_stored = services.known_series(complete_only=True) if ext_fresh else services.stored_series()
-        targets: dict[tuple[str, int], dict] = {}
+        targets: dict[tuple, dict[str, Any]] = {}
+
+        def _upsert_target(
+            title: str,
+            season: int,
+            *,
+            year: int | None = None,
+            tmdbid: int | None = None,
+            total: int | None = None,
+            from_first: bool = True,
+            updated_at: float = 0.0,
+            prefer_title: bool = False,
+        ) -> None:
+            work = works.identity(title, year, tmdbid, kind="tv")
+            tkey = _target_key(work, season)
+            hit_key = tkey if tkey in targets else None
+            if hit_key is None:
+                if work.get("tmdb"):
+                    matches = [
+                        k for k, info in targets.items()
+                        if info["season"] == season
+                        and not info.get("tmdbid")
+                        and works.same(works.identity(info["title"], info.get("year"), None, kind="tv"), work)
+                    ]
+                    if len(matches) == 1:
+                        old = targets.pop(matches[0])
+                        targets[tkey] = {
+                            "title": title if prefer_title or updated_at >= old.get("updated_at", 0) else old["title"],
+                            "year": year or old.get("year"),
+                            "season": season,
+                            "tmdbid": tmdbid,
+                            "total": total if total is not None else old.get("total"),
+                            "from_first": from_first and old["from_first"],
+                            "updated_at": max(updated_at, old.get("updated_at", 0)),
+                        }
+                        return
+                else:
+                    matches = [
+                        k for k, info in targets.items()
+                        if info["season"] == season
+                        and works.same(
+                            works.identity(info["title"], info.get("year"), info.get("tmdbid"), kind="tv"),
+                            work,
+                        )
+                    ]
+                    if len(matches) == 1:
+                        hit_key = matches[0]
+            if hit_key is not None:
+                existing = targets[hit_key]
+                if prefer_title or updated_at > existing.get("updated_at", 0):
+                    existing["title"] = title
+                if year and not existing.get("year"):
+                    existing["year"] = year
+                if tmdbid and not existing.get("tmdbid"):
+                    existing["tmdbid"] = tmdbid
+                if total is not None:
+                    existing["total"] = total
+                existing["from_first"] = existing["from_first"] and from_first
+                existing["updated_at"] = max(existing.get("updated_at", 0), updated_at)
+                return
+            targets[tkey] = {
+                "title": title,
+                "year": year,
+                "season": season,
+                "tmdbid": tmdbid,
+                "total": total,
+                "from_first": from_first,
+                "updated_at": updated_at,
+            }
+
+        lookback_days = float(config.get("lookback_days", 30))
         if config.get("track_all", True):
-            since = time.time() - float(config.get("lookback_days", 30)) * 86400
-            for record in records.values():
-                if record.get("updated_at", 0) >= since:
-                    targets[(record["title"], record["season"])] = {"tmdbid": record.get("tmdbid"), "from_first": True}
+            since = now - lookback_days * 86400
+            recent_records = [rec for _, rec in parsed_records if rec["updated_at"] >= since]
+            # 先处理带 tmdbid，再处理带 year，最后处理旧无标识记录，避免同名翻拍被模糊旧记录错并
+            recent_records.sort(
+                key=lambda r: (0 if r["tmdbid"] else (1 if r["year"] else 2), -r["updated_at"])
+            )
+            for rec in recent_records:
+                _upsert_target(
+                    rec["title"],
+                    rec["season"],
+                    year=rec["year"],
+                    tmdbid=rec["tmdbid"],
+                    from_first=True,
+                    updated_at=rec["updated_at"],
+                )
         today = time.strftime("%Y-%m-%d")
         semaphore = asyncio.Semaphore(self.TMDB_CONCURRENCY)
         # 同一轮巡检里同一 (tmdbid, season) 只查一次 TMDB，避免完结检查和缺集巡检重复请求
@@ -230,7 +404,7 @@ class EpisodeTracker(_Base):
                                 tmdb.season_episodes, tmdbid, season,
                                 language=runtime.get("tmdb.language", "zh-CN"),
                                 timeout=runtime.get("tmdb.timeout", 10))
-                        except Exception as exc:  # noqa: BLE001 - TMDB 不可用时降级处理
+                        except Exception as exc:  # TMDB 不可用时降级处理
                             log.warning("TMDB 季信息获取失败：%s", exc)
                             return None
                 task = season_tasks[key] = asyncio.create_task(load())
@@ -253,18 +427,40 @@ class EpisodeTracker(_Base):
                 ended.append(item | {"episodes": episodes})
                 continue
             season = item["season"]
-            record = records.get(f"series:{item['title']}|S{season:02d}", {})
-            targets[(item["title"], season)] = {"tmdbid": item["tmdbid"] or record.get("tmdbid"),
-                                                "total": item["total"], "from_first": False}
+            sub_tid = _as_int(item.get("tmdbid"))
+            sub_work = works.identity(item["title"], tmdbid=sub_tid, kind="tv")
+            matched_recs = [
+                rec for _, rec in parsed_records
+                if rec["season"] == season
+                and works.same(works.identity(rec["title"], rec["year"], rec["tmdbid"], kind="tv"), sub_work)
+            ]
+            rec_tids = {rec["tmdbid"] for rec in matched_recs if rec["tmdbid"]}
+            rec_years = {rec["year"] for rec in matched_recs if rec["year"]}
+            resolved_tid = sub_tid or (next(iter(rec_tids)) if len(rec_tids) == 1 else None)
+            resolved_year = next(iter(rec_years)) if len(rec_years) == 1 else None
+            _upsert_target(
+                item["title"],
+                season,
+                year=resolved_year,
+                tmdbid=resolved_tid,
+                total=item["total"],
+                from_first=False,
+                prefer_title=True,
+            )
 
+        sorted_targets = sorted(
+            targets.items(),
+            key=lambda kv: (kv[1]["title"], kv[1]["season"], kv[1].get("year") or 0, kv[1].get("tmdbid") or 0),
+        )
+        display_map = _display_keys(sorted_targets)
         ordered_targets = [
-            ((title, season), info, muted.get(f"{title}|S{season:02d}") or {})
-            for (title, season), info in sorted(targets.items())
-            if not (muted.get(f"{title}|S{season:02d}") or {}).get("all")
+            (display_map[tkey], info, muted.get(display_map[tkey]) or {})
+            for tkey, info in sorted_targets
+            if not (muted.get(display_map[tkey]) or {}).get("all")
         ]
         aired_results = await asyncio.gather(*(
-            self._aired(info.get("tmdbid"), season, today, fetch_season=fetch_season)
-            for (_, season), info, _ in ordered_targets
+            self._aired(info.get("tmdbid"), info["season"], today, fetch_season=fetch_season)
+            for _, info, _ in ordered_targets
         ))
 
         for item in ended:
@@ -277,16 +473,41 @@ class EpisodeTracker(_Base):
                                        callback("so", e["id"]))] for e in ended[:BUTTONS]])
         media_types = services.title_media_types()
         report = {}
-        for ((title, season), info, silence), (aired, air_dates) in zip(ordered_targets, aired_results, strict=True):
-            have = works.episodes(stored, works.identity(title, tmdbid=info.get("tmdbid")), season)
+        for (display_key, info, silence), (aired, air_dates) in zip(ordered_targets, aired_results, strict=True):
+            title, season = info["title"], info["season"]
+            have = works.episodes(stored, works.identity(title, info.get("year"), info.get("tmdbid")), season)
             missing = missing_episodes(have, total=info.get("total"), aired=aired, from_first=info["from_first"])
             missing = [ep for ep in missing if ep not in set(silence.get("episodes", []))]
             if not missing:
                 continue
             overdue = overdue_episodes(missing, air_dates, today)
-            report[f"{title}|S{season:02d}"] = {"have": sorted(have), "missing": missing, "aired": aired,
-                                                "overdue": overdue, "media_type": media_types.get(title)}
+            report[display_key] = {"have": sorted(have), "missing": missing, "aired": aired,
+                                   "overdue": overdue, "media_type": media_types.get(title)}
         state.set("last_report", {"date": today, "series": report})
+
+        # 自动清理超期陈旧的 series: 记录（未关联任何未完结活跃订阅），防止 plugin_state 无限增长
+        ended_ids = {item["id"] for item in ended}
+        remaining_subs = [
+            (item["season"], works.identity(item["title"], tmdbid=item.get("tmdbid"), kind="tv"))
+            for item in active_subs
+            if item["id"] not in ended_ids
+        ]
+        stale_before = now - max(lookback_days * 3, 90.0) * 86400
+        for key, raw_value in records.items():
+            rec = _parse_series_record(key, raw_value)
+            if rec is None:
+                state.delete(key)
+                continue
+            if rec["updated_at"] >= stale_before:
+                continue
+            rec_work = works.identity(rec["title"], rec["year"], rec["tmdbid"], kind="tv")
+            if any(
+                sub_season == rec["season"] and works.same(rec_work, sub_work)
+                for sub_season, sub_work in remaining_subs
+            ):
+                continue
+            state.delete(key)
+
         if report:
             services.notify(render(report), key="episode_tracker", html=True, buttons=buttons(report))
 
@@ -323,7 +544,7 @@ class EpisodeTracker(_Base):
             else:
                 details = await asyncio.to_thread(tmdb.tv_details, int(item["tmdbid"]),
                                                   language=language, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - TMDB 不可用时这次不判断，明天再看
+        except Exception as exc:  # TMDB 不可用时这次不判断，明天再看
             log.warning("TMDB 季信息获取失败：%s", exc)
             return None
         later = any(s["season"] > item["season"] and s.get("episodes") for s in details.get("seasons") or [])
@@ -344,7 +565,7 @@ class EpisodeTracker(_Base):
                 episodes = await asyncio.to_thread(
                     tmdb.season_episodes, int(tmdbid), season,
                     language=runtime.get("tmdb.language", "zh-CN"), timeout=runtime.get("tmdb.timeout", 10))
-            except Exception as exc:  # noqa: BLE001 - TMDB 不可用时只按已入库断档检查
+            except Exception as exc:  # TMDB 不可用时只按已入库断档检查
                 log.warning("TMDB 季信息获取失败：%s", exc)
                 return None, {}
         aired = {e["episode"]: e["air_date"] for e in episodes if e.get("air_date") and e["air_date"] <= today}

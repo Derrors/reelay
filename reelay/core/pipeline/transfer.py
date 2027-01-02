@@ -96,6 +96,7 @@ class _TransferMixin(_DeliveryMixin):
         ns = ctx.ns("storage")
         if not await self.run_hooks("before_save", ctx):
             ctx.state = TaskState.SKIPPED
+            ctx.ns("task").setdefault("skip_reason", "hook")
             self.store.save_task(ctx)
             return False
         self._resolve_directory(ctx, storage=storage, provider_name=provider_name)
@@ -119,6 +120,7 @@ class _TransferMixin(_DeliveryMixin):
         if not self._episodic(ctx) and self.store.saved_share(
                 ctx.parsed.link_code(), ctx.save_dir_cid, provider_name):
             ctx.state = TaskState.SKIPPED
+            ctx.ns("task")["skip_reason"] = "duplicate"
             ctx.log("执行前去重命中，分享已转存到该目录")
             self.store.save_task(ctx)
             return False
@@ -138,6 +140,7 @@ class _TransferMixin(_DeliveryMixin):
                 )
                 return False
             ctx.state = TaskState.SKIPPED
+            ctx.ns("task")["skip_reason"] = "duplicate"
             ctx.log(f"执行前去重命中：{reason}")
             self.store.save_task(ctx)
             return False
@@ -202,6 +205,7 @@ class _TransferMixin(_DeliveryMixin):
             return False
         except AlreadyStored as exc:
             ctx.state = TaskState.SKIPPED
+            ctx.ns("task")["skip_reason"] = "duplicate"
             ctx.log(f"执行前去重命中：{exc}")
             self.store.save_task(ctx)
             return False
@@ -211,6 +215,7 @@ class _TransferMixin(_DeliveryMixin):
             stored = {tuple(pair) for pair in stored_episodes}
             if self._episodic(ctx) and declared and stored.issuperset(declared):
                 ctx.state = TaskState.SKIPPED
+                ctx.ns("task")["skip_reason"] = "duplicate"
                 ctx.log(f"执行前去重命中：分享不可用（{exc}），但消息写明的 {pairs_label(declared)} 均已入库")
                 self.store.save_task(ctx)
                 return False
@@ -383,7 +388,7 @@ class _TransferMixin(_DeliveryMixin):
                 await storage.abandon(ctx)
         except StorageBusy:
             raise  # 网盘暂时推迟了删除（风控冷却、上一个操作还没执行完）：Worker 到点再执行这次放弃
-        except Exception as exc:  # noqa: BLE001 - 删除结果不明：保留决定，再点一次会先读回再删
+        except Exception as exc:  # 删除结果不明：保留决定，再点一次会先读回再删
             ctx.state = TaskState.NEED_MANUAL
             ctx.log(f"删除暂存目录没有完成：{exc}")
             self.store.save_task(ctx, error=f"删除暂存目录没有完成：{exc}")
@@ -392,6 +397,7 @@ class _TransferMixin(_DeliveryMixin):
             ns.pop(key, None)
         ns["phase"] = "abandoned"
         ctx.state = TaskState.SKIPPED
+        ctx.ns("task")["skip_reason"] = "abandoned"
         ctx.log("已放弃这次转存：暂存目录连同已到的文件移进回收站，不再处理")
         self.store.save_task(ctx)
         self.store.release_resource(ctx.task_id)
@@ -1159,7 +1165,7 @@ class _TransferMixin(_DeliveryMixin):
             try:
                 with self.scope(ctx):
                     await storage.discard(ctx)
-            except Exception as exc:  # noqa: BLE001 - 空暂存目录残留不影响去重结果
+            except Exception as exc:  # 空暂存目录残留不影响去重结果
                 log.warning("清理未使用的暂存目录失败：%s", exc)
         if verdict_action in ("ask", "ask_mismatch"):
             await self._bounce_to_pending_approval(
@@ -1171,6 +1177,7 @@ class _TransferMixin(_DeliveryMixin):
             )
             return False
         ctx.state = TaskState.SKIPPED
+        ctx.ns("task")["skip_reason"] = "duplicate"
         ctx.log(f"执行前去重命中：{reason}")
         self.store.save_task(ctx)
         return False
@@ -1189,7 +1196,7 @@ class _TransferMixin(_DeliveryMixin):
                 try:
                     with self.scope(ctx):
                         await storage.discard(ctx)
-                except Exception as error:  # noqa: BLE001 - 空暂存目录残留不影响结果
+                except Exception as error:  # 空暂存目录残留不影响结果
                     log.warning("清理未使用的暂存目录失败：%s", error)
             self._drop_transfer_plan(ctx)
             await self._fail(ctx, f"分享不可用，无法转存：{exc}" if has_share else f"无法转存：{exc}",

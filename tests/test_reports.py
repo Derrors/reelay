@@ -137,7 +137,110 @@ class TestDailyAndEpisodeTracker(PipelineCase):
         ctx.ns("storage")["manifest"] = {"pairs": [[1, 1], [1, 2], [3, 1]]}
         with pipeline.scope(pipeline.cfg):
             await recorder.handle(ctx)
-        self.assertEqual(sorted(self.store.state_items("episode_tracker")), ["series:毒枭|S01", "series:毒枭|S03"])
+        self.assertEqual(sorted(self.store.state_items("episode_tracker")),
+                         ["series:title:毒枭||S01", "series:title:毒枭||S03"])
+
+    async def test_remakes_do_not_overwrite_each_other_and_render_disambiguated_keys(self):
+        """同名翻拍（不同 tmdbid / 年份）在记录与巡检中互不覆盖，展示键冲突时附带年份区分。"""
+        from reelay.core import works
+
+        recorder, tracker = EpisodeRecorder(), EpisodeTracker()
+        pipeline = self.pipeline()
+
+        async def record_show(title: str, year: int, tmdbid: int | None, episodes: list[int], msg_id: str) -> None:
+            ctx = message(msg_id=msg_id)
+            ctx.parsed = ParsedResource(
+                is_media=True, title=title, year=year, media_type="tv", season=1,
+                episodes=episodes, share_code=f"s-{msg_id}",
+                raw_fields={"tmdbid": tmdbid} if tmdbid else {},
+            )
+            ctx.save_dir_cid = "1"
+            ctx.result = {"storage_verified": True}
+            ctx.ns("storage")["identity"] = {
+                "cid": "1", "share_code": f"s-{msg_id}", "title": title,
+                "season": 1, "episodes": episodes,
+                "work": works.identity(title, year, tmdbid, kind="tv"),
+            }
+            self.store.save_task(ctx)
+            ctx.ns("storage")["provider"] = "p115"
+            self.store.finish_transfer(ctx)
+            with pipeline.scope(pipeline.cfg):
+                await recorder.handle(ctx)
+
+        # 两部同名翻拍（2001 版缺 E02，2018 版缺 E03）
+        await record_show("流星花园", 2001, 1001, [1, 3], "m1")
+        await record_show("流星花园", 2018, 2018, [1, 2, 4], "m2")
+        items = self.store.state_items("episode_tracker")
+        self.assertIn("series:tmdb:1001|S01", items)
+        self.assertIn("series:tmdb:2018|S01", items)
+        self.assertEqual(items["series:tmdb:1001|S01"]["year"], 2001)
+        self.assertEqual(items["series:tmdb:2018|S01"]["year"], 2018)
+
+        with pipeline.scope(pipeline.cfg):
+            await tracker.handle(message(msg_id="daily-remake"))
+        report = self.store.state_get("episode_tracker", "last_report")["series"]
+        self.assertEqual(sorted(report.keys()), ["流星花园 (2001)|S01", "流星花园 (2018)|S01"])
+        self.assertEqual(report["流星花园 (2001)|S01"]["missing"], [2])
+        self.assertEqual(report["流星花园 (2018)|S01"]["missing"], [3])
+
+    async def test_tracker_reads_legacy_series_keys_and_prunes_stale_records(self):
+        """兼容读取旧格式 series:<title>|Sxx 记录；自动清理超期陈旧记录，同时保留未完结活跃订阅关联记录。"""
+        import time as _time
+        from reelay.core import works
+
+        tracker = EpisodeTracker()
+        pipeline = self.pipeline()
+        now = _time.time()
+
+        # 1) 旧格式在追记录（未过期）：应被巡检读取并报告断档，且保持无冲突键 `老剧|S01`
+        ctx = message(msg_id="legacy-1")
+        ctx.parsed = ParsedResource(is_media=True, title="老剧", media_type="tv", season=1, episodes=[1, 3], share_code="s1")
+        ctx.save_dir_cid, ctx.result = "1", {"storage_verified": True}
+        ctx.ns("storage")["identity"] = {
+            "cid": "1", "share_code": "s1", "title": "老剧", "season": 1, "episodes": [1, 3],
+            "work": works.identity("老剧", kind="tv"),
+        }
+        self.store.save_task(ctx)
+        ctx.ns("storage")["provider"] = "p115"
+        self.store.finish_transfer(ctx)
+
+        self.store.state_set("episode_tracker", "series:老剧|S01", {
+            "title": "老剧", "season": 1, "tmdbid": None, "updated_at": now - 5 * 86400,
+        })
+        # 2) 超期陈旧记录（120 天前，无活跃订阅）：应被自动清理
+        self.store.state_set("episode_tracker", "series:tmdb:9999|S01", {
+            "title": "弃坑老剧", "season": 1, "tmdbid": 9999, "updated_at": now - 120 * 86400,
+        })
+        self.store.state_set("episode_tracker", "series:旧弃坑剧|S02", {
+            "title": "旧弃坑剧", "season": 2, "tmdbid": None, "updated_at": now - 120 * 86400,
+        })
+        # 3) 超期但仍关联未完结活跃订阅的记录：应保留
+        sub = subscriptions.normalize({"title": "长线订阅剧", "season": 1, "tmdbid": 7777, "total": 10})
+        self.store.add_subscription(subscriptions.key(sub), sub)
+        self.store.state_set("episode_tracker", "series:tmdb:7777|S01", {
+            "title": "长线订阅剧", "season": 1, "tmdbid": 7777, "updated_at": now - 120 * 86400,
+        })
+        # 4) 已完结订阅的陈旧记录：应被清理
+        done_sub = subscriptions.normalize({"title": "已完结剧", "season": 1, "tmdbid": 8888})
+        done_row = self.store.add_subscription(subscriptions.key(done_sub), done_sub)
+        self.store.set_subscription_finished(done_row["id"], {"date": "2026-01-01", "episodes": 12})
+        self.store.state_set("episode_tracker", "series:tmdb:8888|S01", {
+            "title": "已完结剧", "season": 1, "tmdbid": 8888, "updated_at": now - 120 * 86400,
+        })
+
+        with pipeline.scope(pipeline.cfg):
+            await tracker.handle(message(msg_id="daily-prune"))
+
+        report = self.store.state_get("episode_tracker", "last_report")["series"]
+        self.assertIn("老剧|S01", report)
+        self.assertEqual(report["老剧|S01"]["missing"], [2])
+
+        remaining = self.store.state_items("episode_tracker")
+        self.assertIn("series:老剧|S01", remaining)
+        self.assertIn("series:tmdb:7777|S01", remaining)
+        self.assertNotIn("series:tmdb:9999|S01", remaining)
+        self.assertNotIn("series:旧弃坑剧|S02", remaining)
+        self.assertNotIn("series:tmdb:8888|S01", remaining)
 
     def test_subscriptions_are_not_config(self):
         with self.assertRaises(ValueError):

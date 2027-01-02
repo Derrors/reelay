@@ -1,6 +1,9 @@
 """运行概况：健康检查、检查更新、检片台概况、实时推送、运行日志与通知投递。"""
 from __future__ import annotations
 
+import asyncio
+import os
+from collections import deque
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -8,6 +11,52 @@ from fastapi.responses import StreamingResponse
 
 from .auth import is_authenticated
 from .realtime import event_stream
+
+_TAIL_INITIAL_CHUNK = 64 * 1024  # 尾部读取初始块大小（64 KiB），行数不足时翻倍扩大
+
+
+def _read_log_lines(log_file: Path, *, limit: int, query: str | None) -> tuple[bool, list[str]]:
+    """同步读取当前日志文件：带关键字时流式全文件检索，无关键字时从文件尾按块对齐行边界读取。"""
+    if not log_file.is_file():
+        return False, []
+    try:
+        if query:
+            needle = query.lower()
+            matched: deque[str] = deque(maxlen=limit)
+            with log_file.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    stripped = line.rstrip("\r\n")
+                    if needle in stripped.lower():
+                        matched.append(stripped)
+            return True, list(matched)
+
+        with log_file.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size == 0:
+                return True, []
+            read_size = min(size, _TAIL_INITIAL_CHUNK)
+            while True:
+                offset = size - read_size
+                fh.seek(offset)
+                raw = fh.read(read_size)
+                if offset > 0:
+                    # 丢弃块首首个换行前的残缺字节，防止切在多字节 UTF-8 字符中间导致首行乱码
+                    nl = raw.find(b"\n")
+                    if nl == -1:
+                        read_size = min(size, read_size * 2)
+                        continue
+                    raw = raw[nl + 1:]
+                    approx_lines = raw.count(b"\n") + (1 if raw and not raw.endswith(b"\n") else 0)
+                    if approx_lines < limit:
+                        read_size = min(size, read_size * 2)
+                        continue
+                lines = raw.decode("utf-8", errors="replace").splitlines()
+                if len(lines) >= limit or offset == 0:
+                    return True, lines[-limit:]
+                read_size = min(size, read_size * 2)
+    except FileNotFoundError:
+        return False, []
 
 
 def router(service, store, bus, *, log_file: Path) -> APIRouter:
@@ -51,17 +100,8 @@ def router(service, store, bus, *, log_file: Path) -> APIRouter:
 
     @api.get("/api/logs")
     async def logs(limit: int = Query(default=400, ge=1, le=5000), q: str | None = None):
-        if not log_file.is_file():
-            return {"lines": [], "path": str(log_file), "exists": False}
-        # 只取末尾，避免大文件全读
-        with log_file.open("rb") as fh:
-            fh.seek(0, 2)
-            size = fh.tell()
-            fh.seek(size - min(size, 200_000))
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()[-limit:]
-        if q:
-            lines = [line for line in lines if q.lower() in line.lower()]
-        return {"lines": lines, "path": str(log_file), "exists": True}
+        exists, lines = await asyncio.to_thread(_read_log_lines, log_file, limit=limit, query=q)
+        return {"lines": lines, "path": str(log_file), "exists": exists}
 
     @api.post("/api/logs/clear")
     async def clear_logs():

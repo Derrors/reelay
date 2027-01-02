@@ -517,12 +517,19 @@ def source_quality(snapshots: list[dict], decisions: dict[str, dict]) -> list[di
         item["received"] += 1
         meta, parsed, state = snap.get("meta") or {}, snap.get("parsed") or {}, snap["state"]
         trail = " ".join(snap.get("trail") or [])
+        skip_reason = (meta.get("task") or {}).get("skip_reason")
         if state == "rejected" or parsed.get("is_ad"):
             item["ads"] += 1
-        elif state == "skipped" and "去重命中" in trail:
-            item["duplicates"] += 1
-        elif state == "skipped" and ((meta.get("parse") or {}).get("prefilter") or "过滤：" in trail):
-            item["filtered"] += 1
+        elif state == "skipped":
+            if skip_reason is not None:
+                if skip_reason == "duplicate":
+                    item["duplicates"] += 1
+                elif skip_reason in ("filtered", "prefilter"):
+                    item["filtered"] += 1
+            elif "去重命中" in trail:
+                item["duplicates"] += 1
+            elif (meta.get("parse") or {}).get("prefilter") or "过滤：" in trail:
+                item["filtered"] += 1
         if parsed.get("is_media") and not parsed.get("is_ad"):
             item["media"] += 1
             if (meta.get("parse") or {}).get("fallback"):

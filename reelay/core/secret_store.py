@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import filelock
+
 # 名称 → 管理台显示的名称
 NAMES = {
     "llm_api_key": "AI 接口密钥",
@@ -61,24 +63,32 @@ class SecretStore:
         self.path = Path(path) if path is not None else None
         self._lock = threading.RLock()
         self._data: dict[str, Any] = {"values": dict(values or {})}
-        self._mtime: float | None = None
+        self._sig: tuple[int, int, int] | None = None
         self._reload()
+
+    def _stat_sig(self) -> tuple[int, int, int] | None:
+        if self.path is None:
+            return None
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return st.st_ino, st.st_mtime_ns, st.st_size
 
     def _reload(self) -> None:
         if self.path is None:
             return
-        try:
-            mtime = self.path.stat().st_mtime
-        except FileNotFoundError:
-            self._data, self._mtime = {"values": {}}, None
+        sig = self._stat_sig()
+        if sig is None:
+            self._data, self._sig = {"values": {}}, None
             return
-        if mtime == self._mtime:
+        if sig == self._sig:
             return
         data = json.loads(self.path.read_text(encoding="utf-8") or "{}")
         if not isinstance(data, dict):
             raise ValueError(f"{self.path} 格式无效")
         self._data = {"values": {k: v for k, v in (data.get("values") or {}).items() if isinstance(v, str) and v}}
-        self._mtime = mtime
+        self._sig = sig
 
     def _save(self) -> None:
         if self.path is None:
@@ -93,7 +103,7 @@ class SecretStore:
                 output.flush()
                 os.fsync(output.fileno())
             temporary.replace(self.path)
-            self._mtime = self.path.stat().st_mtime
+            self._sig = self._stat_sig()
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -113,31 +123,33 @@ class SecretStore:
         if unknown:
             raise ValueError(f"未知的密钥：{'、'.join(sorted(unknown))}")
         with self._lock:
-            self._reload()
-            values = dict(self._data["values"])
-            for name, value in changes.items():
-                if value is not None and type(value) is not str:
-                    raise ValueError(f"{NAMES[name]}必须是字符串")
-                value = (value or "").strip()
-                if name == "telegram_api_id" and value and not value.isdecimal():
-                    raise ValueError("Telegram API ID 必须是数字")
-                if name in TOKEN_NAMES and value:
-                    if len(value) < MIN_TOKEN_LENGTH:
-                        raise ValueError(f"{NAMES[name]}至少 {MIN_TOKEN_LENGTH} 个字符")
-                    other = next(item for item in TOKEN_NAMES if item != name)
-                    paired = (changes[other] or "").strip() if other in changes else values.get(other)
-                    if value == paired:
-                        raise ValueError("读写与只读的 MCP 访问令牌不能相同")
-                if value:
-                    values[name] = hash_password(value) if name == "web_password" else value
-                else:
-                    values.pop(name, None)
-            previous, self._data = self._data, {**self._data, "values": values}
-            try:
-                self._save()
-            except BaseException:
-                self._data = previous
-                raise
+            lock_ctx = filelock.exclusive(self.path) if self.path is not None else contextlib.nullcontext()
+            with lock_ctx:
+                self._reload()
+                values = dict(self._data["values"])
+                for name, value in changes.items():
+                    if value is not None and type(value) is not str:
+                        raise ValueError(f"{NAMES[name]}必须是字符串")
+                    value = (value or "").strip()
+                    if name == "telegram_api_id" and value and not value.isdecimal():
+                        raise ValueError("Telegram API ID 必须是数字")
+                    if name in TOKEN_NAMES and value:
+                        if len(value) < MIN_TOKEN_LENGTH:
+                            raise ValueError(f"{NAMES[name]}至少 {MIN_TOKEN_LENGTH} 个字符")
+                        other = next(item for item in TOKEN_NAMES if item != name)
+                        paired = (changes[other] or "").strip() if other in changes else values.get(other)
+                        if value == paired:
+                            raise ValueError("读写与只读的 MCP 访问令牌不能相同")
+                    if value:
+                        values[name] = hash_password(value) if name == "web_password" else value
+                    else:
+                        values.pop(name, None)
+                previous, self._data = self._data, {**self._data, "values": values}
+                try:
+                    self._save()
+                except BaseException:
+                    self._data = previous
+                    raise
 
     def check_password(self, password: str) -> bool:
         stored = self.get("web_password")

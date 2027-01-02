@@ -218,6 +218,7 @@ def _movie_library_decision(ctx: PipelineContext) -> Decision | None:
     title = best_item.get("name") or p.title
 
     if policy == "skip_all":
+        ctx.ns("task")["skip_reason"] = "duplicate"
         ctx.log(f"去重命中：本地影视库已有电影《{title}》，跳过")
         return Decision.SKIP
     if policy == "ask":
@@ -227,6 +228,7 @@ def _movie_library_decision(ctx: PipelineContext) -> Decision | None:
         return Decision.ASK
     # skip_same_or_lower（默认）：库中清晰度明确且 >= 新资源时跳过；更高画质或任一方未知时转人工
     if existing_rank > 0 and incoming_rank > 0 and incoming_rank <= existing_rank:
+        ctx.ns("task")["skip_reason"] = "duplicate"
         ctx.log(f"去重命中：本地影视库已有电影《{title}》（{existing_res}），当前清晰度不高于库中版本，跳过")
         return Decision.SKIP
     if existing_rank > 0 and incoming_rank > existing_rank:
@@ -256,24 +258,30 @@ class DefaultDecision:
 
     async def decide(self, ctx: PipelineContext) -> Decision:
         ctx.meta.pop("external_library", None)
+        ctx.ns("task").pop("skip_reason", None)
         p = ctx.parsed
         rule = ctx.source_rule or {}
+        prefiltered = bool((ctx.meta.get("parse") or {}).get("prefilter"))
 
         # 1) 硬过滤
         if not p or not p.is_media or p.is_ad:
+            ctx.ns("task")["skip_reason"] = "prefilter" if prefiltered else "filtered"
             ctx.log("过滤：非影视 / 广告")
             return Decision.SKIP
         if not p.has_link():
+            ctx.ns("task")["skip_reason"] = "prefilter" if prefiltered else "filtered"
             ctx.log(f"过滤：{missing_link_text(storage_for(ctx))}")
             return Decision.SKIP
 
         filters = rule.get("filters", {}) or {}
         filtered = keyword_filter_reason(ctx, has_115_share=bool(p.share_code))
         if filtered:
+            ctx.ns("task")["skip_reason"] = "prefilter" if prefiltered else "filtered"
             ctx.log(f"过滤：{filtered}")
             return Decision.SKIP
         verdict = rules.check(filters, p)
         if verdict and verdict[0] == "skip":
+            ctx.ns("task")["skip_reason"] = "filtered"
             ctx.log(f"过滤：{verdict[1]}")
             return Decision.SKIP
 
@@ -291,6 +299,7 @@ class DefaultDecision:
         if stored:
             if ep_action in ("upgrade", "unavailable"):
                 return Decision.ASK
+            ctx.ns("task")["skip_reason"] = "duplicate"
             ctx.log(f"去重命中：消息里的 {pairs_text(stored, with_season=True)} 都已入库，跳过")
             return Decision.SKIP
         movie_verdict = _movie_library_decision(ctx)
@@ -501,4 +510,6 @@ class LLMDecision(ai.UsesAI, SubscriptionDecision):
         decision = Decision(data["decision"])
         kept_asking = baseline == Decision.ASK and decision == Decision.SAVE  # 只能收紧，不放宽
         ctx.log(_verdict_line(data, kept_asking))
+        if not kept_asking and decision == Decision.SKIP:
+            ctx.ns("task")["skip_reason"] = "preference"
         return Decision.ASK if kept_asking else decision

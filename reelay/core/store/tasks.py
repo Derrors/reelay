@@ -118,7 +118,8 @@ class TaskRepository(Database):
         return True
 
     def set_state(self, task_id: str, state: TaskState, *, error: str | None = None,
-                  expected: TaskState | None = None, version: int = 0, not_before: float = 0) -> bool:
+                  expected: TaskState | None = None, version: int = 0, not_before: float = 0,
+                  skip_reason: str | None = None) -> bool:
         """原子更新状态列与快照，避免 Worker 从 snapshot 读到旧状态。
 
         expected / version 是调用方读出时的状态与版本号（version 为 0 不比较）：任务在这之后变了就不改，返回 False。
@@ -137,6 +138,8 @@ class TaskRepository(Database):
                 return False
             snapshot = json.loads(row["snapshot"])
             snapshot["state"] = state.value
+            if skip_reason is not None:
+                snapshot.setdefault("meta", {}).setdefault("task", {})["skip_reason"] = skip_reason
             self._conn.execute(
                 "UPDATE tasks SET state=?, snapshot=?, error=?, updated_at=?, not_before=?, version=version+1 "
                 "WHERE task_id=?",

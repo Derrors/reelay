@@ -35,7 +35,7 @@ class _ScheduleMixin(_DeliveryMixin):
                 continue
             if action == "skip":
                 if not self.store.set_state(ctx.task_id, TaskState.SKIPPED, expected=TaskState.PENDING_APPROVAL,
-                                            version=ctx.version):  # 读出后刚被修正或处理过的不跳过
+                                            version=ctx.version, skip_reason="timeout"):  # 读出后刚被修正或处理过的不跳过
                     continue
                 handled += 1
                 continue

@@ -84,6 +84,55 @@ class TestLibraryAndQuality(ServiceCase):
     def test_rates_are_none_without_data(self):
         self.assertEqual(library.source_quality([], {}), [])
 
+    async def test_source_quality_prefers_structured_skip_reason_and_falls_back_for_legacy(self):
+        # 1) 新结构化 skip_reason 优先于 trail 文本匹配
+        snaps = [
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": True},
+             "meta": {"task": {"skip_reason": "duplicate"}}, "trail": ["过滤：无干扰"]},
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": False},
+             "meta": {"task": {"skip_reason": "filtered"}}, "trail": ["去重命中干扰字样"]},
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": False},
+             "meta": {"task": {"skip_reason": "prefilter"}}, "trail": []},
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": True},
+             "meta": {"task": {"skip_reason": "manual"}}, "trail": ["去重命中：但最终人工忽略"]},
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": True},
+             "meta": {"task": {"skip_reason": "unsubscribed"}}, "trail": []},
+            # 2) 旧快照无 skip_reason 时仍回退 trail 与 parse.prefilter
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": True},
+             "meta": {}, "trail": ["执行前去重命中：已入库"]},
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": False},
+             "meta": {"parse": {"prefilter": "命中屏蔽词"}}, "trail": []},
+            {"source": "@s", "state": "skipped", "parsed": {"is_media": False},
+             "meta": {}, "trail": ["过滤：缺少链接"]},
+        ]
+        stats = library.source_quality(snaps, {})[0]
+        self.assertEqual(stats["received"], 8)
+        self.assertEqual(stats["duplicates"], 2)  # 1 结构化 + 1 旧回退
+        self.assertEqual(stats["filtered"], 4)    # 2 结构化(filtered/prefilter) + 2 旧回退
+
+        # 3) 端到端验证流水线实际写入结构化 skip_reason
+        self.configure({
+            **self.CFG,
+            "defaults": {**self.CFG["defaults"], "parser": "regex", "decision": "default"},
+            "sources": [{"bot": "@rulebot", "filters": {"block_keywords": ["广告词"]}}],
+        })
+        filtered_ctx = message(text="包含广告词的资源 https://115.com/s/sw3abc12345", msg_id="sr-1", source="@rulebot")
+        await self.pl.accept(filtered_ctx)
+        await self.pl.process_received(filtered_ctx)
+        saved_filtered = self.store.get_task(filtered_ctx.task_id)
+        self.assertEqual(saved_filtered.state, TaskState.SKIPPED)
+        self.assertEqual(saved_filtered.ns("task").get("skip_reason"), "filtered")
+
+        # 人工忽略待审批任务写入 skip_reason="manual"
+        pending_ctx = message(text="好剧 第1集 https://115.com/s/sw3def12345", msg_id="sr-2", source="@rulebot")
+        await self.pl.accept(pending_ctx)
+        await self.pl.process_received(pending_ctx)
+        self.assertEqual(self.store.get_task(pending_ctx.task_id).state, TaskState.PENDING_APPROVAL)
+        await self.service.reject(pending_ctx.task_id)
+        saved_rejected = self.store.get_task(pending_ctx.task_id)
+        self.assertEqual(saved_rejected.state, TaskState.SKIPPED)
+        self.assertEqual(saved_rejected.ns("task").get("skip_reason"), "manual")
+
     async def test_movie_and_tv_with_same_tmdbid_do_not_collide(self):
         done_task(self.store, "m1", title="同名电影", media_type="movie", episodes=(), tmdbid=100)
         done_task(self.store, "t1", title="同名剧集", media_type="tv", episodes=(1, 2), tmdbid=100)

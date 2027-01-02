@@ -307,7 +307,7 @@ class TaskOpsMixin(ServiceBase):
             raise ConflictError("任务不是待审批状态")
         advice = self.advice_action(ctx, context=_advice_context)
         if not self.store.set_state(task_id, TaskState.SKIPPED, expected=TaskState.PENDING_APPROVAL,
-                                    version=ctx.version):
+                                    version=ctx.version, skip_reason="manual"):
             raise ConflictError("任务已被其他操作修改，请刷新后重试")
         # 分享已失效、库中已有该电影（仅拒绝换版本而非讨厌该片）、或消息里的集都已入库（重复）时忽略，
         # 不说明你不想要这部资源：不记为样本，以免影响偏好参考（AI 会当成你不想要这部作品）、通过率与来源质量建议
@@ -332,6 +332,7 @@ class TaskOpsMixin(ServiceBase):
             raise ConflictError("文件已经转存，不能直接忽略；请重新整理或删除转存文件")
         previous = ctx.state
         ctx.state = TaskState.SKIPPED
+        ctx.ns("task")["skip_reason"] = "manual"
         ctx.log("管理端忽略了这条任务，不再处理")
         self._update(ctx, expected=previous)
 

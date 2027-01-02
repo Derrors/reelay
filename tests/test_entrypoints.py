@@ -127,10 +127,11 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
     """reelay.login：旧会话触发 AuthKeyDuplicatedError 等失效错误时自动清理并重试交互登录。"""
 
     async def test_login_resets_invalidated_session_and_retries(self):
+        import stat
         import types
         from telethon.errors import AuthKeyDuplicatedError
         from reelay import login as login_mod
-        from reelay.core import paths, secret_store
+        from reelay.core import paths, secret_store, telegram
 
         with tempfile.TemporaryDirectory() as root:
             data = Path(root)
@@ -150,8 +151,11 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
 
                 async def start(self):
                     if len(clients) == 1:
+                        Path(self.session.filename).write_bytes(b"broken-attempt")
+                        Path(f"{self.session.filename}-wal").write_bytes(b"wal")
                         raise AuthKeyDuplicatedError(request=None)
                     Path(self.session.filename).write_bytes(b"fresh")
+                    Path(f"{self.session.filename}-journal").write_bytes(b"j")
 
                 async def get_me(self):
                     return types.SimpleNamespace(id=7, username="tester", bot=False)
@@ -175,10 +179,62 @@ class TestLogin(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(len(clients), 2)
             self.assertEqual([c.disconnects for c in clients], [1, 1])
-            self.assertEqual(session_path.read_bytes(), b"fresh")
-            self.assertFalse(Path(f"{session_path}-wal").exists())
+            # 第一次失败生成的代次文件及其附属文件已清理
+            self.assertFalse(Path(clients[0].session.filename).exists())
+            self.assertFalse(Path(f"{clients[0].session.filename}-wal").exists())
+            # 第二次成功写入新代次并经 .active 指针切换，不覆盖运行中旧 userbot.session
+            active = telegram.active_session_path(session_path)
+            self.assertNotEqual(active, session_path)
+            self.assertEqual(active.read_bytes(), b"fresh")
+            self.assertEqual(stat.S_IMODE(active.stat().st_mode), 0o600)
+            self.assertFalse(Path(f"{active}-journal").exists())
+            self.assertEqual(session_path.read_bytes(), b"revoked")
             self.assertIn("旧监听会话已失效", output.getvalue())
             self.assertIn("@tester", output.getvalue())
+
+    async def test_login_rejects_bot_without_switching_active_pointer(self):
+        import types
+        from reelay import login as login_mod
+        from reelay.core import paths, secret_store, telegram
+
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root)
+            session_path = data / "userbot.session"
+            existing = telegram.new_generation_session_path(session_path)
+            existing.write_bytes(b"existing-valid")
+            telegram.activate_session(session_path, existing)
+            created: list[Path] = []
+
+            class BotClient:
+                def __init__(self, path, *args, **kwargs):
+                    self.session = types.SimpleNamespace(filename=path)
+                    created.append(Path(path))
+
+                async def start(self):
+                    created[-1].write_bytes(b"bot-session")
+
+                async def get_me(self):
+                    return types.SimpleNamespace(id=1, username="mybot", bot=True)
+
+                async def disconnect(self):
+                    pass
+
+            fake_telethon = types.ModuleType("telethon")
+            fake_telethon.TelegramClient = BotClient
+            with secret_store.override(telegram_api_id="1", telegram_api_hash="h") as store, \
+                    patch.dict("sys.modules", {"telethon": fake_telethon}), \
+                    patch.object(paths, "USERBOT_SESSION", session_path), \
+                    patch.object(paths, "SECRETS", data / "secrets.json"), \
+                    patch.object(login_mod.secret_store, "use", return_value=store), \
+                    patch.object(login_mod, "ensure_config"), \
+                    patch.object(login_mod, "load_config", return_value={}), \
+                    patch.object(login_mod.proxy, "telethon", return_value=None), \
+                    self.assertRaises(SystemExit) as cm:
+                await login_mod.login()
+
+            self.assertIn("Bot", str(cm.exception))
+            self.assertFalse(created[0].exists())
+            self.assertEqual(telegram.active_session_path(session_path), existing)
 
     async def test_login_exits_when_invalidated_session_cannot_be_deleted(self):
         import types

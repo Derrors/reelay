@@ -112,6 +112,7 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     registry = pipeline.reg
     bus = EventBus(store=store)
     tg_auth = TelegramAuthManager(service, session_path=data / paths.USERBOT_SESSION.name)
+    artwork_executor = library.create_artwork_executor()
     from ..mcp_server import http_endpoint
     mcp = http_endpoint(service)
 
@@ -119,6 +120,7 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     async def lifespan(app: FastAPI):
         app.state.store, app.state.pipeline, app.state.service, app.state.bus = store, pipeline, service, bus
         app.state.telegram_auth = tg_auth
+        app.state.artwork_executor = artwork_executor
         upgrade.settle(store)  # 一键升级后重启：核对版本，记下升级结果
         bus.start()
         try:
@@ -126,6 +128,7 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
                 yield
         finally:
             await tg_auth.close_all()
+            artwork_executor.shutdown(wait=False, cancel_futures=True)
             await bus.stop()
             store.close()
 
@@ -141,7 +144,8 @@ def create_app(*, data_dir: str | Path | None = None, frontend_dir: str | Path |
     for api in (auth.router(store, service), system.router(service, store, bus, log_file=data / paths.LOG.name),
                 tasks.router(service), config.router(service, registry),
                 storage.router(service), sources.router(service), follow.router(service),
-                library.router(service), ai.router(service), telegram_web.router(tg_auth)):
+                library.router(service, artwork_executor=artwork_executor),
+                ai.router(service), telegram_web.router(tg_auth)):
         app.include_router(api)
     mount_provider_routes(app, registry, service)
     if mcp:

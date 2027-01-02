@@ -4,12 +4,19 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
 
 MAX_ARTWORK_BYTES = 20 * 1024 * 1024
+ARTWORK_EXECUTOR_WORKERS = 2
+
+
+def create_artwork_executor() -> ThreadPoolExecutor:
+    """海报文件读取专用小容量线程池，避免异常慢盘拖死默认线程池。"""
+    return ThreadPoolExecutor(max_workers=ARTWORK_EXECUTOR_WORKERS, thread_name_prefix="reelay-artwork")
 
 
 def _matches_magic(data: bytes, mime: str) -> bool:
@@ -72,7 +79,7 @@ def _resolve_and_read_artwork(service, token: str) -> tuple[bytes, str] | None:
     return data, mime
 
 
-def router(service) -> APIRouter:
+def router(service, *, artwork_executor: ThreadPoolExecutor | None = None) -> APIRouter:
     api = APIRouter()
 
     @api.get("/api/library")
@@ -85,8 +92,9 @@ def router(service) -> APIRouter:
 
     @api.get("/api/library/artwork/{token}")
     async def artwork(token: str):
-        """本地影视库刮削海报/背景图的安全代理：逐层 O_NOFOLLOW 打开、校验光栅魔数、脱离事件循环执行 I/O。"""
-        result = await asyncio.to_thread(_resolve_and_read_artwork, service, token)
+        """本地影视库刮削海报/背景图的安全代理：逐层 O_NOFOLLOW 打开、校验光栅魔数、在独立线程池执行 I/O。"""
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(artwork_executor, _resolve_and_read_artwork, service, token)
         if result is None:
             raise HTTPException(status_code=404, detail="图片不存在")
         data, mime = result

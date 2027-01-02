@@ -10,7 +10,10 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import os
 import re
+import secrets
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -97,6 +100,145 @@ def session_invalidated(exc: BaseException) -> bool:
     )
     return isinstance(exc, (AuthKeyDuplicatedError, AuthKeyUnregisteredError, AuthKeyInvalidError,
                             SessionRevokedError, SessionExpiredError))
+
+
+def _valid_session_name(name: str) -> bool:
+    """活跃指针仅允许指向同目录下的安全 .session 文件名。"""
+    return (
+        bool(name)
+        and not name.startswith(".")
+        and name.endswith(".session")
+        and "/" not in name
+        and "\\" not in name
+        and ".." not in name
+        and Path(name).name == name
+    )
+
+
+def session_pointer(base_path: Path | str) -> Path:
+    """活跃会话指针文件路径（如 data/userbot.session.active）。"""
+    base = Path(base_path)
+    return base.with_name(f"{base.name}.active")
+
+
+def active_session_path(base_path: Path | str) -> Path:
+    """当前应打开的会话文件路径：存在合法指针时指向对应代次文件，否则回退传统 base_path。"""
+    base = Path(base_path)
+    ptr = session_pointer(base)
+    try:
+        lines = ptr.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return base
+    if not lines:
+        return base
+    name = lines[0].strip()
+    if _valid_session_name(name):
+        return base.parent / name
+    return base
+
+
+def new_generation_session_path(base_path: Path | str) -> Path:
+    """生成同目录下的独立代次会话路径，避免覆盖运行中 Worker 持有的旧 SQLite 文件。"""
+    base = Path(base_path)
+    return base.parent / f"{base.stem}.gen-{secrets.token_hex(8)}.session"
+
+
+def activate_session(base_path: Path | str, target_path: Path | str) -> None:
+    """原子切换活跃指针到 target_path；绝不在此删除旧文件，由 Worker 释放句柄后再清理。"""
+    base, target = Path(base_path), Path(target_path)
+    if target.parent.resolve() != base.parent.resolve():
+        raise ValueError("目标会话文件必须与基准会话在同一目录")
+    if not _valid_session_name(target.name):
+        raise ValueError(f"无效的会话文件名：{target.name}")
+    if not target.exists():
+        raise FileNotFoundError(f"目标会话文件不存在：{target}")
+    ptr = session_pointer(base)
+    ptr.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{ptr.name}.", dir=ptr.parent)
+    tmp = Path(tmp_name)
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{target.name}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, ptr)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def session_fingerprint(base_path: Path | str) -> tuple[str, tuple[int, int, int] | None]:
+    """返回 (当前活跃会话路径, (ino, mtime_ns, size) 或 None)，用于感知指针切换与外部覆写/删除。"""
+    active = active_session_path(base_path)
+    try:
+        st = active.stat()
+    except OSError:
+        return str(active), None
+    return str(active), (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def clear_session_pointer(base_path: Path | str) -> None:
+    """安全删除活跃会话指针文件。"""
+    session_pointer(base_path).unlink(missing_ok=True)
+
+
+def _unlink_session_group(path: Path) -> bool:
+    """删除单个会话主文件及其 -journal/-wal/-shm 附属文件，返回是否实际删除了任意文件。"""
+    removed = False
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        target = Path(f"{path}{suffix}")
+        try:
+            target.unlink()
+            removed = True
+        except OSError:
+            pass
+    return removed
+
+
+def cleanup_stale_sessions(base_path: Path | str, *, keep: Path | None = None) -> int:
+    """清理不再活跃的旧代次会话文件及附属文件；绝不误删进行中的 *.web-*.session 临时文件。
+
+    仅在 Worker 未持有旧文件句柄时调用。当活跃指针已生效且指向新代次文件时，也会安全清理不再活跃的
+    传统 ``base_path``（如 ``userbot.session``）。返回清理的旧会话组数量。
+    """
+    base = Path(base_path)
+    parent = base.parent
+    if not parent.is_dir():
+        return 0
+    active = active_session_path(base)
+    protected = {active.name}
+    if keep is not None:
+        protected.add(Path(keep).name)
+
+    stale_bases: set[Path] = set()
+    gen_prefix = f"{base.stem}.gen-"
+    for entry in parent.iterdir():
+        name = entry.name
+        if not name.startswith(gen_prefix):
+            continue
+        candidate_name = name
+        for suffix in ("-journal", "-wal", "-shm"):
+            if candidate_name.endswith(suffix):
+                candidate_name = candidate_name[:-len(suffix)]
+                break
+        if candidate_name.endswith(".session") and candidate_name not in protected:
+            stale_bases.add(parent / candidate_name)
+
+    removed = 0
+    for stale in sorted(stale_bases):
+        if _unlink_session_group(stale):
+            removed += 1
+
+    # 仅当活跃指针已生效并指向存在的新文件时，才安全清理已退出的传统 base_path
+    if (
+        session_pointer(base).is_file()
+        and active != base
+        and active.exists()
+        and base.name not in protected
+        and _unlink_session_group(base)
+    ):
+        removed += 1
+    return removed
 
 
 async def reset_session(client: Any, path: Path | str | None = None) -> bool:
