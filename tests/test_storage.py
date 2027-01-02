@@ -2191,14 +2191,26 @@ class TestCloudDownload(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(stage, self.cloud.items)
 
     async def test_episode_choice_follows_the_source_setting_and_non_videos_are_ignored(self):
-        """消息里的电驴链接相当于分享里的文件：默认都下；「只转存消息写明的集」时只下写明的那集。字幕等不下。"""
+        """消息里的电驴链接相当于分享里的文件：默认都下并伴随转存配对外挂字幕；关掉 include_subtitles 或无关非视频文件均不下；「只转存消息写明的集」时只下写明的那集。"""
         links = [ed2k(f"Show.S01E0{i}.1080p.mkv", 100 + i, f"{i:032x}") for i in (1, 2)]
         links.append(ed2k("Show.S01E01.ass", 5, "f" * 32))
+        links.append(ed2k("Show.S01E01.nfo", 8, "e" * 32))
         done = await self.execute(self.task(title="Show", episodes=(2,), links=links))
-        self.assertEqual(done.result["saved_files"], ["Show.S01E01.1080p.mkv", "Show.S01E02.1080p.mkv"])
-        self.assertNotIn("f" * 32, [c[1] for c in self.cloud_calls("cloud_add")])
+        self.assertEqual(done.result["saved_files"],
+                         ["Show.S01E01.1080p.mkv", "Show.S01E02.1080p.mkv", "Show.S01E01.ass"])
+        added_hashes = [c[1] for c in self.cloud_calls("cloud_add")]
+        self.assertIn("f" * 32, added_hashes)
+        self.assertNotIn("e" * 32, added_hashes)
+        self.cloud.calls.clear()
+        links_off = [ed2k(f"NoSub.S01E0{i}.1080p.mkv", 150 + i, f"{i + 20:032x}") for i in (1, 2)]
+        links_off.append(ed2k("NoSub.S01E01.ass", 5, "d" * 32))
+        done = await self.execute(self.task(title="NoSub", episodes=(2,), links=links_off,
+                                            rule={"include_subtitles": False}))
+        self.assertEqual(done.result["saved_files"], ["NoSub.S01E01.1080p.mkv", "NoSub.S01E02.1080p.mkv"])
+        self.assertNotIn("d" * 32, [c[1] for c in self.cloud_calls("cloud_add")])
         self.cloud.calls.clear()
         links = [ed2k(f"Other.S01E0{i}.1080p.mkv", 200 + i, f"{i + 10:032x}") for i in (1, 2)]
+        links.append(ed2k("Other.S01E01.ass", 5, "c" * 32))
         done = await self.execute(self.task(title="Other", episodes=(2,), links=links,
                                             rule={"episodes_from": "message"}))
         self.assertEqual(done.result["saved_files"], ["Other.S01E02.1080p.mkv"])

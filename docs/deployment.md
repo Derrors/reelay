@@ -17,6 +17,48 @@
 
 镜像默认发布在 `ghcr.io/derrors/reelay`，支持 linux/amd64 与 linux/arm64，标签有版本号（如 `1.6.1`）、次版本号（如 `1.6`）和 `latest`（最新正式版）。若仓库配置了 Docker Hub 同步凭据，对应版本也会同时推送到 Docker Hub，并在 [Releases](https://github.com/Derrors/reelay/releases) 中列出拉取地址。如果网络拉取 GHCR 不稳定，可改用 Releases 给出的镜像地址，或按 [从源码构建](#从源码构建) 在本机构建。
 
+### 单进程合设运行（可选）
+
+默认仍推荐 `worker` + `web` 双容器分离部署（职责隔离、重启管理台不影响后台监听与转存）。在低内存 NAS 或轻量主机上，也可以选用**单进程 / 单容器合设模式**，在同一进程事件循环内共驻 Telegram 监听、Worker、控制 Bot 与 Web 管理服务（含管理台、API、SSE 进程内即时唤醒与 `/mcp`），共享单一 `ManagementService` 与 SQLite 连接，显著降低内存占用。
+
+有两种启用方式：
+
+- **命令行启动**（源码或本机运行，需安装 Web 依赖 `pip install -e ".[web]"` 或 `".[all]"`）：
+
+  ```bash
+  python -m reelay.main --with-web --host 127.0.0.1 --port 28080
+  ```
+
+  `--host` 与 `--port` 可省略；未传参时依次读取 `REELAY_WEB_HOST` / `REELAY_WEB_PORT`、兜底 `REELAY_HOST` / `REELAY_PORT`，最后回退到默认 `127.0.0.1:28080`。
+
+- **环境变量启动**（单容器 Docker Compose 示例）：在 `.env` 或容器 `environment` 中设置 `REELAY_WITH_WEB=1`（支持 `1` / `true` / `yes` / `on`），即可只运行一个容器：
+
+  ```yaml
+  services:
+    reelay:
+      image: ghcr.io/derrors/reelay:${REELAY_VERSION:-latest}
+      init: true
+      restart: unless-stopped
+      env_file:
+        - path: .env
+          required: false
+      environment:
+        REELAY_WITH_WEB: "1"
+        REELAY_WEB_HOST: 0.0.0.0
+        REELAY_WEB_PORT: "28080"
+      volumes:
+        - reelay-data:/app/data
+        - ./deploy/plugins:/app/data/plugins:ro
+      ports:
+        - "127.0.0.1:28080:28080"
+      stop_grace_period: 120s
+
+  volumes:
+    reelay-data:
+  ```
+
+镜像内置的默认健康检查（默认间隔 `30s`）会自动识别 `--with-web` 与 `REELAY_WITH_WEB=1`，无需额外覆写 `healthcheck` 即可同时检查 Worker 与 Web 状态；同样必须确保同一数据库只有一个主进程运行，不要把合设容器与额外的 `worker` 指向同一数据卷。
+
 ### 用宿主机目录存放数据
 
 NAS 上常把数据放在宿主机目录里（如 compose 文件旁的 `./data`），方便直接备份和查看。有两种做法：
@@ -169,10 +211,11 @@ flowchart LR
 
 ## 健康检查与故障恢复
 
-健康检查写在镜像里（`python -m reelay.core.health`，按容器里运行的进程分别检查；`compose.yaml` 里写明了 `worker` 与 `web`），两个容器都有：
+健康检查写在镜像里（`python -m reelay.core.health`，默认检测间隔为 `30s`，按容器里运行的进程自动识别检查对象；`compose.yaml` 里分别写明了 `worker` 与 `web`）：
 
 - **worker**：主进程心跳与消息源循环的心跳在 30 秒内有更新，且没有执行超时后仍停不下来的任务（每个阶段一次执行有时长上限，超时后从这一阶段继续；转存已发出的只核验、不重发）。只反映进程是否正常运行：还没配置或登录 Telegram、Telegram 暂时断开时主进程照常运行、原地等待，仍是 healthy，账号问题看「运行状态与连接」与下表的告警；
-- **web**：直接请求管理服务监听的地址与端口（与 `REELAY_WEB_HOST`、`REELAY_WEB_PORT` 一致，不经 `HTTP_PROXY` 等代理），只检查 API 自身，不代表主进程在线或 115 凭证可用。
+- **web**：直接请求管理服务监听的地址与端口（按 `REELAY_WEB_HOST` / `REELAY_WEB_PORT` 及兜底 `REELAY_HOST` / `REELAY_PORT` 确定，不经 `HTTP_PROXY` 等代理），只检查 API 自身，不代表主进程在线或 115 凭证可用；
+- **单进程合设（`all`）**：容器以 `--with-web` 或 `REELAY_WITH_WEB=1` 运行时，默认健康检查会自动识别为合设模式（也可显式执行 `python -m reelay.core.health all`），同时检查上述 `worker` 与 `web` 两项状态，全部正常才报告 healthy。
 
 `restart: unless-stopped` 只在进程退出时重启容器；unhealthy 本身不会触发重启，需要时配合 autoheal 之类的工具。
 

@@ -248,5 +248,11 @@ class _ConfigMixin(_PipelineState):
     def rule_for(self, source: str) -> dict[str, Any]:
         merged = copy.deepcopy(self.cfg["defaults"])
         merged["forward"] = copy.deepcopy(self.cfg["forward"])
+        if source == "manual":
+            # 手动投递不受频道级关键词/结构化规则、仅处理订阅和自然语言偏好拦截
+            merged["filters"] = {}
+            merged["subscriptions_only"] = False
+            merged["preferences"] = ""
+            return merged
         rule = find_source(self.cfg["sources"], source)  # 一张卡片可以写多个来源，共用它的设置
         return merge_config(merged, rule) if rule else merged

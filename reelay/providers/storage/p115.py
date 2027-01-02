@@ -47,9 +47,11 @@ from .drive import (
 )
 from .selection import (
     ShareStorage,
+    collect_share_media,
     describe_ed2k,
     describe_share,
     ed2k_listing,
+    ed2k_subtitle_listing,
     file_record,
     share_root_facts,
     verified_files,
@@ -244,11 +246,24 @@ class P115Storage(ShareStorage):
             return {'status': 'unavailable', 'note': f'分享无法访问：{problem}'}
         # 消息没写分辨率、片源、大小时，卡片按分享根目录里的视频补（同一次请求取到，不多调 115）
         extra = share_root_facts(entries, complete)
+        bare = not (parsed.title and parsed.title.strip())
+        if bare:
+            root_videos = [e['name'] for e in entries
+                           if not (e.get('is_dir') or e.get('is_directory')) and is_video(e.get('name', ''))]
+            root_dirs = [e['name'] for e in entries
+                         if (e.get('is_dir') or e.get('is_directory')) and e.get('name')]
+            if root_videos:
+                extra['sample_videos'] = list(dict.fromkeys(root_videos))[:20]
+            if root_dirs:
+                extra['root_dirs'] = list(dict.fromkeys(root_dirs))[:20]
         if not describe:
             return {'status': 'available', **extra}
         share_fs = P115Share(client, parsed.share_code, parsed.receive_code)
         described = describe_share(share_fs, parsed, tmdb_ns=tmdb_ns) if tmdb_ns else describe_share(share_fs, parsed)
-        return {**described, **extra}
+        merged = {**extra, **described}
+        if bare and extra.get('root_dirs') and not merged.get('root_dirs'):
+            merged['root_dirs'] = extra['root_dirs']
+        return merged
 
     def browse(self, cid: str, offset: int = 0, limit: int = 100) -> dict[str, Any]:
         """管理台选目录：列出 cid 下的子目录（分页）与面包屑。"""
@@ -264,12 +279,13 @@ class P115Storage(ShareStorage):
     async def prepare(self, ctx: PipelineContext) -> dict[str, Any]:
         self._require_client()
         if ctx.parsed.share_code:
-            listing = await run_blocking(self._list_share_sync, ctx)
+            videos, subtitles = await run_blocking(self._list_share_media_sync, ctx)
         else:  # 电驴链接：文件名与大小就写在链接里
-            listing = ed2k_listing(ctx.parsed)
-            if not listing:
+            videos = ed2k_listing(ctx.parsed)
+            if not videos:
                 raise NeedsManual('电驴链接里没有视频文件')
-        selection = await self.select(ctx, listing)
+            subtitles = ed2k_subtitle_listing(ctx.parsed)
+        selection = await self.select(ctx, videos, subtitles=subtitles)
         return await run_blocking(self._stage_sync, ctx, selection)
 
     async def discard(self, ctx: PipelineContext) -> None:
@@ -356,13 +372,16 @@ class P115Storage(ShareStorage):
             raise TransferRejected(refused, busy=busy)
         return self._reconcile_sync(manifest)
 
-    def _list_share_sync(self, ctx: PipelineContext) -> list[dict]:
+    def _list_share_media_sync(self, ctx: PipelineContext) -> tuple[list[dict], list[dict]]:
         p = ctx.parsed
         client = self._require_client()
         problem = share_problem(client, p.share_code, p.receive_code)
         if problem:
             raise ShareUnavailable(problem)
-        return self._collect_share_videos(P115Share(client, p.share_code, p.receive_code))
+        return collect_share_media(P115Share(client, p.share_code, p.receive_code))
+
+    def _list_share_sync(self, ctx: PipelineContext) -> list[dict]:
+        return self._list_share_media_sync(ctx)[0]
 
     def _stage_sync(self, ctx: PipelineContext, selection: dict) -> dict[str, Any]:
         files = selection['files']
@@ -572,9 +591,9 @@ class P115Storage(ShareStorage):
         try:
             landed = verified_files(expected, actual)
         except TransferUncertain as uncertain:
-            # 只有空目录或严格匹配的部分文件才能按下载进度等待；名称、大小等不符时
-            # 保留原始核验原因，不能误报成「还在下载」，更不能据任务消失判定可以重发。
-            if actual and not getattr(uncertain, 'partial', None):
+            # 只有空目录或严格匹配的部分文件（含仅外挂字幕先落地时的合法子集）才能按下载进度等待；
+            # 名称、大小等不符时保留原始核验原因，不能误报成「还在下载」，更不能据任务消失判定可以重发。
+            if actual and not (getattr(uncertain, 'valid_subset', False) or getattr(uncertain, 'partial', None)):
                 raise
             names = {x['name'] for x in actual}
             missing = [f for f in expected if f['name'] not in names]
@@ -611,6 +630,7 @@ class P115Storage(ShareStorage):
                 parts.append(f'{len(absent)} 个在云下载里找不到')
             status = '等待文件核验' if completed or settling else '还没完成'
             error = TransferUncertain(f'115 云下载{status}：{"，".join(parts)}')
+            error.valid_subset = getattr(uncertain, 'valid_subset', False)
             error.partial = getattr(uncertain, 'partial', None)
             raise error from None
         try:
@@ -624,14 +644,4 @@ class P115Storage(ShareStorage):
 
     @staticmethod
     def _collect_share_videos(share_fs, root: int = 0, max_depth: int = 3) -> list[dict]:
-        out = []
-        def walk(cid, depth):
-            for item in share_fs.iterdir(cid):
-                if item.get('is_directory') or item.get('is_dir'):
-                    if depth >= max_depth:
-                        raise NeedsManual('分享目录过深，不能完整核验视频清单')
-                    walk(item['id'], depth + 1)
-                elif is_video(item.get('name', '')):
-                    out.append(file_record(item))
-        walk(root, 0)
-        return out
+        return collect_share_media(share_fs, root=root, max_depth=max_depth)[0]

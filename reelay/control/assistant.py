@@ -66,6 +66,9 @@ class Assistant:
             return f"继续订阅《{action['title']}》第 {action['season']} 季"
         if tool == "unignore":
             return f"恢复接收《{action['title']}》"
+        if tool == "submit_task":
+            where = f"（存到「{action['save_dir_alias']}」）" if action.get("save_dir_alias") else ""
+            return f"手动投递资源{where}"
         if tool == "correct":
             ctx = self.service.store.get_task(action["task_id"])
             name = (ctx.parsed.title if ctx and ctx.parsed else None) or action["task_id"]
@@ -88,7 +91,7 @@ class Assistant:
     async def handle(self, text: str, chat: str = "owner") -> Reply:
         client, model = self.service.ai_client()
         if client is None:
-            return Reply("未配置 AI 接口密钥，目前只支持 /status、/pending、/failed、/retry 命令。")
+            return Reply("未配置 AI 接口密钥，目前只支持 /submit、/status、/pending、/failed、/retry 命令，也可直接发送或转发包含 115 分享 / ed2k 链接的消息手动投递。")
         history = self._history.setdefault(chat, deque(maxlen=6))
         messages = [{"role": "system", "content": _PROMPT}, *history, {"role": "user", "content": text[:2000]}]
         planned: list[dict] = []
@@ -171,6 +174,8 @@ class Assistant:
         if name == "subscribe":
             extra = f"，待审批里还有 {len(result['pending'])} 条属于这部剧" if result["pending"] else ""
             return f"✅ 已订阅《{action['title']}》第 {action['season']} 季{extra}"
+        if name == "submit_task":
+            return f"✅ 已投递资源（任务 {result['task_id']}），正在后台识别"
         if name in ("unsubscribe", "resume_subscription", "unignore", "correct"):
             return f"✅ 已{label}"
         results = result["results"]  # 批量操作：逐条的结果

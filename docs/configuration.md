@@ -63,6 +63,7 @@ plugins:
 | `preferences` | `""` | 例："只要 4K 或 1080p 的国产剧和日本动画，综艺不要"。想让它变成确定性规则，用管理台「用一句话生成规则」（不超过 10000 字） |
 | `confidence_threshold` | `0.5` | 低于该值转人工。置信度由标题/类型/年份是否齐全、TMDB 是否匹配计算，不采信 LLM 自报值（0–1） |
 | `episodes_from` | `share` | `share`：以分享内文件名为准，转存未入库的所有集；`message`：只转存消息声明的集 |
+| `include_subtitles` | `true` | 外挂字幕伴随转存与整理开关：开启后自动将分享目录（同目录及 `Subs` / `Subtitles` / `Sub` / `字幕` 子目录）和 ed2k 链接中与本次选中正片视频配对的 `.ass`、`.ssa`、`.srt`、`.sup`、`.vtt`、`.sub`、`.idx` 字幕随正片转存并纳入落地核验，随后由整理插件按 Jellyfin / Emby 规范保留语言或双语标签（如 `.chs.ass`、`.zh-Hans.srt`）归档到同目录；不影响视频选集、多正片判定、清晰度评估、去重与在库统计，暂存重名字幕自动跳过不阻断正片，`.idx`/`.sub` 成对保护。可在 `sources[].include_subtitles` 按来源覆写 |
 | `filters.must_have` | `[]` | 正文或链接必须包含其一，否则跳过（且不调用 LLM） |
 | `filters.block_keywords` | `[]` | 正文命中任一则跳过（且不调用 LLM） |
 | `filters.allow` | `[]` | 条件列表，命中任一条才收；空表示不限。条件字段 `media_type`（movie/tv/anime）、`genre_ids`（TMDB 类型 ID）、`origin_country`（两位代码），写法同二级分类：同一条件内为"且"，逗号分隔为"或"（至多 50 条） |
@@ -197,6 +198,8 @@ TMDB、AI 服务与 GitHub 保存后立即生效；Telegram 还没连上时改�
 | `plugins.organizer.naming.movie` / `tv` | 见示例 | 受限 Jinja2 路径模板（不超过 4000 字符），变量与 MoviePilot 的重命名格式一致：`title` `original_title` `name` `en_name` `year` `tmdbid` `season` `episode` `season_episode` `part` `videoFormat` `videoCodec` `audioCodec` `resourceType` `effect` `edition` `releaseGroup` `fileExt`（含点）`original_name`（原文件名）；电影的季集为空；`en_title` `season_year` `imdbid` `doubanid` `episode_title` `episode_date` `customization` 暂为空；过滤器：`default` `lower` `upper` `replace` `trim` `join` `length` `pad2` |
 | `plugins.organizer.conflict` | `manual` | 库里已有同一集 / 同一部的文件时：`manual` 转人工，在管理台选择删除本次转存的文件或覆盖保存；`skip` 保留旧文件、新文件进回收站；`suffix` 新文件加「 (2)」并存；`upgrade` 洗版——按 `release` 版本偏好比较，新文件比库里同一位置的每个旧版本都好才替换（旧文件都进回收站），否则同 skip。同一位置指按命名模板渲染出的名字一致：花絮、预告、分段（CD2 等）各算各的；命名模板里带发布组时，发布组不同的版本各自保留 |
 
+开启 `include_subtitles` 时，伴随转存的外挂字幕（`.ass` / `.ssa` / `.srt` / `.sup` / `.vtt` / `.sub` / `.idx`）会由 `Organizer` 按 Jellyfin / Emby 规范重命名并归档到与对应正片相同的目标目录，自动保留或提取语言与双语标签（如 `.chs.ass`、`.zh-Hans.srt`），并与主视频的冲突裁决（`skip` / `suffix` / `replace`）同步联动。
+
 二级分类的规则随插件发布（[`reelay/plugins/organizer/category.yaml`](../reelay/plugins/organizer/category.yaml)），不在配置文件里，管理台只读展示。匹配方式与 MoviePilot 相同：TMDB 类型为电影的按 `movie`、剧集（含动漫、纪录片、综艺）按 `tv`，从上到下取第一个满足全部条件的分类；条件字段 `genre_ids`（TMDB 题材 ID）、`origin_country`（两位国家/地区代码）、`release_year`（年份，可写 `2000-2010`），逗号分隔为"或"；没有条件的分类遇到即命中（放在最后就是兜底）；作品缺少条件用到的信息时该分类不命中，都不命中时直接放在保存目录下。
 
 分类结果（二级分类的一级，或按媒体类型的文件夹）与某个 `save_dirs` 别名相同时，转存根目录跟随它；否则在来源指定目录下创建完整路径。审批时（管理台、MCP）手动选择的目录优先：与分类结果不同时直接存入该目录，不再套用分类子目录；不选则按分类自动存放，待审批卡片与 Telegram 审批卡片显示网盘中的实际路径（如 `/测试/剧集/国产剧集`；主进程读取到目录路径之前显示「别名/分类」）。
@@ -260,7 +263,8 @@ TMDB、AI 服务与 GitHub 保存后立即生效；Telegram 还没连上时改�
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `REELAY_VERSION` | `latest` | 仅 Docker Compose：使用的镜像版本，如 `1.0.0` |
-| `REELAY_WEB_HOST` / `REELAY_WEB_PORT` | `127.0.0.1` / `28080` | 本机运行时管理台的监听地址（Docker 部署改 `compose.yaml` 的 `ports`） |
+| `REELAY_WITH_WEB` | 空 | 设为 `1`（或 `true` / `yes` / `on`）时，主进程 `python -m reelay.main` 启用单进程合设模式（等价于 `--with-web`），在同一事件循环内共驻监听、Worker、控制 Bot 与 Web 管理服务（含 SSE 进程内即时唤醒与 `/mcp`），共享单一 `ManagementService` 与 SQLite 连接；容器默认健康检查会自动识别并同时检查 Worker 与 Web 状态。详见 [部署与运维：单进程合设运行](deployment.md#单进程合设运行可选) |
+| `REELAY_WEB_HOST` / `REELAY_WEB_PORT` | `127.0.0.1` / `28080` | Web 管理服务监听地址与端口，同时适用于独立 `python -m reelay.web` 与合设模式 `python -m reelay.main --with-web` / `REELAY_WITH_WEB=1`（命令行 `--host` / `--port` 优先；未设置时兜底读取 `REELAY_HOST` / `REELAY_PORT`；Docker 部署对外端口请同步调整 `compose.yaml` 的 `ports`） |
 | `REELAY_FORWARDED_ALLOW_IPS` | `127.0.0.1` | 管理台信任哪些反向代理转发的客户端地址（`X-Forwarded-For`），逗号分隔，`*` 表示全部；登录失败限流按真实客户端计数。Docker 部署时填反向代理在容器网络里的地址 |
 | `REELAY_MCP_READONLY` | 空 | 设为 `1` 时 MCP 只暴露查询工具（stdio 与 HTTP 都是，HTTP 的读写令牌也降为只读） |
 | `REELAY_LOG_LEVEL` | `WARNING` | 仅 MCP stdio（`python -m reelay.mcp_server`）：写到 stderr 的日志级别。主进程的日志级别是系统配置 `runtime.log_level` |

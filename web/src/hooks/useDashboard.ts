@@ -70,5 +70,5 @@ function subscribe(listener: () => void) {
 const getSnapshot = () => state;
 
 export function useDashboard(): DashboardState {
-  return useSyncExternalStore(subscribe, getSnapshot);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

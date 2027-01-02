@@ -251,6 +251,12 @@ class LLMParser(ai.UsesAI):
             return resource
         if self._client is None:
             return self._fallback(ctx, "unavailable")
+        if has_link and not link_text.metadata_text(ctx.raw.text).strip():
+            # 纯裸链接正文剥离链接和访问码后不含描述文字，无需调 LLM，直接交由分享/文件名回填与 TMDB 补全
+            ctx.ns("parse")["bare_link"] = True
+            resource = _regex_parse(ctx)
+            resource.reason = "纯链接消息，交由文件名与分享信息回填元数据"
+            return resource
 
         examples = [] if request.get("examples") is False else correction_examples(ctx)
         hint = rule_hint(ctx)

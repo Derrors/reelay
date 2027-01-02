@@ -15,6 +15,7 @@ export const BOOLEAN_OPTIONS = [{ value: 'on', label: '开' }, { value: 'off', l
 export const booleanValue = (v: unknown) => (v === undefined || v === null ? '' : v ? 'on' : 'off');
 export const SUBSCRIPTIONS_ONLY_HINT = '开启后只处理有效订阅的作品与季，需 TMDB 匹配。未订阅、订阅已取消或结束、无法确认属于订阅的资源直接忽略，不进入待审批。仅提醒的订阅也算有效；匹配后仍遵守过滤、置信度和审批规则。';
 export const SUBSCRIPTIONS_ONLY_SHORT = '开启后仅处理有效订阅剧集，未订阅资源直接忽略。';
+export const INCLUDE_SUBTITLES_HINT = '伴随转存与选中正片配对的外挂字幕（.ass / .srt / .sup 等），并按 Jellyfin / Emby 规范重命名归档。';
 
 export const SLOT_ORDER = ['source', 'parser', 'decision', 'storage'];
 
@@ -83,7 +84,7 @@ export function storagesInUse(cfg: Obj): string[] {
 /** 设置页各分区：用于未保存提示、页签上的小圆点，以及把后端的校验错误归到分区。 */
 export const CONFIG_SECTIONS = [
   { label: '保存目录', tab: 'common', paths: ['save_dirs'] },
-  { label: '默认处理方式', tab: 'common', paths: ['defaults.approval_mode', 'defaults.bot_notify', 'defaults.subscriptions_only', 'defaults.save_to', 'defaults.preferences'] },
+  { label: '默认处理方式', tab: 'common', paths: ['defaults.approval_mode', 'defaults.bot_notify', 'defaults.subscriptions_only', 'defaults.include_subtitles', 'defaults.save_to', 'defaults.preferences'] },
   { label: '识别后转发', tab: 'common', paths: ['forward'] },
   { label: '监听来源', tab: 'sources', paths: ['sources'] },
   { label: '识别准确度', tab: 'advanced', paths: ['defaults.confidence_threshold', 'defaults.llm_response_format'] },

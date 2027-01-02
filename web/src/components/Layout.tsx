@@ -18,6 +18,7 @@ import { ToneBadge } from '@/components/app/StatusBadge';
 import { ThemeToggle } from '@/components/app/ThemeToggle';
 import { CommandMenu } from '@/components/CommandMenu';
 import { ErrorFallback } from '@/components/ErrorFallback';
+import { ManualSubmitHost } from '@/components/ManualSubmitDialog';
 import { Button } from '@/components/ui/button';
 import { Toaster } from '@/components/ui/sonner';
 import { isMac, useCommandShortcut } from '@/hooks/useCommandShortcut';
@@ -26,6 +27,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { usePullToRefresh } from '@/hooks/usePullToRefresh';
 import { UPDATE_PATH, useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { fullTime } from '@/lib/format';
+import { openManualSubmit } from '@/lib/manualSubmit';
 import { connectionMeta, REALTIME_LABELS, workerStatus as workerStatusOf } from '@/lib/status';
 import type { IDashboard, IUpdateStatus } from '@/lib/types';
 import { cn, errorMessage } from '@/lib/utils';
@@ -736,7 +738,7 @@ export const Layout = () => {
         </button>
       </nav>
 
-      <CommandMenu open={command} onOpenChange={setCommand} pages={COMMAND_PAGES} />
+      <CommandMenu open={command} onOpenChange={setCommand} pages={COMMAND_PAGES} onManualSubmit={() => openManualSubmit()} />
       <Toaster
         position={pullEnabled ? 'bottom-center' : 'bottom-right'}
         offset={pullEnabled ? { bottom: 'calc(5.25rem + env(safe-area-inset-bottom))' } : { bottom: 20, right: 24 }}
@@ -744,6 +746,7 @@ export const Layout = () => {
         closeButton
       />
       <ConfirmHost />
+      <ManualSubmitHost />
     </div>
   );
 };

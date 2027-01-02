@@ -1,4 +1,4 @@
-import { Check, ChevronRight, EyeOff, Link2Off, ListChecks, MessageSquareText, RefreshCw, RotateCcw, ScanSearch, Search, X } from 'lucide-react';
+import { Check, ChevronRight, EyeOff, Link2Off, ListChecks, MessageSquareText, Plus, RefreshCw, RotateCcw, ScanSearch, Search, X } from 'lucide-react';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -21,6 +21,7 @@ import { useDashboard, refreshDashboard } from '@/hooks/useDashboard';
 import { confirmDialog } from '@/lib/confirm';
 import { groupByDay } from '@/lib/dayGroups';
 import { fullTime, relativeTime } from '@/lib/format';
+import { openManualSubmit } from '@/lib/manualSubmit';
 import type { ChangeScope } from '@/lib/realtime';
 import { STATE_GROUPS, TONE_CLASS, type Tone } from '@/lib/status';
 import type { ITaskSummary, TaskState } from '@/lib/types';
@@ -234,6 +235,9 @@ export default function TasksPage() {
       description="每条消息从接收到入库的完整记录。"
       actions={(
         <>
+          <Button size="sm" onClick={() => openManualSubmit({ onSubmitted: reload })}>
+            <Plus className="size-3.5" />手动投递
+          </Button>
           <Button variant={selecting ? 'secondary' : 'outline'} size="sm" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
             {selecting ? <><X />完成</> : <><ListChecks />批量操作</>}
           </Button>

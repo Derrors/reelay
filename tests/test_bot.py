@@ -794,5 +794,112 @@ class TestPosterDeliveryFallback(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((sent["files"], sent["messages"]), (1, 1))
 
 
+class TestManualSubmitBot(ServiceCase):
+    async def test_submit_command_and_menu(self):
+        self.assertIn("submit", [name for name, _ in manage.COMMAND_MENU])
+        help_text, _ = manage.help_view(self.service)
+        self.assertIn("/submit", help_text)
+
+        bot = bot_for(self.service)
+        # 无参数给出友好用法提示
+        usage = await bot.submit("")
+        self.assertIn("用法：/submit", usage)
+
+        # 无效链接返回明确错误
+        invalid = await bot.submit("没有有效链接的文本")
+        self.assertIn("投递失败", invalid)
+        self.assertIn("未检测到有效", invalid)
+
+        # 有效链接成功入队
+        ok = await bot.submit("流浪地球2 https://115cdn.com/s/swbot001?password=abcd")
+        self.assertIn("✅ 已投递资源（任务 ", ok)
+        rows = self.store.list_by_state(TaskState.RECEIVED, 10)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source"], "manual")
+
+    async def test_private_chat_direct_link_relay_without_ai_and_preserves_correction(self):
+        self.parser._client = None  # 未配置 AI 密钥时依然支持私聊直投
+        bot = ControlBot(self.service)
+        # 1) 纯文本带 115 链接直投
+        reply, buttons = await bot.handle_private_message("https://115cdn.com/s/swdirect01?password=xy12")
+        self.assertIn("✅ 已投递资源（任务 ", reply)
+        self.assertIsNone(buttons)
+
+        # 2) text_link / 按钮隐藏 URL 直投
+        reply2, _ = await bot.handle_private_message(
+            "点击转存 4K 资源",
+            urls=["https://115cdn.com/s/swbtn002?password=mn34"],
+        )
+        self.assertIn("✅ 已投递资源（任务 ", reply2)
+        self.assertEqual(len(self.store.list_by_state(TaskState.RECEIVED, 10)), 2)
+
+        # 3) 普通聊天仍走 AI 助手降级提示
+        chat_reply, _ = await bot.handle_private_message("待审批里有什么？")
+        self.assertIn("未配置 AI", chat_reply)
+
+        # 4) 处于修正识别状态时，回复修正仍优先而不被直投劫持
+        task = await self.pending("9")
+        await bot.open(f"fx:{task.task_id}", chat="77")
+        handlers = []
+
+        class Client:
+            def on(self, event):
+                def add(handler):
+                    handlers.append(handler)
+                    return handler
+                return add
+
+        events = types.SimpleNamespace(NewMessage=lambda **kw: kw, CallbackQuery=lambda **kw: kw)
+        bot._owner, bot._Button = "42", None
+        bot._register_handlers(Client(), events)
+        list_handler, _, chat_handler, _ = handlers
+
+        # 验证 /submit 走命令处理器
+        submit_ev = types.SimpleNamespace(
+            sender_id=42,
+            raw_text="/submit https://115cdn.com/s/swcmd003?password=q1w2",
+            chat_id=77,
+            is_reply=False,
+            entities=[],
+            reply_markup=None,
+            pattern_match=re.match(r"^/(pending|failed|subs|ignored|status|help|start|submit)(?:@\w+)?\b",
+                                   "/submit https://115cdn.com/s/swcmd003?password=q1w2"),
+            reply=AsyncMock(),
+        )
+        await list_handler(submit_ev)
+        self.assertIn("已投递资源", submit_ev.reply.await_args.args[0])
+
+        # 验证修正模式优先于直投
+        bot.send = AsyncMock()
+        fix_ev = types.SimpleNamespace(
+            sender_id=42,
+            raw_text="片名 繁花 https://115cdn.com/s/swnotdirect?password=aaaa",
+            chat_id=77,
+            is_reply=False,
+            entities=[],
+            reply_markup=None,
+            reply=AsyncMock(),
+        )
+        await chat_handler(fix_ev)
+        bot.send.assert_awaited_once()
+        fix_ev.reply.assert_not_awaited()
+        self.assertIn("已修正", bot.send.await_args.args[0])
+
+        # 验证 text_link 实体 + 内联按钮 URL 抽取
+        btn_ev = types.SimpleNamespace(
+            sender_id=42,
+            raw_text="转发资源",
+            chat_id=77,
+            is_reply=False,
+            entities=[types.SimpleNamespace(url="https://115cdn.com/s/swent004?password=bb11")],
+            reply_markup=types.SimpleNamespace(rows=[types.SimpleNamespace(buttons=[
+                types.SimpleNamespace(type=types.SimpleNamespace(url="https://example.com/info"))
+            ])]),
+            reply=AsyncMock(),
+        )
+        await chat_handler(btn_ev)
+        self.assertIn("已投递资源", btn_ev.reply.await_args.args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -67,7 +67,9 @@ describe('后端校验错误归到分区', () => {
     expect(describeConfigError('defaults.confidence_threshold 必须在 0 到 1 之间')).toBe('「识别准确度」defaults.confidence_threshold 必须在 0 到 1 之间');
     expect(describeConfigError('defaults.save_to 引用了不存在的目录')).toBe('「默认处理方式」defaults.save_to 引用了不存在的目录');
     expect(describeConfigError('defaults.subscriptions_only 必须是布尔值')).toBe('「默认处理方式」defaults.subscriptions_only 必须是布尔值');
+    expect(describeConfigError('defaults.include_subtitles 必须是 true 或 false')).toBe('「默认处理方式」defaults.include_subtitles 必须是 true 或 false');
     expect(describeConfigError('sources[0].subscriptions_only 必须是布尔值')).toBe('「监听来源」sources[0].subscriptions_only 必须是布尔值');
+    expect(describeConfigError('sources[0].include_subtitles 必须是 true 或 false')).toBe('「监听来源」sources[0].include_subtitles 必须是 true 或 false');
     expect(describeConfigError('defaults.parser 必须是 Provider 名称')).toBe('defaults.parser 必须是 Provider 名称');
     expect(describeConfigError('开启转发时必须提供 target 与 template')).toBe('开启转发时必须提供 target 与 template');
   });

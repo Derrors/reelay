@@ -5,17 +5,18 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import asdict
 from typing import Any
 
-
-from .. import ignored, messages, runtime, subscriptions, works
-from ..contracts import ParsedResource, PipelineContext, TaskState
+from .. import ignored, messages, parse_rules, runtime, subscriptions, works
+from ..contracts import ParsedResource, PipelineContext, RawMessage, TaskState
 from ..media import RESOLUTION_LABELS, incoming_movie_rank, incoming_pair_rank, is_episodic, planned_pairs
 from ..validation import MEDIA_SCHEMA, validate_resource
 from .base import _BUSY, ConflictError, NotFoundError, ServiceBase
 
 log = logging.getLogger("reelay.service")
+MANUAL_TEXT_LIMIT = 16000
 
 class TaskOpsMixin(ServiceBase):
     """任务的人工操作；只改任务状态，115 操作由 Worker 执行。"""
@@ -522,3 +523,85 @@ class TaskOpsMixin(ServiceBase):
         self.patch_parsed(task_id, patch)
         await self.pipeline.refresh_task(task_id)
         return self.get_task(task_id)
+
+    def _validate_manual_input(self, text: Any, urls: list[str] | None = None) -> tuple[str, list[str]]:
+        """校验手动投递文本并抽取可被当前默认存储识别的链接，避免写入无链接的脏任务。"""
+        if not isinstance(text, str):
+            raise ValueError("投递内容必须是文本")
+        cleaned = text.strip()
+        if not cleaned:
+            raise ValueError("请输入包含有效链接的资源文本或链接")
+        if len(cleaned) > MANUAL_TEXT_LIMIT:
+            raise ValueError(f"投递内容不能超过 {MANUAL_TEXT_LIMIT} 个字符")
+        extracted_urls = parse_rules.extract_urls(cleaned, urls)
+        storage_name = self.pipeline.cfg["defaults"]["storage"]
+        storage = self.pipeline.reg.providers.get("storage", {}).get(storage_name)
+        if hasattr(storage, "extract_links"):
+            extracted = storage.extract_links(cleaned, extracted_urls) or {}
+            has_link = False
+            if isinstance(extracted, dict):
+                own = extracted.get("links")
+                if not isinstance(own, dict):
+                    own = {storage_name: {k: v for k, v in extracted.items() if k != "links" and v}}
+                links = {k: v for k, v in own.items() if v and (not isinstance(v, dict) or any(v.values()))}
+                has_link = bool(links)
+            if not has_link:
+                raise ValueError("未检测到有效的分享链接")
+        else:
+            _, share_code, _ = parse_rules.parse_115_url(cleaned, extracted_urls)
+            ed2k = [] if share_code else parse_rules.parse_ed2k(cleaned, extracted_urls)
+            if not share_code and not ed2k:
+                raise ValueError("未检测到有效的 115 分享链接或 ed2k 链接")
+        return cleaned, extracted_urls
+
+    def validate_manual_text(self, text: Any, *, urls: list[str] | None = None) -> tuple[str, list[str]]:
+        """对外公开的手动投递输入校验（供 Agent 工具与 Bot 复核链接有效性）。"""
+        self.pipeline.reload_config()
+        return self._validate_manual_input(text, urls)
+
+    def has_manual_link(self, text: str | None, *, urls: list[str] | None = None) -> bool:
+        """快速判断文本或附加链接中是否包含当前默认存储可受理的有效资源链接。"""
+        body = (text or "").strip()
+        if not body and urls:
+            body = "\n".join(u for u in urls if isinstance(u, str) and u.strip())
+        if not body:
+            return False
+        try:
+            self._validate_manual_input(body, urls)
+            return True
+        except ValueError:
+            return False
+
+    async def submit_manual(
+        self,
+        text: str,
+        *,
+        save_dir_alias: str | None = None,
+        auto_approve: bool = False,
+        urls: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """手动投递资源消息或裸链接：校验链接与目录别名后直接入库，交由 Worker 异步识别。"""
+        self.pipeline.reload_config()
+        cleaned, extracted_urls = self._validate_manual_input(text, urls)
+        alias: str | None = None
+        if save_dir_alias is not None:
+            if not isinstance(save_dir_alias, str):
+                raise ValueError("保存目录别名必须是字符串")
+            alias = save_dir_alias.strip() or None
+        raw = RawMessage(
+            source="manual",
+            msg_id=f"manual-{uuid.uuid4().hex[:12]}",
+            text=cleaned,
+            urls=extracted_urls,
+        )
+        ctx = PipelineContext(raw=raw)
+        if alias:
+            self._validate_alias(alias, ctx)
+            ctx.save_dir_alias = alias
+            ctx.ns("library")["pinned"] = alias
+        if auto_approve:
+            ctx.ns("task")["manual_auto_approve"] = True
+        accepted = await self.pipeline.accept(ctx)
+        if accepted is None:
+            raise ConflictError("该手动投递任务已存在")
+        return {"ok": True, "task_id": accepted.task_id, "state": accepted.state.value}

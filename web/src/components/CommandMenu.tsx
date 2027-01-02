@@ -1,12 +1,13 @@
 /** 命令搜索（⌘K / Ctrl+K）：输入即过滤，跳转页面、切换主题、按片名搜索任务。上下键选择，回车执行。 */
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import type { LucideIcon } from 'lucide-react';
-import { CornerDownLeft, Layers, Monitor, Moon, Search, Sun } from 'lucide-react';
+import { CornerDownLeft, Layers, Link2, Monitor, Moon, Search, Sun } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { isMac } from '@/hooks/useCommandShortcut';
 import { useGlass } from '@/hooks/useGlass';
 import { setGlass } from '@/lib/appearance';
+import { MANUAL_SUBMIT_COMMAND, openManualSubmit } from '@/lib/manualSubmit';
 import { useTheme } from 'next-themes';
 import { cn } from '@/lib/utils';
 
@@ -20,9 +21,10 @@ export interface CommandEntry {
   run: () => void;
 }
 
-export function CommandMenu({ open, onOpenChange, pages }: {
+export function CommandMenu({ open, onOpenChange, pages, onManualSubmit }: {
   open: boolean; onOpenChange: (open: boolean) => void;
   pages: Array<{ path: string; label: string; icon: LucideIcon; keywords?: string }>;
+  onManualSubmit?: () => void;
 }) {
   const navigate = useNavigate();
   const { setTheme } = useTheme();
@@ -35,7 +37,17 @@ export function CommandMenu({ open, onOpenChange, pages }: {
   const entries = useMemo<CommandEntry[]>(() => {
     const go = (path: string) => () => { navigate(path); close(); };
     const theme = (value: string) => () => { setTheme(value); close(); };
+    const triggerManualSubmit = () => {
+      close();
+      if (onManualSubmit) onManualSubmit();
+      else openManualSubmit();
+    };
     return [
+      {
+        ...MANUAL_SUBMIT_COMMAND,
+        icon: Link2,
+        run: triggerManualSubmit,
+      },
       ...pages.map((page) => ({ id: page.path, label: page.label, group: '页面', icon: page.icon,
         keywords: `${page.path} ${page.keywords ?? ''}`, run: go(page.path) })),
       { id: 'theme-light', label: '切换到浅色主题', group: '外观', icon: Sun, keywords: 'light theme 主题', run: theme('light') },
@@ -46,7 +58,7 @@ export function CommandMenu({ open, onOpenChange, pages }: {
     ];
     // close 只调用 onOpenChange，不需要随它重建
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pages, navigate, setTheme, glass]);
+  }, [pages, navigate, setTheme, glass, onManualSubmit]);
 
   const query = text.trim().toLowerCase();
   const shown = useMemo(() => {

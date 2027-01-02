@@ -261,6 +261,7 @@ class DefaultDecision:
         ctx.ns("task").pop("skip_reason", None)
         p = ctx.parsed
         rule = ctx.source_rule or {}
+        is_manual = getattr(ctx.raw, "source", None) == "manual"
         prefiltered = bool((ctx.meta.get("parse") or {}).get("prefilter"))
 
         # 1) 硬过滤
@@ -274,16 +275,18 @@ class DefaultDecision:
             return Decision.SKIP
 
         filters = rule.get("filters", {}) or {}
-        filtered = keyword_filter_reason(ctx, has_115_share=bool(p.share_code))
-        if filtered:
-            ctx.ns("task")["skip_reason"] = "prefilter" if prefiltered else "filtered"
-            ctx.log(f"过滤：{filtered}")
-            return Decision.SKIP
-        verdict = rules.check(filters, p)
-        if verdict and verdict[0] == "skip":
-            ctx.ns("task")["skip_reason"] = "filtered"
-            ctx.log(f"过滤：{verdict[1]}")
-            return Decision.SKIP
+        verdict = None
+        if not is_manual:
+            filtered = keyword_filter_reason(ctx, has_115_share=bool(p.share_code))
+            if filtered:
+                ctx.ns("task")["skip_reason"] = "prefilter" if prefiltered else "filtered"
+                ctx.log(f"过滤：{filtered}")
+                return Decision.SKIP
+            verdict = rules.check(filters, p)
+            if verdict and verdict[0] == "skip":
+                ctx.ns("task")["skip_reason"] = "filtered"
+                ctx.log(f"过滤：{verdict[1]}")
+                return Decision.SKIP
 
         # 2) 低置信度转人工
         if ctx.meta.get("parse", {}).get("fallback"):
@@ -299,17 +302,28 @@ class DefaultDecision:
         if stored:
             if ep_action in ("upgrade", "unavailable"):
                 return Decision.ASK
+            if is_manual:
+                ctx.ns("external_library")["duplicate_in_library"] = True
+                ctx.log(f"手动投递命中已有库存（{pairs_text(stored, with_season=True)}），转人工确认")
+                return Decision.ASK
             ctx.ns("task")["skip_reason"] = "duplicate"
             ctx.log(f"去重命中：消息里的 {pairs_text(stored, with_season=True)} 都已入库，跳过")
             return Decision.SKIP
         movie_verdict = _movie_library_decision(ctx)
         if movie_verdict is not None:
+            if is_manual and movie_verdict == Decision.SKIP:
+                ctx.ns("task").pop("skip_reason", None)
+                ctx.ns("external_library").update(movie_in_library=True, duplicate_in_library=True)
+                ctx.log("手动投递命中本地影视库已有同片，转人工确认")
+                return Decision.ASK
             return movie_verdict
         if verdict:
             ctx.log(f"{verdict[1]}，转人工")
             return Decision.ASK
 
-        # 4) 审批模式
+        # 4) 审批模式（手动投递默认进入待审批，由 ingest 层的手动自动放行护栏统一决定是否自动入队）
+        if is_manual:
+            return Decision.ASK
         mode = ApprovalMode.parse(rule.get("approval_mode"))
         if mode == ApprovalMode.MANUAL:
             return Decision.ASK
@@ -336,6 +350,8 @@ class SubscriptionDecision(DefaultDecision):
 
     @staticmethod
     def promote(ctx: PipelineContext, decision: Decision) -> Decision:
+        if getattr(ctx.raw, "source", None) == "manual":
+            return decision
         p, rule = ctx.parsed, ctx.source_rule or {}
         if decision != Decision.ASK or ctx.meta.get("parse", {}).get("fallback"):
             return decision
@@ -459,6 +475,8 @@ class LLMDecision(ai.UsesAI, SubscriptionDecision):
 
     async def _prefer(self, ctx: PipelineContext) -> Decision:
         baseline = await super().decide(ctx)
+        if getattr(ctx.raw, "source", None) == "manual":
+            return baseline
         if baseline == Decision.SKIP or ctx.meta.get("parse", {}).get("fallback"):
             return baseline
         preferences = ctx.source_rule.get("preferences", "")

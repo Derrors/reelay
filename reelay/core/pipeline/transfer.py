@@ -21,7 +21,7 @@ from ..contracts import (
     TransferUncertain,
     UpgradeReview,
 )
-from ..media import is_episodic, pairs_label
+from ..media import is_episodic, is_subtitle_entry, pairs_label
 from .hooks import _DeliveryMixin
 from .inventory import InventoryGate, OrganizeCheckpoint, StorageCheckpoint
 
@@ -285,6 +285,8 @@ class _TransferMixin(_DeliveryMixin):
 
     def _accept_partial(self, ctx: PipelineContext, receipt: dict) -> None:
         """按已到的文件继续：清单只留到了的文件，集数、去重身份随之缩小，没到的集不记为已入库。"""
+        if not any(not is_subtitle_entry(x) for x in receipt.get("landed") or ()):
+            raise TransferUncertain("暂存目录中尚未有正片视频落地（仅有伴随字幕），不能按已到的文件继续")
         cp = StorageCheckpoint(ctx)
         missing = receipt.get("missing") or []
         cp.clear_partial_flags()
@@ -295,7 +297,11 @@ class _TransferMixin(_DeliveryMixin):
         manifest["missing"] = missing
         manifest["files"] = [f for f in manifest["files"] if f["name"] in arrived]
         if manifest.get("episodes"):
-            pairs = sorted({(f.get("season"), f["episode"]) for f in manifest["files"] if type(f.get("episode")) is int})
+            pairs = sorted({
+                (f.get("season"), f["episode"])
+                for f in manifest["files"]
+                if not is_subtitle_entry(f) and type(f.get("episode")) is int
+            })
             seasons = {season for season, _ in pairs}
             manifest["episodes"] = sorted({ep for _, ep in pairs})
             manifest["season"] = seasons.pop() if len(seasons) == 1 else None

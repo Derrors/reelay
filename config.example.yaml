@@ -30,6 +30,7 @@ system:
     confidence_threshold: 0.5  # 置信度由标题/类型/年份/TMDB 匹配等确定性信号计算，不采信 LLM 自报值
     preferences: ""            # decision=llm 时，例如：只收 4K 电影，动画放入动漫目录
     episodes_from: share       # share：以分享内文件名为准并跳过已入库的集 | message：只转存消息声明的集
+    include_subtitles: true    # 外挂字幕：开启后伴随转存与整理选中视频配对的 .ass/.srt/.sup 等字幕文件（可按来源覆盖）
     save_to: 默认
 
   sources:
