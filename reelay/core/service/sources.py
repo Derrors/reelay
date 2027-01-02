@@ -284,7 +284,7 @@ class SourceMixin(ServiceBase):
             return {"items": [], "changes": [], "sections": {}, "revision": config_revision(cfg)}
         since = time.time() - days * 86400
         rejected: dict[str, list[str]] = {}
-        for snap in self.store.snapshots_since(since, 2000):
+        for snap in self.store.snapshots_since(since, 2000, include_raw=True):
             if snap["state"] in ("rejected", "skipped") and (snap.get("raw") or {}).get("text") and \
                     ((snap.get("meta") or {}).get("share") or {}).get("status") != "unavailable":
                 rejected.setdefault((snap["source"] or "").lower(), []).append(ai.scrub(snap["raw"]["text"])[:300])

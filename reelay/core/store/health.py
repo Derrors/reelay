@@ -1,10 +1,10 @@
 """运行观察与告警：各组件的心跳、外部服务最近一次调用结果，以及按类别去重的告警。"""
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
+from .. import jsonlib
 from .base import _locked
 from .outbox import OutboxRepository
 
@@ -19,7 +19,7 @@ class HealthRepository(OutboxRepository):
 
     def heartbeat(self, component: str, **payload: Any) -> None:
         """记录组件状态；内容与上次相同且不到 HEARTBEAT_INTERVAL 秒时不重复写库，状态变化立即写入。"""
-        data, now = json.dumps(payload, ensure_ascii=False, sort_keys=True), time.time()
+        data, now = jsonlib.dumps(payload, sort_keys=True), time.time()
         with self._lock:
             last = self._heartbeats.get(component)
             if last and last[0] == data and now - last[1] < HEARTBEAT_INTERVAL:
@@ -37,7 +37,7 @@ class HealthRepository(OutboxRepository):
         now = time.time()
         result = {}
         for row in self._conn.execute("SELECT * FROM runtime_health"):
-            payload = json.loads(row["payload"])
+            payload = jsonlib.loads(row["payload"])
             age = now - row["updated_at"]
             if payload.get("check_interval"):
                 stale = age > 2 * float(payload["check_interval"])

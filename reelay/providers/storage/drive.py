@@ -287,6 +287,9 @@ class P115Drive:
     def move(self, fid: int, cid: int) -> None:
         self._auth.move(int(fid), int(cid))
 
+    def move_many(self, fids: list[int], cid: int) -> None:
+        self._auth.move_many([int(x) for x in fids], int(cid))
+
     def delete(self, ids: list[int]) -> None:
         self._auth.delete([int(x) for x in ids])
 

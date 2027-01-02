@@ -1,11 +1,11 @@
 """任务快照与状态机：每次状态变更都落库，进程重启后按快照恢复。"""
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from typing import Any, Callable
 
+from .. import jsonlib
 from ..contracts import PipelineContext, TaskState
 from .base import DEDUP_MESSAGE, Database, _dump_ctx, _load_ctx, _locked
 
@@ -38,7 +38,7 @@ class TaskRepository(Database):
             deliveries = {key: ({**delivery, "staged": True} if key in fresh else delivery)
                           for key, delivery in ctx.meta.get("deliveries", {}).items()}
             data = {**data, "meta": {**ctx.meta, "deliveries": deliveries}}
-        version = self._write_task_row(ctx, fresh, json.dumps(data, ensure_ascii=False), error=error)
+        version = self._write_task_row(ctx, fresh, jsonlib.dumps(data), error=error)
         return version, list(fresh.values())
 
     @staticmethod
@@ -136,7 +136,7 @@ class TaskRepository(Database):
                 return False
             if version and row["version"] != version:
                 return False
-            snapshot = json.loads(row["snapshot"])
+            snapshot = jsonlib.loads(row["snapshot"])
             snapshot["state"] = state.value
             if skip_reason is not None:
                 snapshot.setdefault("meta", {}).setdefault("task", {})["skip_reason"] = skip_reason
@@ -145,7 +145,7 @@ class TaskRepository(Database):
                 "WHERE task_id=?",
                 (
                     state.value,
-                    json.dumps(snapshot, ensure_ascii=False),
+                    jsonlib.dumps(snapshot),
                     error,
                     time.time(),
                     not_before,
@@ -182,12 +182,12 @@ class TaskRepository(Database):
                 return None
             count = int(row["retries"]) + 1
             if count <= max_retries:
-                snapshot = json.loads(row["snapshot"])
+                snapshot = jsonlib.loads(row["snapshot"])
                 snapshot["state"] = retry_from.value
                 self._conn.execute(
                     "UPDATE tasks SET state=?, snapshot=?, error=?, retries=?, updated_at=?, "
                     "not_before=?, version=version+1 WHERE task_id=?",
-                    (retry_from.value, json.dumps(snapshot, ensure_ascii=False), error, count, now,
+                    (retry_from.value, jsonlib.dumps(snapshot), error, count, now,
                      now + delay_for(count), task_id),
                 )
                 return count, True
@@ -205,7 +205,7 @@ class TaskRepository(Database):
         ).fetchone()
         if not row:
             return None
-        return _load_ctx(json.loads(row["snapshot"]), row["version"])
+        return _load_ctx(jsonlib.loads(row["snapshot"]), row["version"])
 
     @_locked
     def list_by_state(self, state: TaskState, limit: int = 50, *,
@@ -254,14 +254,14 @@ class TaskRepository(Database):
             chunk = task_ids[start:start + 500]
             rows = self._conn.execute(
                 f"SELECT snapshot, version FROM tasks WHERE task_id IN ({','.join('?' * len(chunk))})", chunk)
-            out += [_load_ctx(json.loads(row["snapshot"]), row["version"]) for row in rows]
+            out += [_load_ctx(jsonlib.loads(row["snapshot"]), row["version"]) for row in rows]
         return out
 
     @staticmethod
     def _row_context(row: sqlite3.Row) -> tuple[dict[str, Any], PipelineContext]:
         item = dict(row)
         snapshot = item.pop("snapshot")
-        return item, _load_ctx(json.loads(snapshot), item["version"])
+        return item, _load_ctx(jsonlib.loads(snapshot), item["version"])
 
     def iter_task_contexts(self, state: TaskState, *, batch: int = 200):
         """逐批读出某个状态的全部任务（摘要与完整快照），按更新时间从早到晚；不设总数上限，每批单独持锁，
@@ -302,7 +302,7 @@ class TaskRepository(Database):
             item = dict(row)
             item.pop("due")
             snapshot = item.pop("snapshot")
-            out.append((item, _load_ctx(json.loads(snapshot), item["version"])))
+            out.append((item, _load_ctx(jsonlib.loads(snapshot), item["version"])))
         return out
 
     @_locked
@@ -351,8 +351,8 @@ class TaskRepository(Database):
         items = []
         for row in rows:
             item = dict(row)
-            item["episodes"] = json.loads(item["episodes"]) if item["episodes"] else []
-            item["episode_pairs"] = json.loads(item["episode_pairs"]) if item["episode_pairs"] else []
+            item["episodes"] = jsonlib.loads(item["episodes"]) if item["episodes"] else []
+            item["episode_pairs"] = jsonlib.loads(item["episode_pairs"]) if item["episode_pairs"] else []
             items.append(item)
         return items
 
@@ -365,7 +365,7 @@ class TaskRepository(Database):
         if not row:
             return None
         data = dict(row)
-        data["context"] = json.loads(data.pop("snapshot"))
+        data["context"] = jsonlib.loads(data.pop("snapshot"))
         return data
 
     def update_task_context(self, ctx: PipelineContext, *, error: str | None = None,
@@ -400,7 +400,7 @@ class TaskRepository(Database):
             row = self._conn.execute(
                 "UPDATE tasks SET title=?, snapshot=?, version=version+1 WHERE task_id=? AND state=? AND version=? "
                 "RETURNING version",
-                (ctx.parsed.title if ctx.parsed else None, json.dumps(_dump_ctx(ctx), ensure_ascii=False),
+                (ctx.parsed.title if ctx.parsed else None, jsonlib.dumps(_dump_ctx(ctx)),
                  ctx.task_id, ctx.state.value, ctx.version)).fetchone()
         if row is None:
             return False

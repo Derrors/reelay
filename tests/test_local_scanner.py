@@ -652,6 +652,95 @@ class TestScannerEdgeRegressions(LocalLibraryForceCase):
                 parsed_cn, stored=[(1, 719)], scope="share",
             )
 
+    def test_incremental_scan_deduplicates_scandir_and_stat_without_missing_changes(self):
+        """同轮扫描消除剧集/BDMV 二次 scandir 与同文件重复 stat，且原地修改 NFO/新增/删除绝不漏检。"""
+        root = self.root / "perf_scan"
+        show = root / "大剧 (2025)"
+        _write(show / "tvshow.nfo", _tvshow_nfo("大剧", 88101, 2025))
+        _write(show / "poster.jpg", "jpeg-bytes")
+        for ep in range(1, 6):
+            _write(show / f"Season 1/大剧 - S01E{ep:02d}.strm", f"https://example/{ep}")
+            _write(show / f"Season 1/大剧 - S01E{ep:02d}.nfo", _episode_nfo(1, ep, height=1080))
+            _write(show / f"Season 1/大剧 - S01E{ep:02d}.zh.srt", "1\n00:00:01,000 --> 00:00:02,000\nhi\n")
+        bd = root / "原盘电影 (2025)"
+        _write(bd / "movie.nfo", _movie_nfo("原盘电影", 88102, 2025))
+        _write(bd / "BDMV/index.bdmv", "idx")
+        _write(bd / "BDMV/STREAM/00001.m2ts", "stream-payload")
+
+        cfg = {**settings.DEFAULTS, "roots": [{"path": str(root), "type": "auto"}]}
+        real_scandir = os.scandir
+        scandir_counts: dict[str, int] = {}
+        stat_counts: dict[str, int] = {}
+
+        class _CountingEntry:
+            def __init__(self, inner):
+                self._inner = inner
+                self.name = inner.name
+                self.path = inner.path
+
+            def is_symlink(self):
+                return self._inner.is_symlink()
+
+            def is_dir(self, *, follow_symlinks=True):
+                return self._inner.is_dir(follow_symlinks=follow_symlinks)
+
+            def is_file(self, *, follow_symlinks=True):
+                return self._inner.is_file(follow_symlinks=follow_symlinks)
+
+            def stat(self, *, follow_symlinks=True):
+                stat_counts[self.path] = stat_counts.get(self.path, 0) + 1
+                return self._inner.stat(follow_symlinks=follow_symlinks)
+
+        class _CountingScandir:
+            def __init__(self, path):
+                key = str(Path(path))
+                scandir_counts[key] = scandir_counts.get(key, 0) + 1
+                self._cm = real_scandir(path)
+
+            def __enter__(self):
+                return iter([_CountingEntry(e) for e in self._cm.__enter__()])
+
+            def __exit__(self, *args):
+                return self._cm.__exit__(*args)
+
+        # 1) 首次全量扫描：Season 1 / BDMV / STREAM 均仅 scandir 1 次，单文件最多 stat 1 次，无关 .srt 不做 stat
+        with patch("reelay.plugins.local_library.scanner.os.scandir", side_effect=_CountingScandir):
+            idx1, cache1 = scanner.scan_library(cfg, force=False)
+        self.assertEqual(idx1["stats"]["works"], 2)
+        self.assertEqual(scandir_counts[str(show / "Season 1")], 1)
+        self.assertEqual(scandir_counts[str(bd / "BDMV")], 1)
+        self.assertEqual(scandir_counts[str(bd / "BDMV/STREAM")], 1)
+        for p, cnt in stat_counts.items():
+            self.assertEqual(cnt, 1, f"{p} 被重复 stat 了 {cnt} 次")
+        self.assertFalse(any(p.endswith(".srt") for p in stat_counts))
+
+        # 2) 无变更二次增量扫描：全部命中指纹缓存，零重解析
+        scandir_counts.clear()
+        stat_counts.clear()
+        with patch("reelay.plugins.local_library.scanner.os.scandir", side_effect=_CountingScandir):
+            idx2, cache2 = scanner.scan_library(cfg, previous_cache=cache1, force=False)
+        self.assertEqual(idx2["stats"]["dirs_scanned"], 0)
+        self.assertEqual(idx2["stats"]["dirs_cached"], 2)
+        self.assertFalse(any(p.endswith(".srt") for p in stat_counts))
+
+        # 3) 原地修改单集 NFO（固定目录 mtime 不变）→ 必须立即检出画质升级
+        ep1_nfo = show / "Season 1/大剧 - S01E01.nfo"
+        s1_dir_st = (show / "Season 1").stat()
+        ep1_nfo.write_text(_episode_nfo(1, 1, height=2160), encoding="utf-8")
+        os.utime(ep1_nfo, ns=(s1_dir_st.st_atime_ns, s1_dir_st.st_mtime_ns + 1_000_000_000))
+        os.utime(show / "Season 1", ns=(s1_dir_st.st_atime_ns, s1_dir_st.st_mtime_ns))
+        idx3, cache3 = scanner.scan_library(cfg, previous_cache=cache2, force=False)
+        self.assertEqual(idx3["series"][0]["best_rank"], 4)
+
+        # 4) 新增与删除单集 → 必须准确更新集数列表
+        ep6 = show / "Season 1/大剧 - S01E06.strm"
+        _write(ep6, "https://example/6")
+        idx4, cache4 = scanner.scan_library(cfg, previous_cache=cache3, force=False)
+        self.assertEqual(idx4["series"][0]["episodes"], [1, 2, 3, 4, 5, 6])
+        ep6.unlink()
+        idx5, _ = scanner.scan_library(cfg, previous_cache=cache4, force=False)
+        self.assertEqual(idx5["series"][0]["episodes"], [1, 2, 3, 4, 5])
+
 
 if __name__ == "__main__":
     unittest.main()

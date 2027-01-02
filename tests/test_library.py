@@ -151,6 +151,164 @@ class TestLibraryAndQuality(ServiceCase):
             with self.assertRaises(ValueError):
                 self.service.library(limit=bad)
 
+    async def test_catalog_cache_hits_invalidates_and_isolates_mutations(self):
+        from unittest.mock import patch
+
+        done_task(self.store, "c1", title="作品甲", media_type="tv", resolution="2160p", episodes=(1, 2), tmdbid=201)
+        done_task(self.store, "c2", title="作品乙", media_type="movie", resolution="1080p", episodes=(), tmdbid=202)
+
+        ext_version = ["v1"]
+        ext_groups = [[{
+            "title": "本地剧", "year": 2025, "media_type": "tv", "tmdb_kind": "tv", "tmdbid": 301,
+            "genre_ids": [18], "origin_country": ["CN"], "best_rank": 3, "resolution": "1080p",
+            "release": [], "seasons": {"1": [1]}, "episodes": [1], "episode_pairs": None,
+            "save_dir_alias": "本地", "poster_path": None, "backdrop_path": None, "rating": None,
+            "rating_source": None, "overview": None, "tasks": 0, "file_count": 1, "bytes": 1000,
+            "files": ["Season 1/S01E01.strm"], "updated_at": 10.0, "source": "local", "storage_kind": "strm",
+        }]]
+
+        def fake_ext_with_sig():
+            return (("local_library", "fp1", ext_version[0]),), list(ext_groups[0])
+
+        with patch.object(self.pl, "external_library_groups_with_signature", side_effect=fake_ext_with_sig), \
+                patch.object(library, "group_library", wraps=library.group_library) as spy_group, \
+                patch.object(library, "merge_library_groups", wraps=library.merge_library_groups) as spy_merge:
+            # 1) 首次查询建立缓存；后续分页、不同排序、搜索与 library_query 全部命中缓存，零重复 group_library
+            p1 = self.service.library(limit=1, offset=0)
+            p2 = self.service.library(limit=1, offset=1)
+            by_size = self.service.library(sort="size")
+            searched = self.service.library(query="作品甲")
+            queried = self.service.library_query(media_type="movie")
+            self.assertEqual(p1["total_groups"], 3)
+            self.assertEqual(len(p2["groups"]), 1)
+            self.assertEqual(len(by_size["groups"]), 3)
+            self.assertEqual([g["title"] for g in searched["groups"]], ["作品甲"])
+            self.assertEqual([g["title"] for g in queried["items"]], ["作品乙"])
+            self.assertEqual(spy_group.call_count, 1)
+            self.assertEqual(spy_merge.call_count, 1)
+
+            # 2) 修改返回列表与嵌套 dict/list 绝不污染缓存
+            by_size["groups"][0]["title"] = "已篡改"
+            by_size["groups"][0]["files"].append("tampered.mkv")
+            by_size["groups"][0]["episodes"].append(999)
+            by_size["groups"].clear()
+            queried["items"][0]["title"] = "已篡改电影"
+            fresh = self.service.library()
+            self.assertEqual(fresh["total_groups"], 3)
+            titles = {g["title"] for g in fresh["groups"]}
+            self.assertEqual(titles, {"作品甲", "作品乙", "本地剧"})
+            self.assertTrue(all("tampered.mkv" not in (g.get("files") or []) for g in fresh["groups"]))
+            self.assertTrue(all(999 not in (g.get("episodes") or []) for g in fresh["groups"]))
+            self.assertEqual(spy_group.call_count, 1)
+
+            # 3) 外部库版本变化：合并缓存立即刷新，但 Reelay 内部 group_library 仍复用缓存
+            ext_version[0] = "v2"
+            ext_groups[0] = [{**ext_groups[0][0], "title": "本地剧新版"}]
+            after_ext = self.service.library()
+            self.assertIn("本地剧新版", {g["title"] for g in after_ext["groups"]})
+            self.assertEqual(spy_group.call_count, 1)
+            self.assertEqual(spy_merge.call_count, 2)
+
+            # 4) 新任务入库：SQLite library_generation 递增，两层缓存均立即失效刷新
+            done_task(self.store, "c3", title="作品丙", media_type="movie", resolution="2160p", episodes=(), tmdbid=203)
+            after_db = self.service.library()
+            self.assertEqual(after_db["total_groups"], 4)
+            self.assertIn("作品丙", {g["title"] for g in after_db["groups"]})
+            self.assertEqual(spy_group.call_count, 2)
+            self.assertEqual(spy_merge.call_count, 3)
+
+    async def test_snapshots_since_projection_matches_full_deserialization_for_source_quality(self):
+        # 构造全分支任务：广告、结构化 skip_reason、旧 trail（UTF-8 原文与 \uXXXX 转义）、fallback/unavailable/tmdb 各形态
+        ad = message(text="广告消息", msg_id="p-ad", source="@mix")
+        ad.parsed = ParsedResource(is_ad=True)
+        ad.state = TaskState.REJECTED
+        self.store.save_task(ad)
+
+        for idx, reason in enumerate(("duplicate", "filtered", "prefilter", "manual", "unsubscribed")):
+            t = message(text=f"skip {reason}", msg_id=f"p-sr-{idx}", source="@mix")
+            t.parsed = ParsedResource(is_media=(reason != "filtered"), title="片")
+            t.ns("task")["skip_reason"] = reason
+            t.trail = ["去重命中 干扰" if reason != "duplicate" else "过滤：干扰"]
+            t.state = TaskState.SKIPPED
+            self.store.save_task(t)
+
+        # 旧快照（无 skip_reason，UTF-8 原文 trail）
+        legacy_flt = message(text="旧过滤", msg_id="p-lflt", source="@mix")
+        legacy_flt.parsed = ParsedResource(is_media=False)
+        legacy_flt.trail = ["过滤：缺少链接"]
+        legacy_flt.state = TaskState.SKIPPED
+        self.store.save_task(legacy_flt)
+
+        # 旧快照（无 skip_reason，parse.prefilter）
+        legacy_pre = message(text="旧预过滤", msg_id="p-lpre", source="@mix")
+        legacy_pre.parsed = ParsedResource(is_media=False)
+        legacy_pre.ns("parse")["prefilter"] = "命中屏蔽词"
+        legacy_pre.state = TaskState.SKIPPED
+        self.store.save_task(legacy_pre)
+
+        # 旧快照（无 skip_reason，且数据库里以 ensure_ascii=True 的 \uXXXX 形式存储中文 trail）
+        legacy_dup = message(text="旧去重转义", msg_id="p-ldup", source="@mix")
+        legacy_dup.parsed = ParsedResource(is_media=True, title="旧剧")
+        legacy_dup.trail = ["执行前去重命中：已入库"]
+        legacy_dup.state = TaskState.SKIPPED
+        self.store.save_task(legacy_dup)
+        raw_snap = json.loads(
+            self.store._conn.execute("SELECT snapshot FROM tasks WHERE task_id=?", (legacy_dup.task_id,)).fetchone()[0]
+        )
+        ascii_json = json.dumps(raw_snap, ensure_ascii=True)
+        self.assertIn("\\u53bb\\u91cd\\u547d\\u4e2d", ascii_json)
+        with self.store._conn:
+            self.store._conn.execute("UPDATE tasks SET snapshot=? WHERE task_id=?", (ascii_json, legacy_dup.task_id))
+
+        # 正常媒体 + TMDB 各形态（matched=True, matched=False, matched=True+note, matched=True+error, 无 matched）+ fallback + unavailable
+        def done_for_mix(msg_id: str, title: str, resolution: str):
+            ctx = message(text=f"{title} {resolution}", msg_id=msg_id, source="@mix")
+            ctx.parsed = ParsedResource(is_media=True, media_type="tv", title=title, resolution=resolution, episodes=[1])
+            ctx.state = TaskState.DONE
+            self.store.save_task(ctx)
+            return ctx
+
+        t_ok = done_for_mix("p-ok", "好剧", "2160p")
+        t_ok.ns("parse")["fallback"] = True
+        t_ok.ns("tmdb")["matched"] = True
+        self.store.save_task(t_ok)
+
+        t_miss = done_for_mix("p-miss", "未中", "1080p")
+        t_miss.ns("tmdb")["matched"] = False
+        self.store.save_task(t_miss)
+
+        t_note = done_for_mix("p-note", "备注", "1080p")
+        t_note.ns("tmdb").update(matched=True, note="跳过")
+        self.store.save_task(t_note)
+
+        t_err = done_for_mix("p-err", "报错", "1080p")
+        t_err.ns("tmdb").update(matched=True, error="timeout")
+        self.store.save_task(t_err)
+
+        t_unavail = message(text="失效分享", msg_id="p-unavail", source="@mix")
+        t_unavail.parsed = ParsedResource(is_media=True, title="过期")
+        t_unavail.ns("share")["status"] = "unavailable"
+        t_unavail.state = TaskState.SKIPPED
+        self.store.save_task(t_unavail)
+
+        # 对照：直接读取 SQLite 完整 JSON 全量反序列化
+        full_snaps = []
+        for r in self.store._conn.execute(
+            "SELECT state, source, snapshot FROM tasks WHERE created_at>=0 AND task_id NOT LIKE 'daily-%' ORDER BY created_at DESC"
+        ):
+            s = json.loads(r["snapshot"])
+            s["state"], s["source"] = r["state"], r["source"]
+            full_snaps.append(s)
+
+        projected = self.store.snapshots_since(0)
+        self.assertEqual(library.source_quality(projected, {}), library.source_quality(full_snaps, {}))
+        # 验证默认投影不含 raw，include_raw=True 时仅对 rejected/skipped 带 raw.text
+        self.assertTrue(all("raw" not in s for s in projected))
+        with_raw = self.store.snapshots_since(0, include_raw=True)
+        self.assertEqual(library.source_quality(with_raw, {}), library.source_quality(full_snaps, {}))
+        self.assertTrue(any(s.get("raw", {}).get("text") == "广告消息" for s in with_raw if s["state"] == "rejected"))
+        self.assertTrue(all("raw" not in s for s in with_raw if s["state"] == "done"))
+
 
 if __name__ == "__main__":
     unittest.main()

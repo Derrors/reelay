@@ -6,11 +6,12 @@
 """
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 import unicodedata
 from typing import Any
+
+from .. import jsonlib
 
 
 # --------------------------------------------------------------------------- #
@@ -43,7 +44,7 @@ def _episode_work_keys(conn: sqlite3.Connection) -> None:
         head, _, tail = key[prefix.end():].rpartition("|S") if prefix else ("", "", "")
         if not head:
             continue
-        snap = json.loads(snapshot) if snapshot else {}
+        snap = jsonlib.loads(snapshot) if snapshot else {}
         parsed, matched = snap.get("parsed") or {}, (snap.get("meta") or {}).get("tmdb") or {}
         fields = parsed.get("raw_fields") or {}
         kind = matched.get("kind") or ("movie" if parsed.get("media_type") == "movie" and not parsed.get("episodes")
@@ -139,12 +140,12 @@ def _subtitle_formats(conn: sqlite3.Connection) -> None:
             f"SELECT {key}, {column} FROM {table} WHERE {column} LIKE '%\"subtitle_format\"%'").fetchall()
         for row_key, text in rows:
             try:
-                value, changed = _v7_release(json.loads(text))
+                value, changed = _v7_release(jsonlib.loads(text))
             except ValueError:
                 continue  # 不是 JSON：原样保留
             if changed:
                 conn.execute(f"UPDATE {table} SET {column}=? WHERE {key}=?",
-                             (json.dumps(value, ensure_ascii=False), row_key))
+                             (jsonlib.dumps(value), row_key))
 
 
 MIGRATIONS = (_baseline, _episode_work_keys, _provider_prefixed_targets, _task_versions, _kernel_upgrade_state,

@@ -1,9 +1,9 @@
 """事务 Outbox：通知与事件与任务状态同一事务写入，投递器独立重试。"""
 from __future__ import annotations
 
-import json
 import time
 
+from .. import jsonlib
 from ..contracts import PipelineContext
 from .base import Database, SYSTEM_TASK, _dump_ctx, _locked
 
@@ -106,8 +106,8 @@ class OutboxRepository(Database):
                       buttons: list | None = None) -> None:
         """系统通知的 task_id 是「system:<类别>」：同一类通知（如同一个告警与它的恢复）按顺序送达，类别之间互不等待。"""
         now = time.time()
-        snapshot = json.dumps({"key": key, "text": text, **({"html": True} if html else {}),
-                               **({"buttons": buttons} if buttons else {})}, ensure_ascii=False)
+        snapshot = jsonlib.dumps({"key": key, "text": text, **({"html": True} if html else {}),
+                                  **({"buttons": buttons} if buttons else {})})
         for target in targets:
             self._conn.execute(
                 """INSERT INTO outbox (delivery_key, task_id, kind, event, target, snapshot, created_at, updated_at)
@@ -125,7 +125,7 @@ class OutboxRepository(Database):
 
     def stage_system_event(self, ctx: PipelineContext) -> None:
         """系统事件（如日报）只写投递意图，不在任务表里出现。"""
-        snapshot = json.dumps(_dump_ctx(ctx), ensure_ascii=False)
+        snapshot = jsonlib.dumps(_dump_ctx(ctx))
         now = time.time()
         with self._lock, self._conn:
             for key, delivery in ctx.meta.get("deliveries", {}).items():

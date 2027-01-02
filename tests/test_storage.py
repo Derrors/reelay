@@ -232,12 +232,16 @@ class Cloud:
         return {'state': True}
 
     def fs_move(self, fid, pid=0):
+        fids = [fid] if isinstance(fid, (int, str)) else list(fid)
         if self.before_mutation:
             self.before_mutation('move', fid)
         with self.lock:
             self.calls.append(('move', fid, pid))
             if not self.ignore_move:
-                self.items[fid]['parent_id'] = pid
+                if pid and not (pid in self.items and self.items[pid].get('is_dir')):
+                    return {'state': False, 'errno': 20009, 'error': '目标目录不存在。'}
+                for one in fids:
+                    self.items[int(one)]['parent_id'] = pid
             if self.fail_move_after_effect:
                 self.fail_move_after_effect = False
                 raise TimeoutError('移动成功，但响应中断')
@@ -1778,7 +1782,9 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.organizer, '_cleanup', spy_cleanup):
             done = await self.execute(self.task(episodes=(1, 2, 3, 4)))
         self.assertEqual(done.state, TaskState.DONE)
-        self.assertEqual(len(season_listings), 1)  # 4 集整理到同一 Season 01，只列一次目录
+        # 4 集整理到同一 Season 01：1 次冲突检查 + 1 次后置批量读回核验（替代逐文件 get_attr），且仅 1 次批量 move
+        self.assertEqual(len(season_listings), 2)
+        self.assertEqual(len([c for c in self.cloud.calls if c[0] == 'move']), 1)
         self.assertEqual(len(cleanup_threads), 1)
         self.assertNotEqual(cleanup_threads[0], main_thread)  # 清理在工作线程运行
 
@@ -1801,6 +1807,45 @@ class TestTransferRecovery(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await operation
         self.assertEqual(completed, [True])
+
+    async def test_50_episode_p115_batch_organize_and_memory_drive_move_many(self):
+        """端到端 50 集合集在 P115Drive 下走 1 次批量 fs_move + 0 次 get_attr + 单次后置列目录核验。"""
+        names = [f'Show.S01E{ep:02d}.mkv' for ep in range(1, 51)]
+        self.cloud.add_share('share50', *names)
+        get_attr_calls = [0]
+        orig_library = self.storage.library
+
+        def counting_library():
+            d = orig_library()
+            orig_get_attr = d.get_attr
+
+            def spy_get_attr(fid):
+                get_attr_calls[0] += 1
+                return orig_get_attr(fid)
+
+            d.get_attr = spy_get_attr
+            return d
+
+        with patch.object(self.storage, 'library', counting_library):
+            done = await self.execute(self.task('share50', episodes=tuple(range(1, 51))))
+        self.assertEqual(done.state, TaskState.DONE)
+        self.assertEqual(get_attr_calls[0], 0)
+        move_calls = [c for c in self.cloud.calls if c[0] == 'move']
+        self.assertEqual(len(move_calls), 1)
+        self.assertEqual(len(move_calls[0][1]), 50)
+        self.assertEqual(len([c for c in self.cloud.calls if c[0] == 'rename']), 50)
+
+        # 同时验证 dryrun.MemoryDrive.move_many 的去重保序与空列表安全行为
+        mem = dryrun.MemoryDrive()
+        src = mem.mkdir(0, 'src')
+        dst = mem.mkdir(0, 'dst')
+        f1 = mem.add(src, 'a.mkv')
+        f2 = mem.add(src, 'b.mkv')
+        mem.move_many([], dst)
+        self.assertEqual(mem.get_attr(f1)['parent_id'], src)
+        mem.move_many([f1, f2, f1], dst)
+        self.assertEqual({x['id'] for x in mem.iterdir(dst)}, {f1, f2})
+        self.assertEqual(mem.iterdir(src), [])
 
 
 def ed2k(name, size=1412118844, digest="5cb8d06865e9eec6fec50acf81818cde"):

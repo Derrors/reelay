@@ -1,10 +1,10 @@
 """来源：每个来源已接收的消息水位与最近消息，以及管理台请主进程读取来源消息的请求。"""
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
+from .. import jsonlib
 from .base import Database, _locked
 
 
@@ -26,7 +26,7 @@ class SourceRepository(Database):
         out, seen = [], set()
         for r in self._conn.execute("SELECT snapshot FROM tasks WHERE lower(source)=lower(?) "
                                     "ORDER BY created_at DESC LIMIT ?", (source, limit * 5)):
-            raw = json.loads(r["snapshot"]).get("raw") or {}
+            raw = jsonlib.loads(r["snapshot"]).get("raw") or {}
             text = (raw.get("text") or "").strip()
             if text and text not in seen:
                 seen.add(text)
@@ -58,7 +58,7 @@ class SourceRepository(Database):
         with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE source_fetches SET status=?, result=?, error=?, updated_at=? WHERE id=?",
-                ("failed" if error else "done", None if error else json.dumps(messages or [], ensure_ascii=False),
+                ("failed" if error else "done", None if error else jsonlib.dumps(messages or []),
                  error, time.time(), fetch_id))
 
     @_locked
@@ -67,4 +67,4 @@ class SourceRepository(Database):
         if not row:
             return None
         return {"status": row["status"], "error": row["error"],
-                "messages": json.loads(row["result"]) if row["result"] else []}
+                "messages": jsonlib.loads(row["result"]) if row["result"] else []}

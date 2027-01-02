@@ -714,19 +714,77 @@ class Organizer(_MediaLibrary):
         template, mapping = _template(p)[0], _manifest_mapping(ctx)
         ours = {_drive_id(item["src_id"]) for item in plan}  # 同一批的其他文件（如分段电影）不算冲突
 
-        def apply(item: dict) -> None:
+        manifest = ctx.ns("storage").get("manifest") or {}
+        raw_stage = manifest.get("staging_cid")
+        staging_cid: int | str | None = _drive_id(raw_stage) if raw_stage not in (None, "") else None
+        staging_entries: dict[int | str, dict] = {}
+        staging_loaded = False
+
+        def load_staging() -> None:
+            nonlocal staging_loaded
+            staging_entries.clear()
+            staging_loaded = False
+            if staging_cid is None:
+                return
+            try:
+                listed = drive.iterdir(staging_cid)
+            except FileNotFoundError:
+                staging_loaded = True
+                return
+            for entry in listed:
+                if entry.get("is_dir"):
+                    continue
+                eid = _drive_id(entry["id"])
+                item_copy = dict(entry)
+                if "parent_id" not in item_copy or item_copy["parent_id"] is None:
+                    item_copy["parent_id"] = staging_cid
+                staging_entries[eid] = item_copy
+            staging_loaded = True
+
+        # 前置 1 次列暂存目录预取落地文件属性，省去 N 次逐文件 get_attr；未命中者（如续跑已移走文件）按需回退 get_attr。
+        load_staging()
+
+        pending_moves: dict[int | str, list[dict]] = {}
+        pending_move_ids: set[int | str] = set()
+        source_occupied: dict[int | str, dict[str, int | str]] = {}
+        expected_by_target: dict[int | str, list[tuple[int | str, str]]] = {}
+
+        def flush_moves(target_cid: int | str) -> None:
+            batch = pending_moves.pop(target_cid, None)
+            if not batch:
+                return
+            for rec in batch:
+                pending_move_ids.discard(rec["source_id"])
+                occ = source_occupied.get(rec["source_parent"])
+                if occ and occ.get(rec["target_name"]) == target_cid:
+                    occ.pop(rec["target_name"], None)
+            fids = [rec["source_id"] for rec in batch]
+            if len(fids) > 1 and hasattr(drive, "move_many"):
+                drive.move_many(fids, target_cid)
+            else:
+                for fid in fids:
+                    drive.move(fid, target_cid)
+            for fid in fids:
+                staging_entries.pop(fid, None)
+
+        def prepare_item(item: dict) -> None:
             source_id = _drive_id(item["src_id"])
             item_target = f"{item['target_dir']}/{item['target_name']}"
             skipped = (organize.get("skipped") or {}).get(str(source_id))
             if skipped:
                 # 冲突时曾决定删除本次的新文件：先读回确认是否已删；若仍在盘上且用户已改选策略或更换目标目录，撤销未生效 skip 意图
                 parent = skipped.get("parent")
-                try:
-                    still_there = parent is not None and any(
-                        _drive_id(x["id"]) == source_id for x in drive.iterdir(_drive_id(parent))
-                    )
-                except FileNotFoundError:
-                    still_there = False  # 原目录都已不在，文件也就不在那里了
+                if parent is None:
+                    still_there = False
+                elif staging_loaded and staging_cid is not None and _drive_id(parent) == staging_cid:
+                    still_there = source_id in staging_entries
+                else:
+                    try:
+                        still_there = any(
+                            _drive_id(x["id"]) == source_id for x in drive.iterdir(_drive_id(parent))
+                        )
+                    except FileNotFoundError:
+                        still_there = False  # 原目录都已不在，文件也就不在那里了
                 if still_there:
                     rt = organize.get("resolve_target")
                     resolve_replace_this = (
@@ -737,11 +795,16 @@ class Organizer(_MediaLibrary):
                         self._prune_unremoved_skip(ctx, str(source_id), skipped.get("kept"))
                     else:
                         self._remove(drive, source_id, parent, "本次转存的文件")
+                        staging_entries.pop(source_id, None)
                         return
                 else:
                     return
             target_cid = ensure_dir(item["target_dir"])
-            current = drive.get_attr(source_id)
+            cached_attr = staging_entries.get(source_id)
+            if cached_attr is not None and (not item.get("sha1") or "sha1" in cached_attr):
+                current = cached_attr
+            else:
+                current = drive.get_attr(source_id)
             if item.get("size") is not None and current.get("size") != item["size"]:
                 raise ValueError("落地文件大小已变化，停止整理")
             if item.get("sha1") and (current.get("sha1") or '').upper() != item["sha1"].upper():
@@ -758,6 +821,9 @@ class Organizer(_MediaLibrary):
                          "release": release.fill(p.release, release.from_text(item.get("src_name"))),
                          "size": current.get("size") or 0}
             if others:
+                # 若命中同批尚未移出的文件（例如模板产出重名），先刷出该目录待移动队列再按真实在盘状态消解冲突
+                if any(_drive_id(x["id"]) in pending_move_ids for x in others):
+                    flush_moves(target_cid)
                 # 同名的先处理（覆盖后目标名要空出来），其余按名称排定，重放时顺序不变
                 others.sort(key=lambda x: (x.get("name") != target_name, x.get("name") or ""))
                 manual_choice = organize.get("resolve")
@@ -802,30 +868,73 @@ class Organizer(_MediaLibrary):
                 if removed:
                     gone = {_drive_id(x["id"]) for x in removed}
                     target_entries[target_cid] = [x for x in target_entries[target_cid] if _drive_id(x["id"]) not in gone]
+                    if target_cid in expected_by_target:
+                        expected_by_target[target_cid] = [
+                            pair for pair in expected_by_target[target_cid] if pair[0] not in gone
+                        ]
                 if action == "skip":
+                    staging_entries.pop(source_id, None)
                     return
             # 根据真实文件 ID 的当前位置续跑；已改名或已移动的步骤无需重做。
+            cur_parent = _drive_id(current["parent_id"])
             if current["name"] != target_name:
+                # 若同一源目录内已有另一待移动文件占用目标名（如多季共用暂存目录且目标文件名相同），先移走对方避免 rename 冲突
+                conflict_tcid = source_occupied.get(cur_parent, {}).get(target_name)
+                if conflict_tcid is not None:
+                    flush_moves(conflict_tcid)
                 drive.rename(source_id, target_name)
-            if _drive_id(current["parent_id"]) != target_cid:
-                drive.move(source_id, target_cid)
-            final = drive.get_attr(source_id)
-            if _drive_id(final["parent_id"]) != target_cid or final["name"] != target_name:
-                raise RuntimeError("整理读回核验不通过，保留计划供后续重试")
+                if source_id in staging_entries:
+                    staging_entries[source_id] = {**staging_entries[source_id], "name": target_name}
+            if cur_parent != target_cid:
+                pending_moves.setdefault(target_cid, []).append({
+                    "source_id": source_id,
+                    "target_name": target_name,
+                    "source_parent": cur_parent,
+                })
+                pending_move_ids.add(source_id)
+                source_occupied.setdefault(cur_parent, {})[target_name] = target_cid
+            expected_by_target.setdefault(target_cid, []).append((source_id, target_name))
             target_entries[target_cid] = [
                 *[x for x in target_entries[target_cid] if _drive_id(x["id"]) != source_id],
                 {"id": source_id, "name": target_name, "is_dir": False,
-                 "size": final.get("size"), "parent_id": target_cid},
+                 "size": current.get("size"), "parent_id": target_cid},
             ]
 
-        for item in plan:
+        for attempt in range(2):
             try:
-                apply(item)
+                for item in plan:
+                    prepare_item(item)
+                for target_cid in list(pending_moves):
+                    flush_moves(target_cid)
+                break
             except FileNotFoundError as exc:
+                if attempt:
+                    raise
                 # 目标目录在整理途中被移走了（如媒体服务器刚整理过「待整理」目录）：重新找或建目录，再试一次。
-                # 每一步都按文件的当前位置续跑，重做是安全的。
+                # 每一步都按文件的当前位置续跑，已改名/已移动/已跳过项不会重复执行，重做是安全的。
                 log.info("整理时目录已不在（%s），重新建目录后再试一次", exc)
                 ctx.log(f"整理时目录已不在（{exc}），重新建目录后再试一次")
                 dir_cache.clear()
                 target_entries.clear()
-                apply(item)
+                pending_moves.clear()
+                pending_move_ids.clear()
+                source_occupied.clear()
+                expected_by_target.clear()
+                load_staging()
+
+        # 后置批量读回核验：每个涉及的目标目录发 1 次全新 iterdir（绝不复用移动前缓存），核验全部落盘文件的 ID、父目录与名称。
+        for target_cid, expected_items in expected_by_target.items():
+            try:
+                fresh_entries = list(drive.iterdir(target_cid))
+            except FileNotFoundError:
+                raise RuntimeError("整理读回核验不通过，保留计划供后续重试") from None
+            actual_by_id = {_drive_id(x["id"]): x for x in fresh_entries if not x.get("is_dir")}
+            for source_id, target_name in expected_items:
+                final = actual_by_id.get(source_id)
+                if (
+                    final is None
+                    or _drive_id(final.get("parent_id", target_cid)) != target_cid
+                    or final.get("name") != target_name
+                ):
+                    raise RuntimeError("整理读回核验不通过，保留计划供后续重试")
+            target_entries[target_cid] = fresh_entries

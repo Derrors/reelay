@@ -42,10 +42,12 @@ full = [
     # 网络代理：Telegram（Telethon）走代理要 python-socks，AI 与 TMDB（httpx2）走 SOCKS5 代理要 socksio
     "python-socks>=2.5,<3",
     "socksio>=1,<2",
+    "orjson>=3.10,<4",
 ]
 web = [
     "fastapi>=0.115,<1",
     "uvicorn[standard]>=0.30,<1",
+    "orjson>=3.10,<4",
 ]
 agent = ["mcp>=2,<3"]
 all = ["reelay[full,web,agent]"]
