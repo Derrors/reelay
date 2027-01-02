@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [1.8.0] - 2027-01-02
+
+### 新增
+
+- 支持在管理台、Telegram 控制 Bot 与 MCP 手动投递 115 分享或电驴链接，纯裸链接自动从文件名推断片名并补全 TMDB 元数据。
+- 支持外挂字幕（`.ass`、`.srt`、`.sup` 等）随选中正片一并转存核验，并按 Jellyfin / Emby 语言标签规范改名归档。
+- 支持单进程合设运行模式，可在同一进程内同时运行后台监听整理与 Web 管理台，节省内存占用。
+
+### 变更
+
+- 115 整理入库改为批量移动与单次列目录核验，大幅减少多集合集的网盘请求次数与耗时。
+- 加快媒体库分页、来源质量统计与本地影视库扫描速度，容器健康检查间隔调优为 30 秒。
+- 同步更新中英文在线文档与产品介绍页，补齐网页登录 Telegram 与单进程部署说明。
+
+### 修复
+
+- 加固 Telegram 网页重新登录的热切换与退出登录流程，避免会话文件冲突与远端在线设备残留。
+- 修复密钥存储并发更新、无 `pip` 的 `uv` 环境源码升级，以及运行日志尾部多字节乱码与搜索范围限制。
+- 修复同名翻拍剧的缺集追更记录互相覆盖的问题，并自动清理超期的历史追更状态。
+- 本地影视库海报读取改为独立限流线程池，避免异常慢盘影响管理台正常响应。
+
 ## [1.7.4] - 2026-12-27
 
 ### 新增
@@ -655,7 +676,8 @@
 
 未公开发布的初版：Telegram userbot 监听、LLM 解析、三种审批模式、115 转存与读回核验、媒体库整理、Web 管理台、控制 Bot 与 Docker 部署。
 
-[Unreleased]: https://github.com/Derrors/reelay/compare/v1.7.4...HEAD
+[Unreleased]: https://github.com/Derrors/reelay/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/Derrors/reelay/releases/tag/v1.8.0
 [1.7.4]: https://github.com/Derrors/reelay/releases/tag/v1.7.4
 [1.7.3]: https://github.com/Derrors/reelay/releases/tag/v1.7.3
 [1.7.2]: https://github.com/Derrors/reelay/releases/tag/v1.7.2
