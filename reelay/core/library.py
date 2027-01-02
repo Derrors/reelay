@@ -544,11 +544,13 @@ def source_quality(snapshots: list[dict], decisions: dict[str, dict]) -> list[di
                 item["ranks"].append(resolution_rank(parsed.get("resolution")))
         if state == "done":
             item["done"] += 1
+    def rate(n, d):
+        return round(n / d, 3) if d else None
+
     out = []
     for key, item in by_source.items():
         human = decisions.get(key, {})
         received, ranks = item.pop("received"), [r for r in item.pop("ranks") if r]
-        rate = lambda n, d: round(n / d, 3) if d else None  # noqa: E731
         stats = {**item, "received": received,
                  "ad_rate": rate(item["ads"], received), "filter_rate": rate(item["filtered"], received),
                  "duplicate_rate": rate(item["duplicates"], received),

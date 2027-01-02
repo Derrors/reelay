@@ -117,7 +117,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             store.update({"telegram_api_id": "1", "telegram_api_hash": "dummy"})  # 填写后不用重启
             await self.wait_for_status(source, "not_logged_in")
             self.assertIn("reelay.login", source.health()["error"])
-            await self.wait_for_status(source, "connected")  # 登录后接上
+            await self.until(lambda: len(clients) >= 2 and clients[1].listened and source.health()["status"] == "connected")  # 登录后接上
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
         self.assertEqual(clients[0].disconnects, 1)  # 没登录的会话断开后再试
@@ -149,7 +149,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 secret_store.override(telegram_api_id="1", telegram_api_hash="dummy"):
             source = TelegramUserbotSource()
             listener = asyncio.create_task(source.listen(lambda raw: None))
-            await self.wait_for_status(source, "connected")
+            await self.until(lambda: client.listened and source.health()["status"] == "connected")
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
         self.assertEqual(len(attempts), 2)
@@ -208,13 +208,13 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
             source.configure(["@bot"])
             source.bind_watermark(lambda name: max([5, *(int(raw.msg_id) for raw in emitted)]))  # 入库后水位前进
             listener = asyncio.create_task(source.listen(emit))
-            await self.wait_for_status(source, "connected")
+            await self.until(lambda: len(clients) >= 1 and clients[0].gone is not None and source.health()["status"] == "connected")
             clients[0].drop(InvalidBufferError(struct.pack("<i", -429)))
             health = await self.until(lambda: "down_for" in source.health() and source.health())
             self.assertEqual(health["status"], "disconnected")  # 带上断开多久，告警与恢复提醒据此计时
-            await self.wait_for_status(source, "connected")
+            await self.until(lambda: len(clients) >= 2 and clients[1].gone is not None and source.health()["status"] == "connected")
             clients[1].drop()  # 心跳没有回应：run_until_disconnected 正常结束，同样重连
-            await self.until(lambda: len(clients) == 3 and source.health()["status"] == "connected")
+            await self.until(lambda: len(clients) == 3 and clients[2].gone is not None and source.health()["status"] == "connected")
             self.assertFalse(listener.done())
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
@@ -401,7 +401,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 source = TelegramUserbotSource()
                 source._session = str(session_file)
                 listener = asyncio.create_task(source.listen(lambda raw: None))
-                await self.until(lambda: len(clients) == 1 and source.health()["status"] == "connected")
+                await self.until(lambda: len(clients) == 1 and clients[0].gone is not None and source.health()["status"] == "connected")
                 self.assertEqual(source.health()["account"]["username"], "user1")
 
                 # 模拟 Web 登录完成后的原子替换（新 inode）
@@ -409,7 +409,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 replacement.write_bytes(b"account-2")
                 os.replace(replacement, session_file)
 
-                await self.until(lambda: len(clients) == 2 and source.health()["status"] == "connected", timeout=1)
+                await self.until(lambda: len(clients) == 2 and clients[1].gone is not None and source.health()["status"] == "connected", timeout=1)
                 self.assertEqual(clients[0].disconnects, 1)
                 self.assertEqual(source.health()["account"]["username"], "user2")
                 listener.cancel()
@@ -446,7 +446,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 source = TelegramUserbotSource()
                 source._session = str(base_file)
                 listener = asyncio.create_task(source.listen(lambda raw: None))
-                await self.until(lambda: len(clients) == 1 and source.health()["status"] == "connected")
+                await self.until(lambda: len(clients) == 1 and clients[0].gone is not None and source.health()["status"] == "connected")
                 self.assertEqual(opened_paths[0], str(base_file))
                 self.assertTrue(base_file.exists())
 
@@ -455,7 +455,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 gen1.write_bytes(b"gen-1")
                 telegram.activate_session(base_file, gen1)
 
-                await self.until(lambda: len(clients) == 2 and source.health()["status"] == "connected", timeout=1)
+                await self.until(lambda: len(clients) == 2 and clients[1].gone is not None and source.health()["status"] == "connected", timeout=1)
                 self.assertEqual(clients[0].disconnects, 1)
                 self.assertEqual(opened_paths[1], str(gen1))
                 self.assertFalse(base_file.exists())
@@ -517,7 +517,7 @@ class TestTelegramListen(unittest.IsolatedAsyncioTestCase):
                 source.bind_store(store)
                 listener = asyncio.create_task(source.listen(lambda raw: None))
                 try:
-                    await self.until(lambda: len(clients) == 1 and source.health()["status"] == "connected")
+                    await self.until(lambda: len(clients) == 1 and clients[0].gone is not None and source.health()["status"] == "connected")
                     result = await manager.logout()
                     self.assertEqual(result, {"ok": True, "server_logged_out": True, "handled_by": "worker"})
                     self.assertEqual(clients[0].log_outs, 1)
